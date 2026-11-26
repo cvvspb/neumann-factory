@@ -1,0 +1,13 @@
+# Design decisions
+
+**Optional tracing plugin.** The factory knows when a run changes phase, which assignment it dispatches and what outcome it observes. Document how a plugin receives those observations and how an operator selects it. LangSmith owns its span layout, EU CLI/profile, trace links, publication receipts and native plugin setup. Reuse the local run record and dispatch captures as the authoritative sources. Keep the core helper a single standard-library file that works on its own.
+
+**Selection and compatibility.** Use one active tracing consumer per checkout. An explicit selection takes precedence over saved LangSmith defaults. An explicit off setting suppresses factory-initiated trace export and native tracing hooks, including subsequent factory commands on a previously traced run. With no selection, existing LangSmith opt-ins keep their current meaning and an unconfigured checkout operates locally. A host tracing plugin enabled independently of the factory has its own controls.
+
+**Workflow independence.** The tracing selection and publication receipts live outside the accepted-input fingerprint and verification evidence. A missing plugin, a plugin error or a timeout is a tracing diagnostic. The underlying operation keeps its own outcome, including a worker's non-zero exit or a refused completion. The implementation can choose the plugin invocation mechanism, configuration spelling and file layout.
+
+**Role and execution identity.** A Builder remains a Builder whichever model runs it. Expose the assigned role, the runtime used and the model identity the runtime reports as separate facts. Leave an unreported model unknown. Today the Claude launcher already accepts a per-dispatch `--model` argument. Choosing a model by role is the next design change. Its configuration and dispatch behaviour are outside this tracing change.
+
+**Turn correlation and content.** Pass the Coordinator turn and worker session identities when the runtime establishes their relationship. A chat ID alone cannot identify which turn launched a worker. The common interface carries metadata such as identities, phase, timing, outcome and observed model/tool activity. Each integration owns any separate opt-in for prompt text, responses, tool arguments and raw results. LangSmith retains its existing opt-in for full native nesting.
+
+**How to verify portability.** In automated tests, supply a small stand-in through the same interface as an installed tracing plugin. Have it record the observations it receives so the test can check their contents with LangSmith absent. This fixture belongs in the test suite. Operators select their actual tracing tool or turn tracing off.

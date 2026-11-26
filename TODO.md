@@ -10,6 +10,7 @@ These are triggers for reconsideration, not a roadmap to implement after v0.2.
 | Continuous observer or automatic actions | Advisory findings are demonstrably accurate and allowed actions can be bounded. |
 | Observer calibration / false positives / framing comparisons | The advisory observer is useful enough to consider broader authority. One demonstration is not calibration. |
 | Automatic prompt/playbook optimisation | Recurring failure classes and representative independent evaluations exist. |
+| Choose the model for each factory role | Shape this after the tracing boundary is agreed. A user should be able to switch the Builder's model while keeping the Verifier's choice and both roles' responsibilities intact. |
 | Provider adapters or model routing | A second actual runtime is needed after the first route works. |
 | Embeddings, context scoring, memory retrieval | Direct references cannot resolve a concrete retrieval failure. |
 | Automatic context resets | Measurements on the chosen workload show a benefit over explicit checkpoints. |
