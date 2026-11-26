@@ -1,0 +1,693 @@
+"""Risk tests against real temporary Git checkouts and subprocesses; no model mocks."""
+from argparse import Namespace
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from textwrap import dedent
+import time
+import unittest
+from unittest.mock import patch
+
+SOURCE = Path(__file__).resolve().parents[1]
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True).stdout.decode().strip()
+
+
+def make_repo(root):
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.name", "Fixture")
+    git(root, "config", "user.email", "fixture@example.invalid")
+    git(root, "config", "commit.gpgsign", "false")
+
+
+def commit(root):
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "fixture candidate")
+
+
+class FactoryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.framework_temp = tempfile.TemporaryDirectory(prefix="factory-definitions-")
+        cls.framework = Path(cls.framework_temp.name) / "framework"
+        make_repo(cls.framework)
+        for name in ("neumann-factory", "AGENTS.md"):
+            shutil.copyfile(SOURCE / name, cls.framework / name)
+        for folder in ("roles", "workflows"):
+            shutil.copytree(SOURCE / folder, cls.framework / folder)
+        commit(cls.framework)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.framework_temp.cleanup()
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="factory-risk-")
+        self.addCleanup(self.temp.cleanup)
+        self.area = Path(self.temp.name)
+        self.root = self.area / "project"
+        make_repo(self.root)
+        (self.root / "requirements.md").write_text("R1: a bounded verified change.\n")
+        (self.root / "AGENTS.md").write_text("Preserve unrelated work.\n")
+        (self.root / ".gitignore").write_text("keep-this-entry\n__pycache__/\n")
+        (self.root / "code.py").write_text("print('candidate')\n")
+        self.assignment = self.area / "assignment.md"
+        self.assignment.write_text("Implement R1 in code.py; no external actions. Next: builder.\n")
+        self.config_path = self.area / "config.json"
+        self.config = {"format_version": 1, "project_id": "fixture-one",
+                       "framework_ref": git(self.framework, "rev-parse", "HEAD"),
+                       "documents": {"requirements": ["requirements.md"]},
+                       "execution_scope": {"allowed": "R1", "escalate": "scope changes"},
+                       "checks": [{"id": "unit", "argv": [sys.executable, "-B", "-c", "print('captured')"],
+                                   "cwd": ".", "timeout_seconds": 3}], "repair_limit": 2}
+        self.config_path.write_text(json.dumps(self.config))
+        self.call("init", "--config", str(self.config_path))
+        commit(self.root)
+        self.directory = self.root / ".agent/runs/risk"
+
+    def call(self, *args, expected=0, root=None):
+        process = subprocess.run([sys.executable, str(self.framework / "neumann-factory"),
+                                  "--project", str(root or self.root), *args],
+                                 capture_output=True, text=True)
+        self.assertEqual(process.returncode, expected, process.stdout + process.stderr)
+        return json.loads(process.stdout) if expected == 0 else process
+
+    def state(self):
+        return json.loads((self.directory / "run.json").read_text())
+
+    def start(self, *extra):
+        self.call("start", "--run", "risk", "--change", "requirements.md", "--assignment",
+                  str(self.assignment), "--next", "Build R1", *extra)
+        self.cp("--phase", "verifying")
+
+    def cp(self, *extra, expected=0):
+        return self.call("checkpoint", "--run", "risk", "--reason", "Explicit risk-test decision", *extra, expected=expected)
+
+    def check(self, expected=0, identity="unit"):
+        return self.call("check", "--run", "risk", "--id", identity, expected=expected)
+
+    def report(self, **overrides):
+        state = self.state()
+        latest = {c["check_id"]: c for c in state["checks"]}
+        report = {"format_version": 1, "verdict": "pass", "candidate_commit": state["candidate"]["commit"],
+                  "accepted_input_fingerprint": state["accepted_input_fingerprint"],
+                  "required_check_ids": state["required_check_ids"],
+                  "evidence_ids": [latest[k]["id"] for k in state["required_check_ids"] if k in latest],
+                  "requirement_references": ["requirements.md#R1"], "omissions": []}
+        report.update(overrides)
+        path = self.area / "report.json"
+        path.write_text(json.dumps(report))
+        self.cp("--report-kind", "verifier", "--report", str(path))
+
+    def change_command(self, script, timeout=3):
+        path = self.root / ".agent/project.json"
+        config = json.loads(path.read_text())
+        config["checks"][0].update(argv=[sys.executable, "-B", "-c", script], timeout_seconds=timeout)
+        path.write_text(json.dumps(config))
+        commit(self.root)
+
+    def test_attachment_is_idempotent_and_isolated(self):
+        before = {p: (self.root / p).read_bytes() for p in ("requirements.md", "AGENTS.md", ".gitignore", ".agent/project.json")}
+        self.call("init", "--config", str(self.config_path))
+        self.assertEqual(before, {p: (self.root / p).read_bytes() for p in before})
+        self.assertEqual((self.root / ".gitignore").read_text().count("/.agent/runs/"), 1)
+        self.assertEqual(git(self.root, "check-ignore", ".agent/runs/test"), ".agent/runs/test")
+        self.assertIn(".agent/project.json", git(self.root, "ls-files"))
+        second = self.area / "other"
+        make_repo(second)
+        (second / "different.md").write_text("Other authoritative requirements.")
+        self.config.update(project_id="fixture-two", documents={"requirements": ["different.md"]})
+        self.config_path.write_text(json.dumps(self.config))
+        self.call("init", "--config", str(self.config_path), root=second)
+        commit(second)
+        self.call("start", "--run", "risk", "--change", "different.md", "--assignment", str(self.assignment),
+                  "--next", "Other outcome", root=second)
+        self.start()
+        other = json.loads((second / ".agent/runs/risk/run.json").read_text())
+        self.assertNotEqual(other["project_id"], self.state()["project_id"])
+        self.assertNotEqual(other["accepted_input_fingerprint"], self.state()["accepted_input_fingerprint"])
+
+    def test_preserves_existing_config_and_rejects_broad_ignores(self):
+        original = (self.root / ".agent/project.json").read_bytes()
+        self.config["project_id"] = "different"
+        self.config_path.write_text(json.dumps(self.config))
+        self.call("init", "--config", str(self.config_path), expected=2)
+        self.assertEqual(original, (self.root / ".agent/project.json").read_bytes())
+        (self.root / ".gitignore").write_text("/.agent/\n")
+        self.call("init", expected=2)
+        self.assertEqual((self.root / ".gitignore").read_text(), "/.agent/\n")
+
+    def test_resume_is_read_only_and_reconstructs_after_restart(self):
+        self.start()
+        self.cp("--next", "Inspect completed analysis and build R1")
+        before = (self.directory / "run.json").read_bytes()
+        (self.directory / "handoff.md").unlink()
+        result = self.call("resume", "--run", "risk")
+        self.assertEqual(before, (self.directory / "run.json").read_bytes())
+        text = (self.directory / "handoff.md").read_text()
+        for expected in ("Implement R1", "unit: missing", "Inspect completed analysis", "requirements.md"):
+            self.assertIn(expected, text)
+        self.assertFalse(result["mismatches"])
+        (self.root / "requirements.md").write_text("Changed requirements.")
+        self.assertTrue(self.call("resume", "--run", "risk")["mismatches"])
+        self.assertEqual(before, (self.directory / "run.json").read_bytes())
+        old_paths = [x["path"] for x in self.state()["inputs"]]
+        self.cp("--reconcile")
+        self.assertTrue(all((self.directory / p).exists() for p in old_paths))
+        self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+
+    def test_claude_capture_links_dispatch_and_outcome_to_the_saved_assignment(self):
+        self.start()
+        state_file = self.directory / "run.json"
+        before = state_file.read_bytes()
+        assignment = self.state()["assignments"][-1]
+        claude = self.area / "claude"
+        claude.write_text(f"#!{sys.executable}\n" + dedent("""\
+            from datetime import datetime, timezone
+            import json
+            import os
+            from pathlib import Path
+            import sys
+
+            if sys.argv[1:3] == ["auth", "status"]:
+                print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}))
+                sys.exit(0)
+            session = sys.argv[sys.argv.index("--session-id") + 1]
+            capture = Path(".agent/runs/risk/artifacts") / ("claude-" + session)
+            dispatch, = map(json.loads, (capture / "events.jsonl").read_text().splitlines())
+            assert dispatch["event"] == "worker_dispatched" and dispatch["claude_session_id"] == session
+            assert sys.stdin.read() == Path("..", "assignment.md").read_text()
+            print(json.dumps({"type": "system", "subtype": "init",
+                              "session_id": session, "model": "claude-fixture"}))
+            def activity(event_type, content, **fields):
+                envelope = {"type": event_type, "session_id": session,
+                            "timestamp": datetime.now(timezone.utc).isoformat(), **fields}
+                envelope["message"] = {"content": [content]}
+                if event_type == "assistant":
+                    envelope["message"].update(id="msg_fixture", model="claude-fixture",
+                                               usage={"input_tokens": 42, "output_tokens": 1})
+                print(json.dumps(envelope))
+            activity("assistant", {"type": "thinking", "thinking": "PRIVATE_FIXTURE_THINKING"})
+            activity("assistant", {"type": "tool_use", "name": "Read", "id": "call_fixture",
+                                   "input": {"file_path": "PRIVATE_FIXTURE_PATH"}})
+            activity("user", {"type": "tool_result", "tool_use_id": "call_fixture",
+                              "content": "PRIVATE_FIXTURE_FILE"},
+                     tool_use_result={"file": {"content": "PRIVATE_FIXTURE_FILE",
+                                                "numLines": 3, "startLine": 2}})
+            print(json.dumps({"type": "result", "session_id": session,
+                              "result": "PRIVATE_FIXTURE_RESULT", "usage": {"input_tokens": 42}}))
+            sys.exit(int(os.environ["FACTORY_FIXTURE_EXIT"]))
+            """))
+        claude.chmod(0o700)
+        langsmith = self.area / "langsmith"
+        langsmith.write_text(f"#!{sys.executable}\n" + dedent("""\
+            import os
+            from pathlib import Path
+            import sys
+
+            assert sys.argv[1:] == ["--profile", "fixture-eu", "--api-url",
+                "https://eu.api.smith.langchain.com", "api", "runs/batch", "-X", "POST", "--input", "-"]
+            assert "LANGSMITH_API_KEY" not in os.environ
+            with Path(__file__).with_name("uploaded.json").open("x") as output:
+                output.write(sys.stdin.read())
+            """))
+        langsmith.chmod(0o700)
+        command = [sys.executable, str(SOURCE / "capture-claude"), "--project", str(self.root), "--run", "risk"]
+        export_args = ["--langsmith-eu-project", "fixture-project", "--langsmith-profile", "fixture-eu"]
+        git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
+        git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
+        dispatch_ids = set()
+        for exit_status, chat_args in ((0, ["--coordinator-chat-id", "fixture-chat"]), (17, [])):
+            with self.subTest(exit_status=exit_status):
+                env = dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"],
+                           FACTORY_FIXTURE_EXIT=str(exit_status), LANGSMITH_API_KEY="fixture-key",
+                           LANGSMITH_ENDPOINT="https://api.smith.langchain.com")
+                capture_args = [] if exit_status == 0 else ["--local-only"]
+                result = subprocess.run(command + chat_args + capture_args, cwd=self.framework,
+                                        env=env, capture_output=True)
+                self.assertEqual(result.returncode, exit_status, result.stderr.decode())
+                summary = json.loads(result.stdout)
+                directory = Path(summary["capture_directory"])
+                self.assertEqual(directory.parent, self.directory.resolve() / "artifacts")
+                events_path = directory / "events.jsonl"
+                dispatch, outcome = map(json.loads, events_path.read_text().splitlines())
+                self.assertEqual(dispatch["event"], "worker_dispatched")
+                self.assertEqual(outcome["event"], "worker_outcome")
+                for key in ("dispatch_id", "project_id", "run_id", "assignment_id", "attempt", "claude_session_id"):
+                    self.assertEqual(dispatch[key], outcome[key])
+                    self.assertEqual(dispatch[key], summary[key])
+                self.assertEqual(dispatch["assignment_id"], assignment["id"])
+                self.assertEqual(dispatch["attempt"], assignment["attempt"])
+                self.assertEqual(dispatch["launcher_cwd"], str(self.framework.resolve()))
+                self.assertEqual(dispatch.get("coordinator_chat_id"), chat_args[-1] if chat_args else None)
+                self.assertEqual(dispatch.get("coordinator_chat_id"), outcome.get("coordinator_chat_id"))
+                self.assertEqual(outcome["exit_status"], exit_status)
+                self.assertEqual(outcome["duration_ms"], summary["duration_ms"])
+                manifest = self.directory / outcome["invocation_record"]
+                self.assertEqual(json.loads(manifest.read_bytes())["dispatch_id"], dispatch["dispatch_id"])
+                self.assertEqual(git(self.root, "check-ignore", str(events_path)), str(events_path))
+                dispatch_ids.add(dispatch["dispatch_id"])
+                if exit_status == 0:
+                    uploaded_path = self.area / "uploaded.json"
+                    uploaded = uploaded_path.read_text()
+                    self.assertNotIn("PRIVATE_FIXTURE_", uploaded)
+                    self.assertNotIn(str(self.root), uploaded)
+                    root, worker, model, tool = json.loads(uploaded)["post"]
+                    self.assertEqual(root["id"], dispatch["dispatch_id"])
+                    self.assertEqual(root["inputs"], {"input": "Claude verifier · risk · A1/1"})
+                    self.assertEqual(root["extra"]["metadata"]["worker_role"], "verifier")
+                    self.assertTrue(root["outputs"]["output"].startswith("Succeeded · "))
+                    self.assertEqual(root["outputs"]["exit_status"], 0)
+                    self.assertEqual(root["events"][1]["name"], "worker_outcome")
+                    self.assertEqual(worker["id"], dispatch["claude_session_id"])
+                    self.assertEqual(worker["parent_run_id"], root["id"])
+                    for span in (root, worker, model, tool):
+                        self.assertEqual(span["extra"]["metadata"]["thread_id"], worker["id"])
+                    self.assertEqual(model["run_type"], "llm")
+                    self.assertEqual(model["parent_run_id"], worker["id"])
+                    self.assertEqual(model["outputs"]["observed_blocks"], ["thinking", "tool_use"])
+                    self.assertEqual(model["inputs"]["recorded_input_usage"], {"input_tokens": 42})
+                    self.assertEqual(tool["run_type"], "tool")
+                    self.assertEqual(tool["name"], "Read")
+                    self.assertEqual(tool["parent_run_id"], worker["id"])
+                    self.assertEqual(tool["outputs"], {"outcome": "returned", "numLines": 3, "startLine": 2})
+                    self.assertEqual(tool["extra"]["metadata"]["model_response_run_id"], model["id"])
+                    self.assertEqual(tool["extra"]["metadata"]["result_capture_line"], 4)
+                    self.assertEqual(worker["outputs"]["usage"], {"input_tokens": 42})
+                    self.assertEqual(summary["langsmith"]["status"], "submitted")
+                    retry = subprocess.run(command + export_args + ["--publish-session", worker["id"]],
+                                           cwd=self.framework, env=env, capture_output=True)
+                    self.assertEqual(retry.returncode, 0, retry.stderr.decode())
+                    self.assertEqual(json.loads(retry.stdout)["langsmith"], summary["langsmith"])
+                    receipt_path = directory / "langsmith.json"
+                    legacy = dict(summary["langsmith"])
+                    del legacy["activity_spans_version"]
+                    receipt_path.write_text(json.dumps(legacy))
+                    legacy_bytes = receipt_path.read_bytes()
+                    uploaded_path.unlink()
+                    enrichment = subprocess.run(command + export_args + ["--publish-session", worker["id"]],
+                                                cwd=self.framework, env=env, capture_output=True)
+                    self.assertEqual(enrichment.returncode, 0, enrichment.stderr.decode())
+                    self.assertEqual(json.loads(uploaded_path.read_bytes())["post"], [model, tool])
+                    self.assertEqual(receipt_path.read_bytes(), legacy_bytes)
+                else:
+                    self.assertNotIn("langsmith", summary)
+                    self.assertFalse((directory / "langsmith.json").exists())
+        self.assertEqual(len(dispatch_ids), 2)
+        self.assertEqual(state_file.read_bytes(), before)
+
+    def test_nesting_binds_the_active_full_desktop_turn(self):
+        capture = runpy.run_path(str(SOURCE / "capture-claude"))
+        session = "00000000-0000-4000-8000-000000000001"
+        turn = "00000000-0000-4000-8000-000000000002"
+        home = self.area / "codex"
+        rollout = home / "sessions" / "2026" / "11" / "24" / ("rollout-test-" + session + ".jsonl")
+        rollout.parent.mkdir(parents=True)
+        messages = [
+            {"type": "session_meta", "payload": {"id": session, "originator": "Codex Desktop"}},
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+            {"type": "response_item", "payload": {"text": "x" * 70000}},
+        ]
+        message_text = "".join(json.dumps(entry) + "\n" for entry in messages)
+        rollout.write_text(message_text + "{")
+        privacy = home / "langsmith_state_privacy.json"
+        def mode(value):
+            privacy.write_text(json.dumps({"threads": {session: {"turns": {turn: value}}}}))
+        mode("full")
+        git(self.root, "config", "--local", "neumannFactory.langsmithCodexNesting", "true")
+        args = Namespace(langsmith_native_plugin=True, coordinator_chat_id=None, role=None)
+        context = capture["nesting_context"]
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": session, "CODEX_HOME": str(home)}):
+            binding = context(self.root, args)
+            self.assertEqual(binding["coordinator_turn_id"], turn)
+            self.assertEqual(binding["coordinator_chat_id"], session)
+            mode("metadata")
+            self.assertEqual(context(self.root, args), {})
+            mode("full")
+            ended = {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn}}
+            rollout.write_text(message_text + json.dumps(ended) + "\n")
+            self.assertEqual(context(self.root, args), {})
+
+    def test_nested_worker_copies_keep_hierarchy_and_exclude_usage(self):
+        capture = runpy.run_path(str(SOURCE / "capture-claude"))
+        chat = "00000000-0000-4000-8000-000000000010"
+        coordinator = "00000000-0000-4000-8000-000000000011"
+        worker = "00000000-0000-4000-8000-000000000012"
+        turn = "00000000-0000-4000-8000-000000000013"
+        model = "00000000-0000-4000-8000-000000000014"
+        tool = "00000000-0000-4000-8000-000000000015"
+        session = "00000000-0000-4000-8000-000000000016"
+        project = "00000000-0000-4000-8000-000000000017"
+        when = "2026-11-24T21:40:00Z"
+        parent = {"id": coordinator, "trace_id": coordinator, "session_id": project, "name": "openai.codex",
+                  "dotted_order": "20261124T214000000000Z" + coordinator,
+                  "extra": {"metadata": {"thread_id": chat}}}
+        metadata = {"project_id": "fixture", "run_id": "run", "assignment_id": 1,
+                    "attempt": 2, "coordinator_chat_id": chat}
+        record = {**metadata, "coordinator_trace_id": coordinator, "dispatch_id": worker,
+                  "claude_session_id": session, "worker_role": "verifier"}
+        def span(identity, name, kind, ancestor):
+            return {"run_id": identity, "name": name, "run_type": kind, "trace_id": worker,
+                    "parent_run_id": ancestor, "custom_metadata": {**metadata, "thread_id": session},
+                    "inputs": {"input": "published"}, "outputs": {"output": "redacted"},
+                    "token_usage": {"total_tokens": 200}, "start_time": when, "end_time": when}
+        original = [span(worker, "Factory Claude dispatch", "chain", None),
+                    span(turn, "Claude Code Turn", "chain", worker),
+                    span(model, "Claude", "llm", turn), span(tool, "Bash", "tool", turn)]
+        url = "https://eu.smith.langchain.com/trace/" + worker
+        make = capture["worker_children"]
+        copies = make(original, record, parent, project, url)
+        self.assertEqual(copies, make(list(reversed(original[:2])) + original[2:], record, parent, project, url))
+        root, copied_turn, copied_model, copied_tool = copies
+        self.assertEqual(root["name"], "Claude verifier")
+        self.assertEqual(root["parent_run_id"], coordinator)
+        self.assertEqual(root["outputs"]["worker_trace_url"], url)
+        self.assertIsNone(original[0]["parent_run_id"])
+        self.assertEqual(original[0]["custom_metadata"]["thread_id"], session)
+        for child in (copied_model, copied_tool):
+            self.assertEqual(child["parent_run_id"], copied_turn["id"])
+            self.assertEqual(child["trace_id"], coordinator)
+            self.assertEqual(child["extra"]["metadata"]["thread_id"], chat)
+            self.assertNotIn("token_usage", child)
+            self.assertEqual(child["outputs"]["output"], "redacted")
+        parent["extra"]["metadata"]["ls_tracing_mode"] = "metadata"
+        with self.assertRaises(capture["factory"]["Refused"]):
+            make(original, record, parent, project, url)
+
+    def test_native_tracing_defaults_are_project_local_and_respect_overrides(self):
+        load = runpy.run_path(str(SOURCE / "capture-claude"))["load_langsmith_defaults"]
+        plugin = self.area / "installed-plugin"
+        git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
+        git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
+        git(self.root, "config", "--local", "neumannFactory.langsmithNativePlugin", str(plugin))
+
+        def defaults(**overrides):
+            args = Namespace(**{"local_only": False, "langsmith_eu_project": None,
+                                "langsmith_profile": None, "langsmith_native_plugin": None,
+                                **overrides})
+            load(self.root, args)
+            return args
+
+        configured = defaults()
+        self.assertEqual(configured.langsmith_native_plugin, str(plugin))
+        self.assertEqual(configured.langsmith_eu_project, "fixture-project")
+        self.assertEqual(configured.langsmith_profile, "fixture-eu")
+        self.assertIsNone(defaults(local_only=True).langsmith_native_plugin)
+        self.assertIsNone(defaults(langsmith_eu_project="other", langsmith_profile="other-eu").langsmith_native_plugin)
+        override = self.area / "other-plugin"
+        self.assertEqual(defaults(langsmith_native_plugin=override).langsmith_native_plugin, override)
+
+    def test_factory_trace_exists_before_dispatch_and_links_without_changing_worker_thread(self):
+        cli = self.area / "langsmith"
+        cli.write_text(f"#!{sys.executable}\n" + dedent("""\
+            import json
+            import os
+            from pathlib import Path
+            import sys
+            assert os.environ["LANGSMITH_PROFILE"] == "fixture-eu"
+            assert os.environ["LANGSMITH_ENDPOINT"] == "https://eu.api.smith.langchain.com"
+            assert "LANGSMITH_API_KEY" not in os.environ
+            args = sys.argv[1:]
+            if args[:3] == ["--format", "json", "runs"]:
+                print(json.dumps({"url": "https://eu.smith.langchain.com/trace/" + args[args.index("--trace-id") + 1]}))
+            else:
+                with Path(__file__).with_name("requests.jsonl").open("a") as log:
+                    print(json.dumps({"args": args, "body": json.load(sys.stdin)}), file=log)
+            """))
+        cli.chmod(0o700)
+        for key, value in (("langsmithRunTracing", "true"), ("langsmithEuProject", "fixture-project"),
+                           ("langsmithProfile", "fixture-eu")):
+            git(self.root, "config", "--local", "neumannFactory." + key, value)
+        chat = "00000000-0000-4000-8000-000000000031"
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": chat, "PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                    "LANGSMITH_API_KEY": "private-fixture-key"}):
+            start = self.call("start", "--run", "risk", "--change", "requirements.md",
+                              "--assignment", str(self.assignment), "--next", "PRIVATE_FIXTURE_NEXT")
+            trace = start["langsmith"]["trace_id"]
+            self.assertEqual(start["langsmith"]["status"], "submitted")
+            self.assertFalse((self.directory / "artifacts").exists())
+            self.cp("--phase", "blocked", "--blocker", "PRIVATE_FIXTURE_BLOCKER")
+            self.cp("--phase", "cancelled")
+            state_path = self.directory / "run.json"
+            state_bytes = state_path.read_bytes()
+            worker_id = "00000000-0000-4000-8000-000000000032"
+            worker_session = "00000000-0000-4000-8000-000000000033"
+            worker_spans = [{"trace_id": worker_id, "extra": {"metadata": {"thread_id": worker_session}}}]
+            launcher = runpy.run_path(str(SOURCE / "capture-claude"))
+            launcher["link_factory_trace"](
+                self.directory / "artifacts" / ("claude-" + worker_session),
+                {"profile": "fixture-eu", "project": "fixture-project", "trace_id": worker_id},
+                {"project_id": "fixture-one", "run_id": "risk", "assignment_id": 1, "attempt": 1,
+                 "claude_session_id": worker_session, "started_at": self.state()["created_at"],
+                 "finished_at": self.state()["updated_at"], "exit_status": 0},
+                worker_spans,
+            )
+        recorded = (self.area / "requests.jsonl").read_text()
+        self.assertNotIn("PRIVATE_FIXTURE", recorded)
+        created, blocked, closed = map(json.loads, recorded.splitlines())
+        root, = created["body"]["post"]
+        self.assertEqual(root["id"], trace)
+        self.assertEqual(root["extra"]["metadata"]["coordinator_chat_id"], chat)
+        self.assertEqual(root["inputs"], {"input": "Codex coordinator · risk"})
+        self.assertEqual(root["outputs"]["output"], "Ready")
+        self.assertNotIn("end_time", root)
+        checkpoint, = blocked["body"]["post"]
+        self.assertEqual(checkpoint["parent_run_id"], trace)
+        self.assertEqual(checkpoint["outputs"]["blocker_count"], 1)
+        self.assertEqual(closed["args"][1], "runs/" + trace)
+        self.assertEqual(closed["body"]["outputs"]["phase"], "cancelled")
+        self.assertEqual(closed["body"]["outputs"]["output"], "Cancelled")
+        self.assertIn("end_time", closed["body"])
+        self.assertEqual(state_path.read_bytes(), state_bytes)
+        worker, link = worker_spans
+        self.assertEqual(worker["extra"]["metadata"]["thread_id"], worker_session)
+        self.assertEqual(worker["extra"]["metadata"]["factory_trace_id"], trace)
+        self.assertEqual(link["parent_run_id"], trace)
+        self.assertEqual(link["outputs"]["worker_trace_url"], "https://eu.smith.langchain.com/trace/" + worker_id)
+
+    def test_one_active_run_cancellation_and_no_fake_complete_transition(self):
+        self.start()
+        self.call("start", "--run", "second", "--change", "requirements.md", "--assignment",
+                  str(self.assignment), "--next", "No overlap", expected=2)
+        self.cp("--phase", "building", expected=2)
+        self.cp("--phase", "complete", expected=2)
+        self.cp("--phase", "cancelled", "--next", "Inspect any remaining worker")
+        self.cp("--phase", "verifying", expected=2)
+
+    def test_pass_gate_and_ignored_test_byproducts(self):
+        self.change_command("from pathlib import Path; p=Path('__pycache__'); p.mkdir(exist_ok=True); (p/'result').write_text('ignored'); print('pass')")
+        self.start()
+        self.assertTrue(self.check()["eligible"])
+        self.report()
+        self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
+
+    def test_unignored_byproducts_and_dirty_checks_stay_ineligible(self):
+        self.change_command("from pathlib import Path; Path('byproduct').write_text('unignored')")
+        self.start()
+        self.assertFalse(self.check()["eligible"])
+        (self.root / "byproduct").unlink()
+        self.report()
+        self.call("complete", "--run", "risk", expected=2)
+        self.assertFalse(self.state()["checks"][-1]["eligible"])
+        self.cp("--phase", "verifying")
+        (self.root / "unrelated").write_text("preserve me")
+        self.cp("--reconcile")
+        self.check()
+        (self.root / "byproduct").unlink()
+        (self.root / "unrelated").unlink()
+        self.cp("--reconcile")
+        self.report()
+        self.call("complete", "--run", "risk", expected=2)
+
+    def test_failed_missing_inconclusive_and_blocking_omissions(self):
+        self.change_command("raise SystemExit(7)")
+        self.start()
+        self.check(expected=1)
+        self.report()
+        self.call("complete", "--run", "risk", expected=2)
+        self.assertEqual(self.state()["checks"][-1]["exit_status"], 7)
+        self.change_command("print('now passes')")
+        self.cp("--reconcile", "--phase", "verifying")
+        self.report(evidence_ids=[])
+        self.call("complete", "--run", "risk", expected=2)
+        self.cp("--phase", "verifying")
+        self.check()
+        for report in ({"verdict": "inconclusive"}, {"omissions": [{"description": "R1 unchecked", "blocking": True}]}):
+            self.report(**report)
+            self.call("complete", "--run", "risk", expected=2)
+            self.cp("--phase", "verifying")
+
+    def test_new_candidate_requires_new_checks_and_report(self):
+        self.start()
+        old = self.check()["id"]
+        self.report()
+        (self.root / "code.py").write_text("print('new candidate')\n")
+        commit(self.root)
+        self.call("complete", "--run", "risk", expected=2)
+        self.cp("--reconcile", "--phase", "verifying")
+        self.assertEqual(self.state()["checks"][0]["id"], old)
+        self.report()
+        self.call("complete", "--run", "risk", expected=2)
+        self.cp("--phase", "verifying")
+        self.check()
+        self.report()
+        self.call("complete", "--run", "risk")
+
+    def test_input_configuration_output_and_report_tampering(self):
+        self.start()
+        self.check()
+        self.report()
+        for relative in ("requirements.md", ".agent/project.json"):
+            path = self.root / relative
+            data = path.read_bytes()
+            path.write_bytes(data + b"\n")
+            self.assertTrue(self.call("resume", "--run", "risk")["mismatches"])
+            self.call("complete", "--run", "risk", expected=2)
+            path.write_bytes(data)
+            self.cp("--phase", "verifying")
+        state = self.state()
+        for artifact in (state["checks"][-1]["outputs"][0], state["reports"][-1], state["inputs"][0]):
+            path = self.directory / artifact["path"]
+            data = path.read_bytes()
+            path.write_bytes(data + b"tampered")
+            self.call("complete", "--run", "risk", expected=2)
+            path.write_bytes(data)
+            self.cp("--phase", "verifying")
+
+    def test_new_check_after_report_invalidates_approval(self):
+        self.start()
+        self.check()
+        self.report()
+        self.check()
+        self.call("complete", "--run", "risk", expected=2)
+        self.assertIsNone(self.state()["active_verifier"])
+
+    def test_check_selection_and_fingerprint(self):
+        config = json.loads((self.root / ".agent/project.json").read_text())
+        config["checks"].append(dict(config["checks"][0], id="second"))
+        (self.root / ".agent/project.json").write_text(json.dumps(config))
+        commit(self.root)
+        self.call("start", "--run", "risk", "--change", "requirements.md", "--assignment",
+                  str(self.assignment), "--next", "build", "--required", "unit", expected=2)
+        self.start("--required", "unit", "--reason", "Only R1 requires the unit check")
+        self.check()
+        self.report()
+        old = self.state()["accepted_input_fingerprint"]
+        self.cp("--reconcile", "--required", "unit,second")
+        state = self.state()
+        self.assertEqual(old, state["accepted_input_fingerprint"])
+        self.assertFalse(state["checks"][0]["eligible"])
+        entries = sorted([x["role"], x["source"], x["sha256"]] for x in state["inputs"])
+        computed = hashlib.sha256(json.dumps({"framework_revision": state["framework_revision"], "files": entries},
+                                            sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self.assertEqual(old, computed)
+        self.report()
+        self.call("complete", "--run", "risk", expected=2)
+
+    def test_timeout_and_unavailable_command_never_pass(self):
+        child = "import time; from pathlib import Path; time.sleep(0.5); Path('.agent/runs/leaked-child').write_text('survived')"
+        self.change_command("import subprocess,sys,time; subprocess.Popen([sys.executable,'-c'," + repr(child) + "]); time.sleep(10)", timeout=0.1)
+        self.start()
+        self.check(expected=1)
+        self.assertEqual(self.state()["checks"][-1]["outcome"], "timeout")
+        time.sleep(0.6)
+        self.assertFalse((self.root / ".agent/runs/leaked-child").exists())
+        self.report()
+        self.call("complete", "--run", "risk", expected=2)
+        config = json.loads((self.root / ".agent/project.json").read_text())
+        config["checks"][0]["argv"] = ["/nonexistent/neumann-fixture-command"]
+        (self.root / ".agent/project.json").write_text(json.dumps(config))
+        commit(self.root)
+        self.cp("--reconcile", "--phase", "verifying")
+        self.check(expected=1)
+        self.assertEqual(self.state()["checks"][-1]["outcome"], "unavailable")
+
+    def test_real_interruption_requires_explicit_reconciliation_and_no_replay(self):
+        self.change_command("from pathlib import Path; import time; Path('.agent/runs/side-effect').write_text('once'); time.sleep(20)")
+        self.start()
+        worker = subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root),
+                                   "check", "--run", "risk", "--id", "unit"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        child = None
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                checks = self.state()["checks"]
+                if checks and checks[-1]["pid"] and (self.root / ".agent/runs/side-effect").exists():
+                    child = checks[-1]["pid"]
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(child)
+            self.call("resume", "--run", "risk", expected=2)  # Live coordinator owns the lock.
+            worker.kill()
+            worker.communicate(timeout=3)
+            before = (self.directory / "run.json").read_bytes()
+            result = self.call("resume", "--run", "risk")
+            self.assertTrue(result["unfinished_check_ids"])
+            self.assertEqual(before, (self.directory / "run.json").read_bytes())
+            self.cp("--reconcile", expected=2)
+            self.cp("--phase", "cancelled", expected=2)
+            self.call("start", "--run", "replacement", "--change", "requirements.md", "--assignment",
+                      str(self.assignment), "--next", "No worker overlap", expected=2)
+            os.killpg(child, signal.SIGKILL)
+            child = None
+            self.cp("--reconcile", "--ack-stopped")
+            self.assertEqual(self.state()["checks"][-1]["outcome"], "interrupted")
+            self.assertEqual((self.root / ".agent/runs/side-effect").read_text(), "once")
+            self.assertEqual(len(self.state()["checks"]), 1)
+            self.cp("--phase", "cancelled")
+            self.call("start", "--run", "replacement", "--change", "requirements.md", "--assignment",
+                      str(self.assignment), "--next", "Start only after original worker was stopped")
+        finally:
+            if child:
+                try:
+                    os.killpg(child, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if worker.poll() is None:
+                worker.kill()
+            worker.communicate()
+
+    def test_repair_limits_and_new_assignment_cannot_reset_run_ceiling(self):
+        self.start()
+        for _ in range(2):
+            self.cp("--repair")
+            self.cp("--phase", "verifying")
+        self.cp("--repair", expected=2)
+        self.assertEqual(self.state()["phase"], "blocked")
+        self.cp("--new-assignment", str(self.assignment), expected=2)
+        self.assignment.write_text("Materially revised R1 assignment; different boundary, same source.\n")
+        self.cp("--new-assignment", str(self.assignment))
+        self.cp("--phase", "verifying")
+        self.cp("--repair")
+        self.cp("--phase", "verifying")
+        self.cp("--repair", expected=2)
+        self.assertEqual(self.state()["run_repairs"], 4)
+
+    def test_missing_report_fields_paths_and_dirty_framework_are_rejected(self):
+        self.start()
+        path = self.area / "bad-report.json"
+        path.write_text('{"format_version":1,"verdict":"pass"}')
+        self.cp("--report-kind", "verifier", "--report", str(path), expected=2)
+        self.call("resume", "--run", "../escape", expected=2)
+        helper = self.framework / "neumann-factory"
+        original = helper.read_bytes()
+        try:
+            helper.write_bytes(original + b"\n# uncommitted change\n")
+            self.assertTrue(self.call("resume", "--run", "risk")["mismatches"])
+            self.check(expected=2)
+        finally:
+            helper.write_bytes(original)
+
+
+if __name__ == "__main__":
+    unittest.main()

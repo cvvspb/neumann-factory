@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "project_id": "example-project",
+  "framework_ref": "REPLACE_WITH_COMMITTED_FRAMEWORK_REVISION",
+  "documents": {
+    "requirements": ["docs/requirements.md"],
+    "architecture": [],
+    "decisions": [],
+    "lessons": [],
+    "instructions": ["AGENTS.md"]
+  },
+  "checks": [
+    {"id": "unit", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"], "cwd": ".", "timeout_seconds": 300}
+  ],
+  "execution_scope": {
+    "allowed": "Only the accepted change and its ordinary tests/docs.",
+    "escalate": "Consequential semantic, architectural or irreversible decisions."
+  },
+  "repair_limit": 2
+}

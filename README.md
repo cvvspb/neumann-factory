@@ -1,0 +1,314 @@
+# Neumann Factory v0.2
+
+`neumann-factory` coordinates local software changes across projects. Project requirements, decisions and lessons stay
+in their authoritative documents; `.agent/project.json` only references them.
+Execution records live in each checkout's ignored `.agent/runs/` directory.
+
+Requires Python 3.10+, Git, and macOS or Linux (POSIX file locks/process groups).
+No packages, database, scheduler, model gateway or background service. The helper
+imports no runtime API. Use an installed agent runtime to launch fresh workers.
+
+## Attach a project
+
+Set `FACTORY` to this checkout and `PROJECT` to the target Git checkout root.
+Copy `templates/project.json` somewhere convenient, replace the project ID,
+document paths, checks and execution boundaries, then run:
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" init \
+  --config /path/to/project-config.json --ref HEAD
+```
+
+`HEAD` resolves in the framework repository to a full committed revision. Existing
+configuration is never overwritten. The exact `/.agent/runs/` ignore rule is
+appended once; other entries are preserved. Config stays trackable. Commit only
+the intended `.gitignore` and `.agent/project.json` attachment changes.
+
+Read [the workflow](workflows/change.md) and [review decisions](docs/REVIEW.md).
+The [baseline plan](docs/IMPLEMENTATION_PLAN.md) retains the accepted scope and
+historical context. [TODO.md](TODO.md) lists deferred work and its triggers.
+The [completed local demonstration](docs/DEMONSTRATION.md) records the actual
+fresh builder, observer, coordinator-resume and verifier sessions, acceptance
+result and remaining real-project attachment step.
+
+## Run a bounded change
+
+An assignment is an execution brief, not a new specification. State the outcome,
+canonical sources, allowed files, invariants, exclusions and next action in a
+temporary text file. `start` copies it into ignored run storage.
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-001 \
+  --change docs/accepted-change.md --assignment /path/to/assignment.md \
+  --next 'Launch a fresh builder for the bounded assignment'
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
+  --reason 'Assignment ready for the builder' --phase building
+```
+
+Use the run's **pinned role snapshots** under `inputs/`, not whatever instructions
+are now at framework HEAD. `start` reads definitions from the pinned Git commit.
+The executed helper must match its pinned committed bytes. Commit intentional
+framework changes and update the project pin explicitly, or use a checkout of the
+existing pinned revision. The helper never commits changes for you.
+
+All configured checks are required by default. A narrower `--required unit,lint`
+selection needs `--reason`. Reconciliation defaults to all currently configured
+checks; explicitly repeat a narrower selection and its reason if still justified.
+
+After the builder returns, commit only the assignment files and record the return:
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" resume --run change-001
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
+  --reconcile --reason 'Integrated and committed the accepted assignment' \
+  --report-kind builder --report /path/to/builder-return.txt --phase verifying \
+  --next 'Capture required checks, then obtain a fresh verifier'
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" check --run change-001 --id unit
+```
+
+Run each required check. Commands execute as argument arrays, in the configured
+project-relative directory, with a finite timeout. Results include timestamps,
+exit status, pre/post candidate status, fingerprint, output paths and SHA-256
+hashes. Failed, unavailable, interrupted and timed-out results never qualify.
+Dirty-tree results remain diagnostic even if the tree is cleaned later.
+Timeout/caught interruption terminates the process group. A killed coordinator
+can leave a worker alive; inspect it before acknowledging it stopped.
+
+A fresh verifier returns the JSON shape in [roles/verifier.md](roles/verifier.md).
+It must list the latest captured evidence ID for every required check. Import the
+original report bytes, then complete:
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
+  --reason 'Fresh verifier assessed this candidate and these inputs' \
+  --report-kind verifier --report /path/to/verifier.json
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" complete --run change-001
+```
+
+Any subsequent check clears the active verifier. Changes to candidate, documents,
+configuration, check selection or captured evidence require appropriate new checks
+and a new report. Report references name accepted document paths (optional `#anchor`).
+Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
+
+## Pause, resume and repair
+
+Before pausing, checkpoint completed work in `--reason`, blockers via repeated
+`--blocker`, and a concrete `--next`. Record observable session information with
+`--session-role`, `--session-id`, `--runtime`, `--model`; unknown is the default.
+
+`resume --run ID` compares current facts and regenerates `handoff.md` without
+changing `run.json` or rerunning anything. Read the handoff, current canonical
+documents and actual checkout. If a command is unfinished, confirm its process
+and descendants stopped before `checkpoint --reconcile --ack-stopped --reason ...`.
+The acknowledgment is a coordinator assertion, not a process-liveness detector.
+Old evidence remains available but ineligible after reconciliation.
+
+`checkpoint --repair --reason ...` returns verification to building and increments
+the assignment budget (default two). A materially revised assignment can use
+`--new-assignment FILE --reason ...`; identical briefs cannot reset the budget.
+Both paths count against the hard four-repair run ceiling. Reaching a limit saves
+a blocked state. An observer does not reset limits. Import an advisory return via
+`--report-kind observer`; the helper never acts on its recommendations.
+
+Cancellation uses `checkpoint --phase cancelled --reason ... --next ...` and
+preserves records. If checks are unfinished, cancellation requires `--ack-stopped`
+after confirming workers and descendants stopped. Replacement runs are refused
+while any earlier run still records a running check.
+A new checkout needs a new run; reference the old run in its start reason.
+
+## Fresh sessions in the installed runtime
+
+The live demonstration uses Codex's native fresh subagents (`fork_turns: "none"`).
+Each brief supplies the explicit project root, run ID, pinned role and relevant
+canonical sources. The builder gets its assignment; the verifier gets requirements
+and evidence before builder conclusions; the observer gets the staged reading
+order; the resumed coordinator gets only root/run/framework pointers. The parent
+coordinator imports returns and captures checks.
+
+For an installed Codex CLI, the inspected local help supports this equivalent
+manual launch recipe (the CLI recipe itself is not the live demonstration):
+
+```sh
+codex exec -C "$PROJECT" --sandbox workspace-write - < /path/to/fresh-builder-brief.txt
+codex exec -C "$PROJECT" --sandbox read-only - < /path/to/fresh-verifier-brief.txt
+```
+
+Start a new session for each role; do not use resume/fork of the builder for
+verification. A resumed coordinator means a **fresh session reading run files**,
+not a runtime continuation with the old conversation. If native fresh sessions
+are unavailable, open one manually and provide these same pointers; label that
+route accurately. Tool permissions remain the runtime's responsibility.
+
+## Dispatch a Claude Code worker
+
+For Claude assignments, dispatch through the Factory launcher from the
+coordinator. Use an existing run and subscription sign-in. Pass the target
+checkout and run ID from any working directory.
+
+```sh
+python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" \
+  --coordinator-chat-id "$COORDINATOR_CHAT_ID"
+```
+
+Omit `--coordinator-chat-id` when the coordinator chat ID is unavailable.
+The launcher sends the current saved assignment to a fresh Claude session.
+Tools are disabled by default. For an assignment that permits a
+specific Bash command, pass `--tools Bash` and a matching `--allowed-tools` rule.
+Use `--model` and `--effort` to select the review model and effort when needed.
+
+Each invocation prints its capture path under
+`.agent/runs/<run-id>/artifacts/claude-<session-id>/`. It writes raw stdout and
+stderr along with `invocation.json` and `events.jsonl`. The launcher records
+`worker_dispatched` before starting Claude and `worker_outcome` when the
+process returns or the launcher catches a failure. The events and invocation
+record share the dispatch, project, run, assignment, attempt and Claude session
+IDs. A dispatch without an outcome event indicates an incomplete event record.
+
+The launcher reads `run.json`, and the coordinator records workflow decisions
+through the Factory helper.
+
+### Trace the Factory run from the desktop coordinator
+
+With an EU LangSmith project and CLI profile configured below, opt in for this
+checkout:
+
+```sh
+git -C "$PROJECT" config --local neumannFactory.langsmithRunTracing true
+```
+
+A run started from a Codex desktop conversation creates a **Factory run**
+trace after the local run record is saved. The start output includes its
+LangSmith link. Checkpoints add spans showing the phase and blocker count. Completion
+and cancellation end the trace. The root trace includes a **Claude worker
+trace** link for each published dispatch to the same destination. Workers
+still have their own traces and Threads entries. Factory-created thread previews
+show the run name, worker role and assignment attempt. The output preview shows
+the run phase or worker outcome.
+
+The run trace sends identifiers, phase, timing and blocker counts. The CLI
+receipt lives in `langsmith-run.json` inside the ignored run directory.
+`run.json` remains authoritative. A failed upload leaves the local run
+usable, and the next checkpoint retries the sync.
+
+The separate [LangSmith Codex plugin](https://docs.langchain.com/langsmith/trace-with-codex)
+captures coordinator turns and Codex subagents. In the coordinator trace, the
+Factory start command's output contains the mission link. Enable the plugin
+for the target Codex project and review its hooks in the desktop app. The plugin
+can upload prompt, response, and tool content.
+
+### Link a dispatch to EU LangSmith
+
+Use an authenticated EU LangSmith CLI profile. Set both defaults in the target
+checkout's local Git configuration to submit traces on routine dispatches.
+
+```sh
+git -C "$PROJECT" config --local neumannFactory.langsmithEuProject "$TRACING_PROJECT"
+git -C "$PROJECT" config --local neumannFactory.langsmithProfile "$EU_PROFILE"
+```
+
+Use `--local-only` to keep an individual dispatch local. To select a destination
+explicitly, pass both publication options. An explicit destination uses
+metadata tracing unless it also specifies the native plugin.
+
+```sh
+python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" \
+  --coordinator-chat-id "$COORDINATOR_CHAT_ID" \
+  --langsmith-profile "$EU_PROFILE" --langsmith-eu-project "$TRACING_PROJECT"
+```
+
+The trace uses a **Factory Claude dispatch** parent with dispatch and outcome
+events and a **Claude Code session** child when the stream contains session
+initialisation. Both spans use the Claude session ID as their LangSmith
+`thread_id`, so the dispatch appears under that session in **Threads**.
+Expand the session for the model responses and tool calls observed in the
+stream. Tool spans show outcome and timing between the call and result events.
+Model spans show the time between observed response blocks, which excludes
+unobserved request time. Span metadata includes the corresponding JSONL line
+numbers. Default EU submission includes correlation IDs and available usage
+counts. Prompts, response text, tool arguments and raw results stay in the local
+capture. Claude uses subscription sign-in and safe mode.
+
+For a checkout approved for cloud content tracing, set the installed LangSmith
+plugin directory in its local Git configuration:
+
+```sh
+git -C "$PROJECT" config --local neumannFactory.langsmithNativePlugin "$LANGSMITH_PLUGIN_DIR"
+```
+
+To select native tracing for one dispatch or override the configured plugin
+path, pass the path explicitly:
+
+```sh
+python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" \
+  --langsmith-native-plugin "$LANGSMITH_PLUGIN_DIR"
+```
+
+Native tracing uses the EU project and CLI profile and nests Claude Code turns
+under the Factory session. Expand
+a turn to inspect visible model inputs and responses, tool arguments and results
+in LangSmith. The plugin uploads conversation content, which can include file
+contents; its built-in redaction covers known secret patterns. Local capture and
+Claude subscription sign-in still apply. Use the installed plugin from a trusted
+source and verify the trace in the destination project.
+
+### Expand Claude work inside the Codex trace
+
+Enable this per checkout after configuring the native Claude and Codex plugins
+for the same EU LangSmith project:
+
+```sh
+git -C "$PROJECT" config --local neumannFactory.langsmithCodexNesting true
+```
+
+A dispatch from an active, full-tracing Codex desktop turn records that turn
+alongside the Claude session. The launcher retries for up to an hour while the
+native traces become visible. It copies the published Claude spans into the
+Codex trace and links back to the original Claude Threads entry. The copied
+spans carry their source IDs and omit usage accounting fields. Building and
+verifying phases give the branches their default names. Supply
+`--role builder`, `--role verifier` or `--role worker` to override the label.
+
+The local `codex-nesting.json` receipt records the submission separately from
+Factory progress. To retry an eligible capture after the job stops, run
+`capture-claude --project "$PROJECT" --run "$RUN" --nest-dispatch "$CLAUDE_SESSION_ID"`.
+This uses the previously recorded turn and the same span IDs.
+
+To submit a saved capture or retry a failed submission, add
+`--publish-session "$CLAUDE_SESSION_ID"` with the same publication options.
+This reads the existing capture and reuses its trace and session IDs. The
+capture's `langsmith.json` records the submission status separately from the
+worker's exit status. For a previously submitted summary trace, this can add
+observed activity spans under the existing session without rewriting the
+original capture or receipt. Native plugin content is recorded during the
+original dispatch.
+
+## Verify the helper
+
+```sh
+cd "$FACTORY"
+python3 -m unittest discover -s tests -v
+```
+
+Tests use temporary local Git repositories with explicit identities. They cover
+attachment/isolation, pause/resume, drift, stale/altered/missing evidence, dirty
+checks, real interruption, timeouts with descendant cleanup, repair bounds and
+non-destructive recovery. No model is simulated as a live review.
+
+## Boundaries
+
+The coordinator invokes all state-changing helper commands, including checks.
+Builders and reviewers write isolated reports. The verifier inspects captured
+checks; when it needs another command, it asks the coordinator to capture it.
+Uncaptured test claims cannot satisfy completion. A checkout-wide lock serializes
+helper writes; there is one active run and one builder per checkout.
+
+The coordinator commits only assignment files. Never automatically stage, reset,
+clean or stash unrelated work. Ignored test output is allowed; unignored output
+makes a check diagnostic. Deliberately fix ignore rules, commit and recheck if
+appropriate. A clean checkout needs its own run; record any previous run reference.
+
+The gate proves evidence consistency, not requirement completeness, verifier
+judgement or independent reasoning. Commands and local coordinators are trusted;
+this helper is not a security boundary against malicious commands or state edits.
+Ignored records are not backed up by Git. Copy a stopped run directory to your
+chosen backup location when retention matters; review it for sensitive output.

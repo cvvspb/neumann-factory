@@ -1,0 +1,20 @@
+# Deferred work
+
+These are triggers for reconsideration, not a roadmap to implement after v0.2.
+
+| Addition | Reconsider only when |
+| --- | --- |
+| Scheduler, parallel builders, worktree management | Serial execution is a measured bottleneck and integration ownership is clear. |
+| Database or remote run storage | Real transactional concurrency, cross-machine access or substantial queries are needed. |
+| Full runtime hooks and transcript ingestion | Useful diagnoses repeatedly lack specific available evidence. |
+| Continuous observer or automatic actions | Advisory findings are demonstrably accurate and allowed actions can be bounded. |
+| Observer calibration / false positives / framing comparisons | The advisory observer is useful enough to consider broader authority. One demonstration is not calibration. |
+| Automatic prompt/playbook optimisation | Recurring failure classes and representative independent evaluations exist. |
+| Provider adapters or model routing | A second actual runtime is needed after the first route works. |
+| Embeddings, context scoring, memory retrieval | Direct references cannot resolve a concrete retrieval failure. |
+| Automatic context resets | Measurements on the chosen workload show a benefit over explicit checkpoints. |
+| Dashboard, hosted service, plugin registry, workflow language | The working file process has a demonstrated usability gap. |
+| Cross-project lesson promotion | Multiple projects show the same pattern and a proposed change passes relevant evaluation. |
+| Backup / retention tools | Manual retention of stopped run directories is insufficient in practice. |
+| Verifier-independence measurement | Additional authority would depend on demonstrated independent judgement. |
+| Windows support | An actual consumer needs a tested replacement for POSIX locking/process-group cleanup. |

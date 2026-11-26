@@ -1,0 +1,11 @@
+{
+  "name": "neumann-factory",
+  "private": true,
+  "packageManager": "pnpm@11.19.0",
+  "scripts": {
+    "spec": "openspec"
+  },
+  "devDependencies": {
+    "@fission-ai/openspec": "1.14.3"
+  }
+}

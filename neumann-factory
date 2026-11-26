@@ -1,0 +1,827 @@
+#!/usr/bin/env python3
+"""Neumann Factory v0.2: local records and evidence, no agent runtime dependencies."""
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import uuid
+
+VERSION = "0.2"
+DEFINITIONS = ["neumann-factory", "AGENTS.md", "workflows/change.md"] + [
+    "roles/" + role + ".md" for role in ("coordinator", "builder", "verifier", "observer")
+]
+TERMINAL = {"complete", "cancelled"}
+PHASES = {"ready", "building", "verifying", "blocked", "complete", "cancelled"}
+MAX_RUN_REPAIRS = 4
+EU_LANGSMITH_API = "https://eu.api.smith.langchain.com"
+RUN_TRACE_RECEIPT = "langsmith-run.json"
+
+
+class Refused(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Refused(message)
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def slug(value):
+    require(isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", value),
+            "IDs must be 1–80 letters, digits, underscores or hyphens.")
+    return value
+
+
+def local(root, relative):
+    """Refuse escape paths and symlinks, including intermediate components."""
+    p = Path(relative)
+    require(str(relative) and not p.is_absolute() and ".." not in p.parts,
+            "Expected a project-relative path: " + str(relative))
+    cursor = root
+    for part in p.parts:
+        cursor = cursor / part
+        require(not cursor.is_symlink(), "Symlink is not a managed path: " + str(cursor))
+    return cursor
+
+
+def git(root, *args, ok=True):
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    if ok:
+        require(result.returncode == 0, result.stderr.decode(errors="replace").strip())
+    return result
+
+
+def checkout(path):
+    root = Path(path).resolve(strict=True)
+    top = Path(git(root, "rev-parse", "--show-toplevel").stdout.decode().strip()).resolve()
+    require(root == top, "--project/--framework must name the Git checkout root.")
+    return root
+
+
+def atomic(path, data):
+    require(not path.is_symlink(), "Refusing to replace a symlink: " + str(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".save-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def read_json(path):
+    return json.loads(path.read_bytes())
+
+
+def dotted_segment(at, identity):
+    return at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + identity
+
+
+def langsmith_cli(profile, *args, payload=None):
+    env = os.environ.copy()
+    for key in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "LANGSMITH_WORKSPACE_ID"):
+        env.pop(key, None)
+    env.update(LANGSMITH_ENDPOINT=EU_LANGSMITH_API, LANGSMITH_PROFILE=profile)
+    result = subprocess.run(["langsmith", *args], env=env, capture_output=True,
+                            input=None if payload is None else encoded(payload), timeout=15)
+    require(result.returncode == 0, "EU LangSmith CLI returned exit status " + str(result.returncode))
+    return result.stdout
+
+
+def langsmith_url(profile, project, trace_id, started_at):
+    output = langsmith_cli(profile, "--format", "json", "runs", "get-url", "--project", project,
+                           "--run-id", trace_id, "--trace-id", trace_id, "--start-time", started_at)
+    url = json.loads(output)["url"]
+    require(url.startswith("https://eu.smith.langchain.com/"), "Unexpected LangSmith UI region.")
+    return url
+
+
+def run_label(run_id):
+    return re.sub(r"[-_]+", " ", run_id)
+
+
+def sync_run_trace(run, state):
+    path = local(run, RUN_TRACE_RECEIPT)
+    if not path.is_file():
+        return None
+    receipt = read_json(path)
+    identity = receipt["trace_id"]
+    phase = state["phase"]
+    blockers = len(state["blockers"])
+    displayed_phase = "blocked" if blockers and phase not in TERMINAL else phase
+    outputs = {"output": displayed_phase.capitalize(), "phase": phase, "blocker_count": blockers,
+               "updated_at": state["updated_at"]}
+    changes = {"outputs": outputs}
+    metadata = {key: state[key] for key in ("project_id", "run_id", "framework_revision")}
+    metadata.update(coordinator_chat_id=receipt["coordinator_chat_id"],
+                    thread_id=receipt["coordinator_chat_id"], factory_trace_id=identity)
+    if state["phase"] in TERMINAL:
+        changes["end_time"] = state["updated_at"]
+    try:
+        if receipt.get("published") and "end_time" in changes:
+            langsmith_cli(receipt["profile"], "api", "runs/" + identity, "-X", "PATCH",
+                          "--input", "-", payload=changes)
+        elif receipt.get("published"):
+            when = state["updated_at"]
+            child_id = str(uuid.uuid5(uuid.UUID(identity), when))
+            checkpoint = {
+                "id": child_id, "trace_id": identity, "parent_run_id": identity,
+                "name": "Factory checkpoint · " + displayed_phase, "run_type": "chain",
+                "start_time": when, "end_time": when, "session_name": receipt["project"],
+                "dotted_order": receipt["dotted_order"] + "." + dotted_segment(datetime.fromisoformat(when), child_id),
+                "inputs": metadata, "outputs": outputs, "extra": {"metadata": metadata},
+            }
+            langsmith_cli(receipt["profile"], "api", "runs/batch", "-X", "POST", "--input", "-",
+                          payload={"post": [checkpoint]})
+        else:
+            span = {
+                **changes, "id": identity, "trace_id": identity, "name": "Factory run",
+                "run_type": "chain", "start_time": state["created_at"],
+                "dotted_order": receipt["dotted_order"], "session_name": receipt["project"],
+                "inputs": {"input": "Codex coordinator · " + run_label(state["run_id"])},
+                "extra": {"metadata": metadata},
+                "events": [{"name": "factory_started", "time": state["created_at"]}],
+            }
+            langsmith_cli(receipt["profile"], "api", "runs/batch", "-X", "POST", "--input", "-",
+                          payload={"post": [span]})
+            receipt["published"] = True
+        receipt["status"] = "submitted"
+    except (OSError, Refused, subprocess.TimeoutExpired):
+        receipt["status"] = "failed"
+        print("Could not sync the EU LangSmith Factory trace. See " + str(path), file=sys.stderr)
+    if receipt.get("published") and not receipt.get("url"):
+        try:
+            receipt["url"] = langsmith_url(receipt["profile"], receipt["project"], identity, state["created_at"])
+        except (OSError, Refused, ValueError, KeyError, subprocess.TimeoutExpired):
+            pass
+    atomic(path, encoded(receipt) + b"\n")
+    return receipt
+
+
+def start_run_trace(root, run, state):
+    chat_id = os.environ.get("CODEX_THREAD_ID", "")
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", chat_id):
+        return None
+    enabled = git(root, "config", "--local", "--bool", "--get", "neumannFactory.langsmithRunTracing", ok=False)
+    if enabled.stdout.strip() != b"true":
+        return None
+    settings = {}
+    for option, key in (("project", "langsmithEuProject"), ("profile", "langsmithProfile")):
+        result = git(root, "config", "--local", "--get", "neumannFactory." + key, ok=False)
+        if result.returncode != 0 or not result.stdout.strip():
+            print("Factory tracing needs both the EU LangSmith project and profile.", file=sys.stderr)
+            return None
+        settings[option] = result.stdout.decode().strip()
+    identity = str(uuid.uuid4())
+    receipt = {**settings, "trace_id": identity, "coordinator_chat_id": chat_id,
+               "dotted_order": dotted_segment(datetime.fromisoformat(state["created_at"]), identity)}
+    atomic(local(run, RUN_TRACE_RECEIPT), encoded(receipt) + b"\n")
+    return sync_run_trace(run, state)
+
+
+def config_valid(root, config):
+    require(isinstance(config, dict) and config.get("format_version") == 1,
+            "Unsupported project configuration format.")
+    slug(config.get("project_id"))
+    require(isinstance(config.get("framework_ref"), str) and config["framework_ref"],
+            "framework_ref must name a committed framework revision.")
+    docs = config.get("documents")
+    require(isinstance(docs, dict) and docs.get("requirements"), "Reference authoritative requirements.")
+    for paths in docs.values():
+        require(isinstance(paths, list), "Document groups must be arrays of relative file paths.")
+        for path in paths:
+            require(isinstance(path, str) and Path(path).parts and Path(path).parts[0] != ".agent",
+                    "Canonical documents must live outside .agent/.")
+            require(local(root, path).is_file(), "Missing canonical document: " + path)
+    checks = config.get("checks")
+    require(isinstance(checks, list) and checks, "Configure at least one verification command.")
+    ids = []
+    for check in checks:
+        require(isinstance(check, dict), "Each check must be an object.")
+        ids.append(slug(check.get("id")))
+        argv = check.get("argv")
+        require(isinstance(argv, list) and argv and all(isinstance(x, str) and x for x in argv),
+                "Checks need nonempty argument arrays; shell strings are unsupported.")
+        require(isinstance(check.get("cwd"), str) and local(root, check["cwd"]).is_dir(),
+                "Each check needs an existing project-relative cwd.")
+        timeout = check.get("timeout_seconds")
+        require(type(timeout) in (float, int) and math.isfinite(timeout) and timeout > 0,
+                "Each check needs a positive finite timeout_seconds.")
+    require(len(ids) == len(set(ids)), "Duplicate check IDs.")
+    require(isinstance(config.get("execution_scope"), dict) and
+            all(config["execution_scope"].get(k) for k in ("allowed", "escalate")),
+            "execution_scope must define allowed work and escalation rules or references.")
+    limit = config.get("repair_limit", 2)
+    require(type(limit) is int and 0 <= limit <= MAX_RUN_REPAIRS, "repair_limit must be 0–4.")
+    return config
+
+
+def ignored(root):
+    require(git(root, "check-ignore", "-q", "--no-index", ".agent/runs/probe", ok=False).returncode == 0,
+            "Add the exact /.agent/runs/ ignore rule before using execution records.")
+    require(git(root, "check-ignore", "-q", "--no-index", ".agent/project.json", ok=False).returncode == 1,
+            ".agent/project.json must remain trackable; narrow broad ignore rules explicitly.")
+    require(not git(root, "ls-files", "--", ".agent/runs/").stdout,
+            "Execution files are already tracked. Resolve this explicitly; no files were untracked.")
+
+
+def initialize(args, root, framework):
+    target = local(root, ".agent/project.json")
+    source = Path(args.config) if args.config else target
+    require(source.is_file(), "Provide --config with your document references and checks.")
+    config = config_valid(root, read_json(source))
+    ref = args.ref or config["framework_ref"]
+    revision = git(framework, "rev-parse", "--verify", ref + "^{commit}").stdout.decode().strip()
+    config["framework_ref"] = revision
+    if target.exists():
+        require(read_json(target) == config, "Existing .agent/project.json differs; preserved unchanged.")
+    ignore = local(root, ".gitignore")
+    before = ignore.read_bytes() if ignore.exists() else b""
+    require(git(root, "check-ignore", "-q", "--no-index", ".agent/project.json", ok=False).returncode == 1,
+            "Existing ignore rules hide .agent/project.json; narrow them explicitly before attaching.")
+    require(not git(root, "ls-files", "--", ".agent/runs/").stdout,
+            "Execution storage contains tracked files; resolve explicitly before attaching.")
+    local(root, ".agent/runs")
+    if b"/.agent/runs/" not in before.splitlines():
+        atomic(ignore, before + (b"\n" if before and not before.endswith(b"\n") else b"") + b"/.agent/runs/\n")
+    if not target.exists():
+        atomic(target, json.dumps(config, indent=2).encode() + b"\n")
+    ignored(root)
+    return {"project_id": config["project_id"], "framework_revision": revision, "config": str(target)}
+
+
+@contextmanager
+def coordinator(root):
+    ignored(root)
+    directory = local(root, ".agent/runs")
+    directory.mkdir(parents=True, exist_ok=True)
+    with local(root, ".agent/runs/.coordinator.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("Another helper is active. Inspect its worker; do not assume it has stopped.")
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def candidate(root):
+    head = git(root, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
+    status = git(root, "status", "--porcelain=v1", "--untracked-files=all",
+                 "--ignore-submodules=none").stdout.decode(errors="replace")
+    dirty = hashlib.sha256(git(root, "diff", "--binary", "HEAD", "--").stdout)
+    for raw in git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split(b"\0"):
+        if raw:
+            path = root / os.fsdecode(raw)
+            dirty.update(raw + b"\0")
+            dirty.update(os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes())
+    return {"commit": head, "status": status, "dirty_fingerprint": dirty.hexdigest()}
+
+
+def inputs(root, framework, change):
+    raw = local(root, ".agent/project.json").read_bytes()
+    config = config_valid(root, json.loads(raw))
+    ref = config["framework_ref"]
+    require(re.fullmatch(r"[0-9a-f]{40,64}", ref), "Pin framework_ref to a full commit using init.")
+    git(framework, "rev-parse", "--verify", ref + "^{commit}")
+    entries = [("configuration", ".agent/project.json", raw)]
+    paths = {p for group in config["documents"].values() for p in group}
+    if local(root, "AGENTS.md").exists():
+        paths.add("AGENTS.md")
+    for path in sorted(paths):
+        entries.append(("document", path, local(root, path).read_bytes()))
+    require(Path(change).parts and Path(change).parts[0] != ".agent",
+            "The accepted change must be an authoritative document outside .agent/.")
+    entries.append(("change", change, local(root, change).read_bytes()))
+    for path in DEFINITIONS:
+        data = git(framework, "show", ref + ":" + path).stdout
+        entries.append(("framework", path, data))
+        if path == "neumann-factory":
+            require(Path(__file__).read_bytes() == data,
+                    "Helper differs from pinned revision. Use that committed helper checkout, or commit "
+                    "the intended framework change and explicitly update the project pin.")
+    manifest = sorted([role, path, digest(data)] for role, path, data in entries)
+    fingerprint = digest(encoded({"framework_revision": ref, "files": manifest}))
+    return config, entries, fingerprint
+
+
+def snapshot(run, entries):
+    prefix = "inputs/" + uuid.uuid4().hex[:12]
+    manifest = []
+    for role, path, data in entries:
+        destination = prefix + "/" + role + "/" + path
+        file = local(run, destination)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with file.open("xb") as out:
+            out.write(data)
+        manifest.append({"role": role, "source": path, "path": destination, "sha256": digest(data)})
+    return manifest
+
+
+def intact(run, artifact):
+    try:
+        return digest(local(run, artifact["path"]).read_bytes()) == artifact["sha256"]
+    except (OSError, Refused):
+        return False
+
+
+def history(state, event, reason):
+    state["history"].append({"at": now(), "event": event, "reason": reason})
+
+
+def handoff(run, state, mismatches=()):
+    assignment = state["assignments"][-1]
+    next_action = state["next_action"]
+    unfinished = [c["id"] for c in state["checks"] if c["outcome"] == "running"]
+    if unfinished:
+        next_action = "Inspect unfinished workers; confirm they stopped before checkpoint --reconcile --ack-stopped. Do not replay commands."
+    elif mismatches:
+        next_action = "Inspect mismatches, then explicitly checkpoint --reconcile with a reason; obtain fresh checks and verification."
+    rows = ["# Generated handoff — edits are overwritten", "", "run.json is authoritative operational state.", "",
+            "Run: " + state["run_id"] + " · project: " + state["project_id"],
+            "Phase: " + state["phase"], "Accepted change: " + state["change"],
+            "Candidate: " + state["candidate"]["commit"],
+            "Accepted inputs: " + state["accepted_input_fingerprint"],
+            "Framework: " + state["framework_revision"],
+            "Required checks: " + ", ".join(state["required_check_ids"]), "",
+            "## Current assignment", "", local(run, assignment["path"]).read_text(),
+            "Attempt: " + str(assignment["attempt"]) + "; repairs: " + str(assignment["repairs"]) +
+            "/" + str(state["repair_limit"]) + "; total repairs: " + str(state["run_repairs"]) + "/4", "",
+            "## Blockers and next action", "", *state["blockers"], *mismatches, next_action, "",
+            "## Captured checks (not agent claims)", ""]
+    for check in state["checks"]:
+        rows.append(f'- {check["id"]}: {check["check_id"]} {check["outcome"]}; eligible={check["eligible"]}; '
+                    f'candidate={check["before"]["commit"]}; outputs=' +
+                    ", ".join(x["path"] for x in check.get("outputs", [])))
+    for required in state["required_check_ids"]:
+        if not any(c["check_id"] == required for c in state["checks"]):
+            rows.append("- " + required + ": missing")
+    rows += ["", "## Reports / claims", ""]
+    rows += [f'- {r["kind"]}: {r["path"]} (sha256 {r["sha256"]})' for r in state["reports"]]
+    rows += ["", "## Accepted input snapshots", ""]
+    rows += [f'- {x["role"]}: {x["source"]} → {x["path"]}' for x in state["inputs"]]
+    rows += ["", "## Recent history / completed work", ""]
+    rows += [f'- {h["at"]} {h["event"]}: {h["reason"]}' for h in state["history"][-12:]]
+    atomic(local(run, "handoff.md"), ("\n".join(rows) + "\n").encode())
+    return next_action
+
+
+def save(run, state, event, reason):
+    state["updated_at"] = now()
+    history(state, event, reason)
+    atomic(local(run, "run.json"), json.dumps(state, indent=2).encode() + b"\n")
+    handoff(run, state)
+
+
+def load_run(root, run_id):
+    run = local(root, ".agent/runs/" + slug(run_id))
+    state = read_json(local(run, "run.json"))
+    require(state.get("format_version") == 1 and state.get("run_id") == run_id, "Invalid run record.")
+    require(state["checkout_root"] == str(root), "Run belongs to another checkout. Start a new run there.")
+    return run, state
+
+
+def mismatches(root, framework, run, state):
+    problems = []
+    try:
+        config, _, fingerprint = inputs(root, framework, state["change"])
+        if config["project_id"] != state["project_id"]:
+            problems.append("Project identity changed.")
+        if fingerprint != state["accepted_input_fingerprint"]:
+            problems.append("Accepted documents/configuration/framework inputs changed.")
+        configured = {c["id"] for c in config["checks"]}
+        if not set(state["required_check_ids"]) <= configured:
+            problems.append("Required check set no longer exists in current configuration.")
+    except (OSError, ValueError, KeyError, TypeError, Refused) as error:
+        problems.append("Cannot resolve current inputs: " + str(error))
+    if candidate(root) != state["candidate"]:
+        problems.append("Candidate HEAD or working-tree contents changed.")
+    for artifact in state["inputs"] + state["assignments"]:
+        if not intact(run, artifact):
+            problems.append("Snapshot/assignment altered or missing: " + artifact["path"])
+    for check in state["checks"]:
+        if check["eligible"]:
+            for output in check["outputs"]:
+                if not intact(run, output):
+                    problems.append("Check output altered or missing: " + output["path"])
+    if state["active_verifier"]:
+        report = next(r for r in state["reports"] if r["id"] == state["active_verifier"])
+        if not intact(run, report):
+            problems.append("Verifier report altered or missing: " + report["path"])
+    return problems
+
+
+def select_checks(config, selected, reason):
+    available = [c["id"] for c in config["checks"]]
+    chosen = selected.split(",") if selected is not None else available
+    require(chosen and len(set(chosen)) == len(chosen) and set(chosen) <= set(available),
+            "Required checks must be a nonempty unique subset of configured IDs.")
+    require(set(chosen) == set(available) or bool(reason), "A narrower check set needs --reason.")
+    return sorted(chosen)
+
+
+def assignment_file(run, source, number):
+    data = Path(source).read_bytes()
+    require(data.strip(), "Assignment must state outcome, source references, boundaries and next action.")
+    path = f"assignments/{number:03d}.md"
+    atomic(local(run, path), data)
+    return {"id": number, "path": path, "sha256": digest(data), "attempt": 1, "repairs": 0}
+
+
+def start(args, root, framework):
+    for directory in local(root, ".agent/runs").iterdir():
+        if directory.is_dir():
+            require(not directory.is_symlink(), "Symlink in run storage: " + str(directory))
+            existing = directory / "run.json"
+            require(existing.exists(), "Unfinished run directory needs inspection: " + str(directory))
+            previous = read_json(existing)
+            require(not any(c.get("outcome") == "running" for c in previous.get("checks", [])),
+                    "Earlier run has unfinished checks; inspect the record and workers before replacement: " + directory.name)
+            require(previous.get("phase") in TERMINAL,
+                    "Another run is active: " + directory.name)
+    config, entries, fingerprint = inputs(root, framework, args.change)
+    required = select_checks(config, args.required, args.reason)
+    require(Path(args.assignment).read_bytes().strip(), "Empty assignment.")
+    current = candidate(root)
+    run_id = slug(args.run or (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]))
+    run = local(root, ".agent/runs/" + run_id)
+    run.mkdir()
+    state = {"format_version": 1, "run_id": run_id, "project_id": config["project_id"],
+             "change": args.change, "change_id": args.change_id or args.change,
+             "checkout_root": str(root), "created_at": now(), "updated_at": now(),
+             "framework_revision": config["framework_ref"], "accepted_input_fingerprint": fingerprint,
+             "inputs": snapshot(run, entries), "config": config, "required_check_ids": required,
+             "required_check_reason": args.reason or "All configured checks are mandatory.",
+             "starting_commit": current["commit"], "candidate": current, "phase": "ready",
+             "assignments": [assignment_file(run, args.assignment, 1)], "sessions": [],
+             "repair_limit": config.get("repair_limit", 2), "run_repairs": 0,
+             "blockers": [], "next_action": args.next, "checks": [], "reports": [],
+             "active_verifier": None, "history": []}
+    save(run, state, "start", args.reason or "Bounded assignment accepted from " + args.change)
+    result = {"run_id": run_id, "handoff": str(run / "handoff.md"), "accepted_input_fingerprint": fingerprint}
+    receipt = start_run_trace(root, run, state)
+    if receipt:
+        result["langsmith"] = receipt
+    return result
+
+
+def invalidate(state, reason):
+    for check in state["checks"]:
+        check["eligible"] = False
+        check["invalidated_reason"] = reason
+    state["active_verifier"] = None
+
+
+def checkpoint(args, root, framework, run, state):
+    require(state["phase"] not in TERMINAL, "Terminal run; use resume to inspect or start a new bounded run.")
+    require(not (args.repair and args.new_assignment), "Repair and new assignment are separate checkpoints.")
+    require(args.required is None or args.reconcile, "Changing required checks needs --reconcile.")
+    unfinished = [c for c in state["checks"] if c["outcome"] == "running"]
+    if args.phase == "cancelled" and unfinished:
+        require(args.ack_stopped, "Cancellation has unfinished checks. Confirm workers and descendants stopped, "
+                "then pass --ack-stopped; replacement work must not overlap them.")
+        for record in unfinished:
+            record.update(outcome="interrupted", finished_at=now(), exit_status=None)
+        invalidate(state, args.reason)
+        unfinished = []
+    if args.reconcile:
+        require(not unfinished or args.ack_stopped,
+                "Unfinished checks: confirm worker/process status and pass --ack-stopped; never replay automatically.")
+        config, entries, fingerprint = inputs(root, framework, state["change"])
+        require(config["project_id"] == state["project_id"], "Stable project ID cannot change within a run.")
+        require(all(intact(run, a) for a in state["assignments"]), "Assignment changed; preserve and inspect it.")
+        required = select_checks(config, args.required, args.reason)
+        for check in unfinished:
+            check.update(outcome="interrupted", finished_at=now(), exit_status=None)
+        invalidate(state, args.reason)
+        state.update(config=config, inputs=snapshot(run, entries), accepted_input_fingerprint=fingerprint,
+                     framework_revision=config["framework_ref"], candidate=candidate(root),
+                     required_check_ids=required, required_check_reason=args.reason)
+    elif args.phase != "cancelled":
+        problems = mismatches(root, framework, run, state)
+        require(not problems, "; ".join(problems) + " Use checkpoint --reconcile.")
+        require(not unfinished, "Unfinished checks require explicit reconciliation.")
+    if args.repair or args.new_assignment:
+        if state["run_repairs"] >= MAX_RUN_REPAIRS or (args.repair and
+                state["assignments"][-1]["repairs"] >= state["repair_limit"]):
+            state.update(phase="blocked", blockers=["Repair budget exhausted; a human scope decision is needed."],
+                         next_action="Stop repairs. Review evidence and decide whether to end or materially rescope the work.")
+            save(run, state, "repair-limit", args.reason)
+            raise Refused("Repair budget exhausted; run is blocked.")
+        if args.new_assignment:
+            new_hash = digest(Path(args.new_assignment).read_bytes())
+            require(all(a["sha256"] != new_hash for a in state["assignments"]),
+                    "Renaming the same assignment cannot reset its budget.")
+            state["assignments"].append(assignment_file(run, args.new_assignment, len(state["assignments"]) + 1))
+        else:
+            require(state["phase"] in {"verifying", "blocked"}, "Repairs follow verification or a blocked result.")
+            state["assignments"][-1]["repairs"] += 1
+            state["assignments"][-1]["attempt"] += 1
+        state["run_repairs"] += 1
+        invalidate(state, args.reason)
+        state["phase"] = "building"
+    if args.phase:
+        allowed = {"ready": {"building", "verifying", "blocked", "cancelled"},
+                   "building": {"verifying", "blocked", "cancelled"},
+                   "verifying": {"blocked", "cancelled"}, "blocked": {"verifying", "cancelled"}}
+        require(args.phase == state["phase"] or args.phase in allowed.get(state["phase"], set()),
+                "Invalid phase transition; returning to building requires --repair or a materially new assignment.")
+        state["phase"] = args.phase
+    if args.blocker is not None:
+        state["blockers"] = args.blocker
+    if args.clear_blockers:
+        state["blockers"] = []
+    if args.next:
+        state["next_action"] = args.next
+    if args.session_role:
+        state["sessions"].append({"role": args.session_role, "session_id": args.session_id,
+                                  "runtime": args.runtime, "model": args.model, "at": now()})
+    if args.report or args.report_kind:
+        require(args.report and args.report_kind, "Supply both --report and --report-kind.")
+        record_report(args, run, state)
+    save(run, state, "checkpoint", args.reason)
+    return {"phase": state["phase"], "next_action": state["next_action"], "run_id": state["run_id"]}
+
+
+def resume(root, framework, run, state):
+    problems = mismatches(root, framework, run, state)
+    next_action = handoff(run, state, problems)
+    return {"run_id": state["run_id"], "phase": state["phase"], "change": state["change"],
+            "candidate": candidate(root), "mismatches": problems,
+            "unfinished_check_ids": [c["id"] for c in state["checks"] if c["outcome"] == "running"],
+            "blockers": state["blockers"], "next_action": next_action, "handoff": str(run / "handoff.md")}
+
+
+def verifier_shape(report):
+    require(isinstance(report, dict) and report.get("format_version") == 1, "Invalid verifier format_version.")
+    require(report.get("verdict") in {"pass", "fail", "inconclusive"}, "Invalid verifier verdict.")
+    for name in ("candidate_commit", "accepted_input_fingerprint"):
+        require(isinstance(report.get(name), str) and re.fullmatch(r"[0-9a-f]{40,64}", report[name]),
+                "Missing/invalid verifier " + name)
+    for name in ("required_check_ids", "evidence_ids", "requirement_references"):
+        value = report.get(name)
+        require(isinstance(value, list) and all(isinstance(x, str) and x for x in value)
+                and len(value) == len(set(value)), "Missing/invalid verifier " + name)
+    require(report["requirement_references"], "Verifier must reference authoritative requirements.")
+    require(isinstance(report.get("omissions"), list), "Missing verifier omissions array.")
+    for omission in report["omissions"]:
+        require(isinstance(omission, dict) and isinstance(omission.get("description"), str)
+                and omission["description"] and type(omission.get("blocking")) is bool,
+                "Each omission needs a description and boolean blocking field.")
+
+
+def record_report(args, run, state):
+    data = Path(args.report).read_bytes()
+    require(data.strip(), "Empty report.")
+    kind = args.report_kind
+    if kind == "verifier":
+        require(state["phase"] == "verifying", "Record verifier reports during the verifying phase.")
+        report = json.loads(data)
+        verifier_shape(report)
+    identity = kind + "-" + uuid.uuid4().hex[:12]
+    folder = "artifacts" if kind == "builder" else "reviews"
+    path = folder + "/" + identity + (".json" if kind == "verifier" else ".txt")
+    atomic(local(run, path), data)
+    state["reports"].append({"id": identity, "kind": kind, "path": path, "sha256": digest(data),
+                             "at": now(), "classification": "agent report; not a tool-captured check"})
+    if kind == "verifier":
+        state["active_verifier"] = identity
+
+
+def stop_group(process):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+    process.wait(timeout=1)
+
+
+def check(args, root, framework, run, state):
+    require(state["phase"] in {"building", "verifying"}, "Checks require building or verifying phase.")
+    problems = mismatches(root, framework, run, state)
+    require(not problems, "; ".join(problems) + " Use checkpoint --reconcile.")
+    require(not any(c["outcome"] == "running" for c in state["checks"]),
+            "Reconcile unfinished checks before starting another command.")
+    definitions = {c["id"]: c for c in state["config"]["checks"]}
+    require(args.id in definitions, "Unknown configured check: " + args.id)
+    definition = definitions[args.id]
+    identity = "check-" + uuid.uuid4().hex[:12]
+    paths = ["artifacts/" + identity + suffix for suffix in (".stdout", ".stderr")]
+    record = {"id": identity, "check_id": args.id, "command": definition["argv"],
+              "cwd": definition["cwd"], "timeout_seconds": definition["timeout_seconds"],
+              "started_at": now(), "finished_at": None, "outcome": "running", "exit_status": None,
+              "before": candidate(root), "after": None, "eligible": False, "pid": None,
+              "accepted_input_fingerprint": state["accepted_input_fingerprint"],
+              "required_check_ids": list(state["required_check_ids"]), "output_paths": paths, "outputs": []}
+    state["checks"].append(record)
+    state["active_verifier"] = None  # New evidence always needs a new verifier report.
+    save(run, state, "check-running", identity + ": " + args.id)
+    process = None
+    try:
+        outpath, errpath = [local(run, p) for p in paths]
+        outpath.parent.mkdir(parents=True, exist_ok=True)
+        with outpath.open("xb") as out, errpath.open("xb") as err:
+            process = subprocess.Popen(definition["argv"], cwd=local(root, definition["cwd"]),
+                                       stdout=out, stderr=err, start_new_session=True)
+            record["pid"] = process.pid
+            save(run, state, "check-started", identity + ": process " + str(process.pid))
+            try:
+                code = process.wait(timeout=definition["timeout_seconds"])
+                record.update(outcome="passed" if code == 0 else "failed", exit_status=code)
+            except subprocess.TimeoutExpired:
+                stop_group(process)
+                record.update(outcome="timeout", exit_status=process.returncode)
+            except KeyboardInterrupt:
+                stop_group(process)
+                record.update(outcome="interrupted", exit_status=process.returncode)
+    except OSError as error:
+        if process is not None and process.poll() is None:
+            stop_group(process)
+        record.update(outcome="unavailable", error=str(error))
+    record["finished_at"] = now()
+    for path in paths:
+        try:
+            record["outputs"].append({"path": path, "sha256": digest(local(run, path).read_bytes())})
+        except (OSError, Refused) as error:
+            record.update(outcome="capture_failed", error=str(error))
+    try:
+        record["after"] = candidate(root)
+        _, _, fingerprint = inputs(root, framework, state["change"])
+        record["eligible"] = (record["outcome"] == "passed" and len(record["outputs"]) == 2
+                              and not record["before"]["status"] and not record["after"]["status"]
+                              and record["before"] == record["after"]
+                              and fingerprint == record["accepted_input_fingerprint"])
+        if not record["eligible"]:
+            record["ineligible_reason"] = "Failed/incomplete check, dirty or changed candidate, or changed inputs. Inspect before/after and output records. Unignored byproducts must be deliberately ignored and committed before rechecking."
+    except (OSError, ValueError, KeyError, TypeError, Refused) as error:
+        record.update(eligible=False, ineligible_reason=str(error))
+    save(run, state, "check-finished", identity + ": " + record["outcome"])
+    return {"id": identity, "outcome": record["outcome"], "eligible": record["eligible"],
+            "outputs": record["outputs"], "exit_code": 0 if record["outcome"] == "passed" else 1}
+
+
+def gate(root, framework, run, state):
+    problems = mismatches(root, framework, run, state)
+    require(not problems, "; ".join(problems))
+    require(not candidate(root)["status"], "dirty_unrelated_tree: completion needs a clean committed candidate. "
+            "Preserve these paths and deliberately commit authorized work or start a new run in a clean checkout:\n" +
+            candidate(root)["status"])
+    require(not any(c["outcome"] == "running" for c in state["checks"]), "Unfinished checks cannot complete.")
+    require(state["active_verifier"], "Missing current verifier report.")
+    metadata = next(r for r in state["reports"] if r["id"] == state["active_verifier"])
+    require(intact(run, metadata), "Verifier report hash mismatch.")
+    report = read_json(local(run, metadata["path"]))
+    verifier_shape(report)
+    require(report["verdict"] == "pass", "Verifier is " + report["verdict"] + ", not pass.")
+    require(not any(o["blocking"] for o in report["omissions"]), "Verifier lists an acceptance-blocking omission.")
+    require(report["candidate_commit"] == state["candidate"]["commit"], "Verifier candidate is stale.")
+    require(report["accepted_input_fingerprint"] == state["accepted_input_fingerprint"], "Verifier inputs are stale.")
+    required = set(state["required_check_ids"])
+    require(set(report["required_check_ids"]) == required, "Verifier required-check set differs.")
+    sources = {x["source"] for x in state["inputs"] if x["role"] in {"document", "change"}}
+    require(all(x.split("#", 1)[0] in sources for x in report["requirement_references"]),
+            "Verifier requirement references must name accepted canonical inputs.")
+    latest = {c["check_id"]: c for c in state["checks"] if c["check_id"] in required}
+    require(set(latest) == required, "Missing required checks: " + ", ".join(sorted(required - set(latest))))
+    require(set(report["evidence_ids"]) == {c["id"] for c in latest.values()},
+            "Verifier evidence must identify the latest result for every required check.")
+    for record in latest.values():
+        require(record["outcome"] == "passed" and record["exit_status"] == 0 and record["eligible"],
+                "Required evidence is failed, unfinished or ineligible: " + record["id"])
+        require(record["before"] == state["candidate"] == record["after"] and
+                record["accepted_input_fingerprint"] == state["accepted_input_fingerprint"] and
+                set(record["required_check_ids"]) == required, "Required evidence is stale: " + record["id"])
+        require(len(record["outputs"]) == 2 and all(intact(run, x) for x in record["outputs"]),
+                "Check output hash mismatch: " + record["id"])
+
+
+def complete(root, framework, run, state):
+    require(state["phase"] in {"verifying", "complete"}, "Completion requires the verifying phase.")
+    try:
+        gate(root, framework, run, state)
+    except Refused as error:
+        if state["phase"] != "complete":
+            state.update(phase="blocked", blockers=[str(error)],
+                         next_action="Inspect the blocker; reconcile changes, capture required checks, and obtain a fresh verifier.")
+            save(run, state, "completion-blocked", str(error))
+        raise
+    if state["phase"] != "complete":
+        state.update(phase="complete", blockers=[], next_action="Accepted result verified. Stop this bounded run.")
+        save(run, state, "complete", "Current candidate, accepted inputs, required checks and verifier hashes agree.")
+    return {"run_id": state["run_id"], "phase": "complete", "candidate_commit": state["candidate"]["commit"],
+            "verifier_report": state["active_verifier"]}
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="version", version=VERSION)
+    p.add_argument("--project", required=True)
+    p.add_argument("--framework", default=str(Path(__file__).resolve().parent))
+    sub = p.add_subparsers(dest="command", required=True)
+    init = sub.add_parser("init", help="Attach references and exact ignore rule without overwriting.")
+    init.add_argument("--config")
+    init.add_argument("--ref", help="Resolve and pin this framework commit instead of the template value.")
+    begin = sub.add_parser("start")
+    begin.add_argument("--run")
+    begin.add_argument("--change", required=True)
+    begin.add_argument("--change-id")
+    begin.add_argument("--assignment", required=True)
+    begin.add_argument("--next", required=True)
+    begin.add_argument("--required")
+    begin.add_argument("--reason")
+    cp = sub.add_parser("checkpoint")
+    cp.add_argument("--run", required=True)
+    cp.add_argument("--reason", required=True)
+    cp.add_argument("--phase", choices=sorted(PHASES - {"complete", "ready"}))
+    cp.add_argument("--next")
+    cp.add_argument("--blocker", action="append")
+    cp.add_argument("--clear-blockers", action="store_true")
+    cp.add_argument("--reconcile", action="store_true")
+    cp.add_argument("--ack-stopped", action="store_true")
+    cp.add_argument("--required")
+    cp.add_argument("--repair", action="store_true")
+    cp.add_argument("--new-assignment")
+    cp.add_argument("--session-role", choices=["builder", "verifier", "observer", "coordinator"])
+    cp.add_argument("--session-id", default="unknown")
+    cp.add_argument("--runtime", default="unknown")
+    cp.add_argument("--model", default="unknown")
+    cp.add_argument("--report-kind", choices=["builder", "verifier", "observer"])
+    cp.add_argument("--report")
+    command = sub.add_parser("check")
+    command.add_argument("--run", required=True)
+    command.add_argument("--id", required=True)
+    sub.add_parser("resume").add_argument("--run", required=True)
+    sub.add_parser("complete").add_argument("--run", required=True)
+    return p
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        root, framework = checkout(args.project), checkout(args.framework)
+        if args.command == "init":
+            result = initialize(args, root, framework)
+        else:
+            with coordinator(root):
+                if args.command == "start":
+                    result = start(args, root, framework)
+                else:
+                    run, state = load_run(root, args.run)
+                    if args.command == "checkpoint":
+                        result = checkpoint(args, root, framework, run, state)
+                        receipt = sync_run_trace(run, state)
+                        if receipt:
+                            result["langsmith"] = receipt
+                    elif args.command == "check":
+                        result = check(args, root, framework, run, state)
+                    elif args.command == "complete":
+                        before = state["updated_at"]
+                        try:
+                            result = complete(root, framework, run, state)
+                        finally:
+                            if state["updated_at"] != before:
+                                sync_run_trace(run, state)
+                    else:
+                        result = resume(root, framework, run, state)
+        print(json.dumps(result, indent=2))
+        return result.get("exit_code", 0)
+    except (Refused, OSError, ValueError, KeyError, TypeError) as error:
+        print("Refused: " + str(error), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

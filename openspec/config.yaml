@@ -1,0 +1,5 @@
+schema: spec-driven
+context: |
+  This workflow governs substantive changes to the factory itself.
+  A change can span several bounded factory runs. Keep the proposal, behavioural
+  deltas and binding design decisions available until the whole change is accepted.
