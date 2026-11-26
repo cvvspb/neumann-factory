@@ -1,18 +1,31 @@
 # One bounded change · v0.2
 
+For a vague idea, begin in a Designer chat with [the Designer role](../roles/designer.md).
+Explore the current project, agree a success example and refine a project-native
+change. On acceptance, hand the outcome, target checkout, selected files and
+accepted project commit to a fresh user-facing Coordinator. Use the host's peer
+chat when the user asks for it, or provide the same opening for manual transfer.
+An actionable accepted spec can go straight to the Coordinator.
+
 1. Inspect the checkout and authoritative instructions. Attach project config
    with document references and named argument-array checks with finite timeouts.
    Commit the attachment separately from unrelated work. Use a clean fixture when
    unrelated work prevents an honest committed candidate.
-2. `start` a run with an accepted change document, assignment, exclusions and next
-   action. All configured checks are mandatory unless a narrower set has a
-   recorded scope-based reason. Snapshots are execution evidence, not new specs.
-3. `checkpoint --phase building`; launch a fresh builder using the pinned role
+2. `start` a run with the primary `--change`, assignment, exclusions and next
+   action. Supply the accepted project commit via `--accepted-revision` and each
+   additional binding path via `--binding-file`. The helper checks the selected
+   files before creating the run. Keep delivery checklists outside this selection.
+   Existing single-file starts also work. All configured checks are mandatory
+   unless a narrower set has a recorded scope-based reason.
+3. Immediately before a host dispatch, run `checkpoint --phase building` for the
+   current assignment. On success, launch a fresh builder using the pinned role
    snapshot and assignment. Record its return as a claim. Only the coordinator
    writes run state. Preserve identifiable session metadata; otherwise unknown.
 4. Integrate and commit. `resume` compares the actual checkout with the run.
    `checkpoint --reconcile` explicitly accepts changed candidate/inputs with a
-   reason, preserves old evidence and invalidates its eligibility. Diagnose any
+   reason, preserves old evidence and invalidates its eligibility. For a changed
+   binding file, first agree and commit the revised contents, then provide the
+   new `--accepted-revision` on that reconciliation. Diagnose any
    unfinished check and confirm its process has stopped before acknowledging it.
 5. `checkpoint --phase verifying`, run all required `check` commands, and launch
    a fresh verifier against the candidate and authoritative inputs. Save its JSON
@@ -27,7 +40,9 @@
 7. `complete` validates candidate, inputs, required checks, output/report hashes
    and the verifier verdict. Stop after acceptance. If blocked, save evidence,
    blocker and next action. `checkpoint --phase cancelled` records cancellation;
-   reconcile any surviving worker before replacement work.
+   reconcile any surviving worker before replacement work. Keep an OpenSpec
+   change active across bounded runs and sync/archive only after verification of
+   the whole accepted change.
 
 At any pause, checkpoint completed work and next action. A fresh coordinator reads
 `resume`, handoff, applicable instructions and canonical documents. It must not

@@ -5,8 +5,24 @@ in their authoritative documents; `.agent/project.json` only references them.
 Execution records live in each checkout's ignored `.agent/runs/` directory.
 
 Requires Python 3.10+, Git, and macOS or Linux (POSIX file locks/process groups).
-No packages, database, scheduler, model gateway or background service. The helper
-imports no runtime API. Use an installed agent runtime to launch fresh workers.
+The Python helper uses the standard library. Use an installed agent runtime to
+launch fresh workers. Factory contributors use a project-local OpenSpec CLI for
+substantive changes. [Contributor setup and strict validation](docs/OPENSPEC.md)
+
+## Start with an idea or an accepted spec
+
+Bring a vague idea to a Designer chat. The Designer inspects the project, explores
+the problem with you and drafts a change once you have one concrete success
+example. An OpenSpec project uses its own proposal, behavioural deltas and design.
+A project with no spec convention can use one short Markdown document outside
+`.agent/`. OpenSpec is optional for consumer projects. [Designer role and handoff message](roles/designer.md)
+
+Once you accept the change, you can ask the Designer to open a fresh Coordinator
+chat in the target project. If the host lacks peer-chat creation, paste the same
+handoff into a new chat. It identifies the checkout, bounded outcome, primary
+change path, additional binding paths and accepted project Git revision. You can
+close the design chat. If you already have an actionable accepted spec, start
+directly with the Coordinator in the target project.
 
 ## Attach a project
 
@@ -44,6 +60,29 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-001 \
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
   --reason 'Assignment ready for the builder' --phase building
 ```
+
+For a revision-bound handoff, pass the exact accepted **project commit** and
+project-relative binding paths. For example, start an OpenSpec run with the
+proposal, behavioural delta and binding design file selected by the user.
+
+```sh
+CHANGE=openspec/changes/my-change
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-002 \
+  --change "$CHANGE/proposal.md" --binding-file "$CHANGE/specs/example/spec.md" \
+  --binding-file "$CHANGE/design.md" --accepted-revision "$ACCEPTED_PROJECT_COMMIT" \
+  --assignment /path/to/assignment.md --next 'Launch the Builder'
+```
+
+`start` checks each selected file's bytes against that commit. An unrelated
+commit can advance HEAD. A missing or changed selected file must be resolved
+before dispatch. Keep `tasks.md` as editable delivery guidance and leave the
+shared project configuration as it stands. A single Markdown handoff can use
+just `--change` and `--accepted-revision` for the same check.
+
+Immediately before dispatching a Builder through the host runtime, run the
+building checkpoint shown above for the current assignment. Resolve any reported
+drift before launch. The Claude launcher also rechecks revision-bound files
+before starting a new worker.
 
 Use the run's **pinned role snapshots** under `inputs/`, not whatever instructions
 are now at framework HEAD. `start` reads definitions from the pinned Git commit.
@@ -101,7 +140,21 @@ changing `run.json` or rerunning anything. Read the handoff, current canonical
 documents and actual checkout. If a command is unfinished, confirm its process
 and descendants stopped before `checkpoint --reconcile --ack-stopped --reason ...`.
 The acknowledgment is a coordinator assertion, not a process-liveness detector.
-Old evidence remains available but ineligible after reconciliation.
+Old evidence remains available but ineligible after reconciliation. On a
+revision-bound run, ordinary reconciliation retains the accepted project commit.
+If a selected file changes, agree the revision with the user, commit the revised
+files, and explicitly name their new project commit.
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-002 \
+  --reconcile --accepted-revision "$REVISED_PROJECT_COMMIT" \
+  --reason 'Accepted revised success example' --phase verifying
+```
+
+The run keeps the earlier agreement and snapshots. Capture fresh required checks
+and obtain a fresh verifier for the revised inputs. Verify an OpenSpec change
+against the active files across as many bounded runs as needed. Follow the
+project's sync and archive procedure once the whole change is accepted.
 
 `checkpoint --repair --reason ...` returns verification to building and increments
 the assignment budget (default two). A materially revised assignment can use

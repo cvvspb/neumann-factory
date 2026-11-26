@@ -147,6 +147,105 @@ class FactoryTests(unittest.TestCase):
         self.call("init", expected=2)
         self.assertEqual((self.root / ".gitignore").read_text(), "/.agent/\n")
 
+    def test_revision_bound_handoff_after_unrelated_commits(self):
+        delta = "specs/accepted #behaviour.md"
+        selected = ["proposal.md", delta, "design.md"]
+        (self.root / "specs").mkdir()
+        for name in [*selected, "tasks.md"]:
+            (self.root / name).write_bytes((name + "\r\n").encode())
+        commit(self.root)
+        accepted = git(self.root, "rev-parse", "HEAD")
+        config_before = (self.root / ".agent/project.json").read_bytes()
+        (self.root / "code.py").write_text("# unrelated commit\n")
+        commit(self.root)
+        self.call("start", "--run", "risk", "--change", selected[0], "--binding-file", delta,
+                  "--binding-file", selected[2], "--accepted-revision", accepted[:12],
+                  "--assignment", str(self.assignment), "--next", "Build R1")
+        state = self.state()
+        self.assertEqual(state["accepted_revision"], accepted)
+        self.assertNotEqual(state["candidate"]["commit"], accepted)
+        self.assertEqual(state["binding_files"], selected[1:])
+        self.assertEqual((self.root / ".agent/project.json").read_bytes(), config_before)
+        files = {x["source"]: x for x in state["inputs"] if x["role"] in ("change", "binding")}
+        self.assertEqual(set(files), set(selected))
+        handoff = (self.directory / "handoff.md").read_text()
+        self.assertIn(accepted, handoff)
+        for name, entry in files.items():
+            self.assertIn(name, handoff)
+            self.assertEqual((self.directory / entry["path"]).read_bytes(), (self.root / name).read_bytes())
+        (self.root / "tasks.md").write_text("[x] Build R1\n")
+        self.assertEqual(self.call("resume", "--run", "risk")["mismatches"],
+                         ["Candidate HEAD or working-tree contents changed."])
+        commit(self.root)
+        self.cp("--reconcile", "--phase", "verifying")
+        self.assertEqual(state["accepted_input_fingerprint"], self.state()["accepted_input_fingerprint"])
+        self.assertEqual(self.state()["accepted_revision"], accepted)
+        self.check()
+        self.report(requirement_references=["tasks.md"])
+        self.assertIn("accepted canonical inputs", self.call("complete", "--run", "risk", expected=2).stderr)
+        self.cp("--phase", "verifying")
+        self.report(requirement_references=[name + "#R1" for name in selected])
+        self.call("complete", "--run", "risk")
+
+    def test_refuses_different_or_missing_selected_files_before_start(self):
+        scenario = self.root / "scenarios.md"
+        scenario.write_text("Accepted scenario\n")
+        commit(self.root)
+        accepted = git(self.root, "rev-parse", "HEAD")
+        before = git(self.root, "rev-parse", "HEAD~1")
+        start = ["start", "--run", "risk", "--change", "requirements.md", "--assignment",
+                 str(self.assignment), "--next", "Build R1", "--binding-file", scenario.name]
+        self.assertIn("--accepted-revision", self.call(*start, expected=2).stderr)
+        self.assertIn(scenario.name, self.call(*start, "--accepted-revision", before, expected=2).stderr)
+        self.assertFalse(self.directory.exists())
+        scenario.write_text("Changed scenario\n")
+        self.assertIn(scenario.name, self.call(*start, "--accepted-revision", accepted, expected=2).stderr)
+        scenario.unlink()
+        self.assertIn(scenario.name, self.call(*start, "--accepted-revision", accepted, expected=2).stderr)
+        self.assertFalse(self.directory.exists())
+        scenario.write_text("Accepted scenario\n")
+        (self.root / "requirements.md").write_text("Changed primary\n")
+        self.assertIn("requirements.md", self.call(*start, "--accepted-revision", accepted, expected=2).stderr)
+        self.assertFalse(self.directory.exists())
+
+    def test_agreed_revision_preserves_old_inputs_and_needs_new_evidence(self):
+        scenario = self.root / "scenarios.md"
+        scenario.write_text("Original success example.\n")
+        commit(self.root)
+        original = git(self.root, "rev-parse", "HEAD")
+        self.start("--accepted-revision", original, "--binding-file", scenario.name)
+        old_check = self.check()["id"]
+        self.report(requirement_references=[scenario.name])
+        old_state = self.state()
+        scenario.write_text("Revised success example.\n")
+        commit(self.root)
+        revised = git(self.root, "rev-parse", "HEAD")
+        self.assertIn(scenario.name, " ".join(self.call("resume", "--run", "risk")["mismatches"]))
+        self.assertIn(scenario.name, self.call("complete", "--run", "risk", expected=2).stderr)
+        self.assertIn(scenario.name, self.cp("--reconcile", expected=2).stderr)
+        self.cp("--accepted-revision", revised, expected=2)
+        self.assertEqual(self.state()["accepted_revision"], original)
+        self.cp("--reconcile", "--accepted-revision", revised, "--phase", "verifying")
+        current = self.state()
+        self.assertEqual(current["accepted_revision"], revised)
+        self.assertNotEqual(current["accepted_input_fingerprint"], old_state["accepted_input_fingerprint"])
+        previous, = current["previous_agreements"]
+        self.assertEqual(previous["accepted_revision"], original)
+        self.assertEqual(previous["accepted_input_fingerprint"], old_state["accepted_input_fingerprint"])
+        self.assertEqual(previous["files"], [a for a in old_state["inputs"] if a["role"] in ("binding", "change")])
+        for artifact in [*previous["files"], *old_state["reports"], *old_state["checks"][0]["outputs"]]:
+            self.assertEqual(hashlib.sha256((self.directory / artifact["path"]).read_bytes()).hexdigest(), artifact["sha256"])
+        self.assertIsNone(current["active_verifier"])
+        self.assertFalse(current["checks"][0]["eligible"])
+        self.report(requirement_references=[scenario.name], evidence_ids=[old_check])
+        self.call("complete", "--run", "risk", expected=2)
+        self.cp("--phase", "verifying")
+        self.check()
+        self.call("complete", "--run", "risk", expected=2)
+        self.cp("--phase", "verifying")
+        self.report(requirement_references=[scenario.name + "#new-example"])
+        self.call("complete", "--run", "risk")
+
     def test_resume_is_read_only_and_reconstructs_after_restart(self):
         self.start()
         self.cp("--next", "Inspect completed analysis and build R1")
@@ -165,6 +264,26 @@ class FactoryTests(unittest.TestCase):
         self.cp("--reconcile")
         self.assertTrue(all((self.directory / p).exists() for p in old_paths))
         self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+
+    def test_claude_refuses_changed_agreement_before_contacting_worker(self):
+        delta = self.root / "scenario.md"
+        delta.write_text("Accepted scenario.\n")
+        commit(self.root)
+        self.call("start", "--run", "risk", "--change", "requirements.md", "--binding-file", delta.name,
+                  "--accepted-revision", "HEAD", "--assignment", str(self.assignment), "--next", "Build R1")
+        self.cp("--phase", "building")
+        delta.write_text("Changed before dispatch.\n")
+        claude = self.area / "claude"
+        marker = self.area / "called"
+        claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
+        claude.chmod(0o700)
+        launcher = subprocess.run([sys.executable, str(SOURCE / "capture-claude"), "--project", str(self.root),
+                                   "--run", "risk", "--local-only"], capture_output=True, text=True,
+                                  env=dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"]))
+        self.assertEqual(launcher.returncode, 2)
+        self.assertIn(delta.name, launcher.stderr)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.directory / "artifacts").exists())
 
     def test_claude_capture_links_dispatch_and_outcome_to_the_saved_assignment(self):
         self.start()
@@ -487,6 +606,9 @@ class FactoryTests(unittest.TestCase):
     def test_pass_gate_and_ignored_test_byproducts(self):
         self.change_command("from pathlib import Path; p=Path('__pycache__'); p.mkdir(exist_ok=True); (p/'result').write_text('ignored'); print('pass')")
         self.start()
+        # Single-file records predate the optional handoff fields.
+        self.assertNotIn("accepted_revision", self.state())
+        self.assertNotIn("binding_files", self.state())
         self.assertTrue(self.check()["eligible"])
         self.report()
         self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")

@@ -1,9 +1,12 @@
 # Maintaining Neumann Factory
 
 Neumann Factory (`neumann-factory`) v0.2 is a reusable, local, file-based coordination
-framework. The agreed scope and
-acceptance criteria are in `docs/IMPLEMENTATION_PLAN.md`; commands are in
-`README.md`. Read both before a substantial change.
+framework. Use this repository's
+local OpenSpec workflow for substantive changes. Read the accepted proposal,
+behavioural deltas and binding design choices under `openspec/changes/`.
+`docs/IMPLEMENTATION_PLAN.md` records the historical v0.2 baseline. Read it and
+`README.md` before a substantial change. Contributor setup and strict validation
+commands are in `docs/OPENSPEC.md`. Consumer projects use their own conventions.
 
 Keep the helper in one Python standard-library file. Use the installed runtime
 for agents and tools. Do not introduce a scheduler, database, provider layer,

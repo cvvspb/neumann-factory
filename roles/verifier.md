@@ -12,7 +12,9 @@ not proof of independent reasoning.
 
 Do not edit product code, shared run state, tests, acceptance rules or framework
 policy. Return repair findings to the coordinator. Use `inconclusive` when evidence
-is unavailable. State requirement references and omissions explicitly.
+is unavailable. Cite the project-relative paths of the accepted primary change,
+additional binding files or configured canonical documents, with optional
+`#anchor` references. State omissions explicitly.
 
 Return JSON with `format_version: 1`, `verdict` (`pass`, `fail`, `inconclusive`),
 `candidate_commit`, `accepted_input_fingerprint`, `required_check_ids`,

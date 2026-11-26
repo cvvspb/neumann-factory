@@ -537,6 +537,8 @@ def capture(args):
     project = factory["checkout"](args.project)
     run, state = factory["load_run"](project, args.run)
     require(state["phase"] not in factory["TERMINAL"], "Run has already ended.")
+    if state.get("accepted_revision"):
+        factory["change_inputs"](project, state)
     load_langsmith_defaults(project, args)
     if args.langsmith_native_plugin:
         require(args.langsmith_eu_project and args.langsmith_profile,

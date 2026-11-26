@@ -18,7 +18,7 @@ import uuid
 
 VERSION = "0.2"
 DEFINITIONS = ["neumann-factory", "AGENTS.md", "workflows/change.md"] + [
-    "roles/" + role + ".md" for role in ("coordinator", "builder", "verifier", "observer")
+    "roles/" + role + ".md" for role in ("designer", "coordinator", "builder", "verifier", "observer")
 ]
 TERMINAL = {"complete", "cancelled"}
 PHASES = {"ready", "building", "verifying", "blocked", "complete", "cancelled"}
@@ -305,7 +305,42 @@ def candidate(root):
     return {"commit": head, "status": status, "dirty_fingerprint": dirty.hexdigest()}
 
 
-def inputs(root, framework, change):
+def accepted_commit(root, revision):
+    result = git(root, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}", ok=False)
+    require(result.returncode == 0, "Unknown accepted project revision: " + revision)
+    return result.stdout.decode().strip()
+
+
+def change_input(root, path, revision):
+    source = local(root, path)
+    parts = Path(path).parts
+    require(parts and parts[0] not in {".agent", ".git"},
+            "Expected an authoritative project file outside .agent/ and .git/: " + path)
+    require(source.is_file(), "Missing accepted working-tree file: " + path)
+    data = source.read_bytes()
+    if revision:
+        # Use the Git blob's original bytes, including line endings. Limit the
+        # comparison to a regular file at this exact path in the accepted tree.
+        name = str(Path(path))
+        entry = git(root, "--literal-pathspecs", "ls-tree", "-z", revision, "--", name).stdout
+        require(entry.startswith((b"100644 blob ", b"100755 blob ")),
+                "No regular file at accepted revision " + revision + ": " + path)
+        blob = entry.split(b"\t", 1)[0].split()[2].decode()
+        require(data == git(root, "cat-file", "blob", blob).stdout,
+                "File differs from accepted revision " + revision + ": " + path)
+    return data
+
+
+def change_inputs(root, agreement):
+    revision = agreement.get("accepted_revision")
+    change = agreement["change"]
+    entries = [("change", change, change_input(root, change, revision))]
+    for path in agreement.get("binding_files", []):
+        entries.append(("binding", path, change_input(root, path, revision)))
+    return entries
+
+
+def inputs(root, framework, agreement):
     raw = local(root, ".agent/project.json").read_bytes()
     config = config_valid(root, json.loads(raw))
     ref = config["framework_ref"]
@@ -317,9 +352,7 @@ def inputs(root, framework, change):
         paths.add("AGENTS.md")
     for path in sorted(paths):
         entries.append(("document", path, local(root, path).read_bytes()))
-    require(Path(change).parts and Path(change).parts[0] != ".agent",
-            "The accepted change must be an authoritative document outside .agent/.")
-    entries.append(("change", change, local(root, change).read_bytes()))
+    entries.extend(change_inputs(root, agreement))
     for path in DEFINITIONS:
         data = git(framework, "show", ref + ":" + path).stdout
         entries.append(("framework", path, data))
@@ -367,6 +400,8 @@ def handoff(run, state, mismatches=()):
     rows = ["# Generated handoff — edits are overwritten", "", "run.json is authoritative operational state.", "",
             "Run: " + state["run_id"] + " · project: " + state["project_id"],
             "Phase: " + state["phase"], "Accepted change: " + state["change"],
+            *(["Accepted project revision: " + state["accepted_revision"]] if state.get("accepted_revision") else []),
+            *["Additional binding file: " + path for path in state.get("binding_files", [])],
             "Candidate: " + state["candidate"]["commit"],
             "Accepted inputs: " + state["accepted_input_fingerprint"],
             "Framework: " + state["framework_revision"],
@@ -411,7 +446,7 @@ def load_run(root, run_id):
 def mismatches(root, framework, run, state):
     problems = []
     try:
-        config, _, fingerprint = inputs(root, framework, state["change"])
+        config, _, fingerprint = inputs(root, framework, state)
         if config["project_id"] != state["project_id"]:
             problems.append("Project identity changed.")
         if fingerprint != state["accepted_input_fingerprint"]:
@@ -466,7 +501,15 @@ def start(args, root, framework):
                     "Earlier run has unfinished checks; inspect the record and workers before replacement: " + directory.name)
             require(previous.get("phase") in TERMINAL,
                     "Another run is active: " + directory.name)
-    config, entries, fingerprint = inputs(root, framework, args.change)
+    require(not args.binding_file or args.accepted_revision,
+            "Additional binding files require --accepted-revision from the project handoff.")
+    agreement = {"change": args.change}
+    if args.accepted_revision is not None:
+        paths = [str(Path(path)) for path in [args.change, *args.binding_file]]
+        require(len(set(paths)) == len(paths), "The selected change and binding files must be unique.")
+        agreement.update(change=paths[0], binding_files=paths[1:],
+                         accepted_revision=accepted_commit(root, args.accepted_revision))
+    config, entries, fingerprint = inputs(root, framework, agreement)
     required = select_checks(config, args.required, args.reason)
     require(Path(args.assignment).read_bytes().strip(), "Empty assignment.")
     current = candidate(root)
@@ -474,7 +517,7 @@ def start(args, root, framework):
     run = local(root, ".agent/runs/" + run_id)
     run.mkdir()
     state = {"format_version": 1, "run_id": run_id, "project_id": config["project_id"],
-             "change": args.change, "change_id": args.change_id or args.change,
+             **agreement, "change_id": args.change_id or args.change,
              "checkout_root": str(root), "created_at": now(), "updated_at": now(),
              "framework_revision": config["framework_ref"], "accepted_input_fingerprint": fingerprint,
              "inputs": snapshot(run, entries), "config": config, "required_check_ids": required,
@@ -503,6 +546,7 @@ def checkpoint(args, root, framework, run, state):
     require(state["phase"] not in TERMINAL, "Terminal run; use resume to inspect or start a new bounded run.")
     require(not (args.repair and args.new_assignment), "Repair and new assignment are separate checkpoints.")
     require(args.required is None or args.reconcile, "Changing required checks needs --reconcile.")
+    require(args.accepted_revision is None or args.reconcile, "Updating the accepted revision needs --reconcile.")
     unfinished = [c for c in state["checks"] if c["outcome"] == "running"]
     if args.phase == "cancelled" and unfinished:
         require(args.ack_stopped, "Cancellation has unfinished checks. Confirm workers and descendants stopped, "
@@ -514,13 +558,25 @@ def checkpoint(args, root, framework, run, state):
     if args.reconcile:
         require(not unfinished or args.ack_stopped,
                 "Unfinished checks: confirm worker/process status and pass --ack-stopped; never replay automatically.")
-        config, entries, fingerprint = inputs(root, framework, state["change"])
+        agreement = state
+        if args.accepted_revision is not None:
+            revision = accepted_commit(root, args.accepted_revision)
+            agreement = dict(state, accepted_revision=revision)
+        config, entries, fingerprint = inputs(root, framework, agreement)
         require(config["project_id"] == state["project_id"], "Stable project ID cannot change within a run.")
         require(all(intact(run, a) for a in state["assignments"]), "Assignment changed; preserve and inspect it.")
         required = select_checks(config, args.required, args.reason)
         for check in unfinished:
             check.update(outcome="interrupted", finished_at=now(), exit_status=None)
         invalidate(state, args.reason)
+        if agreement.get("accepted_revision") != state.get("accepted_revision"):
+            state.setdefault("previous_agreements", []).append({
+                "accepted_revision": state.get("accepted_revision"),
+                "accepted_input_fingerprint": state["accepted_input_fingerprint"],
+                "files": [item for item in state["inputs"] if item["role"] in {"change", "binding"}],
+                "superseded_at": now(), "reason": args.reason,
+            })
+            state["accepted_revision"] = agreement["accepted_revision"]
         state.update(config=config, inputs=snapshot(run, entries), accepted_input_fingerprint=fingerprint,
                      framework_revision=config["framework_ref"], candidate=candidate(root),
                      required_check_ids=required, required_check_reason=args.reason)
@@ -678,7 +734,7 @@ def check(args, root, framework, run, state):
             record.update(outcome="capture_failed", error=str(error))
     try:
         record["after"] = candidate(root)
-        _, _, fingerprint = inputs(root, framework, state["change"])
+        _, _, fingerprint = inputs(root, framework, state)
         record["eligible"] = (record["outcome"] == "passed" and len(record["outputs"]) == 2
                               and not record["before"]["status"] and not record["after"]["status"]
                               and record["before"] == record["after"]
@@ -710,9 +766,10 @@ def gate(root, framework, run, state):
     require(report["accepted_input_fingerprint"] == state["accepted_input_fingerprint"], "Verifier inputs are stale.")
     required = set(state["required_check_ids"])
     require(set(report["required_check_ids"]) == required, "Verifier required-check set differs.")
-    sources = {x["source"] for x in state["inputs"] if x["role"] in {"document", "change"}}
-    require(all(x.split("#", 1)[0] in sources for x in report["requirement_references"]),
-            "Verifier requirement references must name accepted canonical inputs.")
+    sources = {x["source"] for x in state["inputs"] if x["role"] in {"document", "change", "binding"}}
+    for reference in report["requirement_references"]:
+        require(reference in sources or any(reference.startswith(path + "#") for path in sources),
+                "Verifier requirement references must name accepted canonical inputs: " + reference)
     latest = {c["check_id"]: c for c in state["checks"] if c["check_id"] in required}
     require(set(latest) == required, "Missing required checks: " + ", ".join(sorted(required - set(latest))))
     require(set(report["evidence_ids"]) == {c["id"] for c in latest.values()},
@@ -757,6 +814,10 @@ def parser():
     begin.add_argument("--run")
     begin.add_argument("--change", required=True)
     begin.add_argument("--change-id")
+    begin.add_argument("--binding-file", action="append", default=[], metavar="PATH",
+                       help="Additional canonical project file, repeatable. Requires --accepted-revision.")
+    begin.add_argument("--accepted-revision", metavar="COMMIT",
+                       help="Verify the selected change and binding files against this project commit.")
     begin.add_argument("--assignment", required=True)
     begin.add_argument("--next", required=True)
     begin.add_argument("--required")
@@ -769,6 +830,8 @@ def parser():
     cp.add_argument("--blocker", action="append")
     cp.add_argument("--clear-blockers", action="store_true")
     cp.add_argument("--reconcile", action="store_true")
+    cp.add_argument("--accepted-revision", metavar="COMMIT",
+                    help="With --reconcile, accept the selected files at this new project commit.")
     cp.add_argument("--ack-stopped", action="store_true")
     cp.add_argument("--required")
     cp.add_argument("--repair", action="store_true")
