@@ -61,13 +61,14 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-
   --reason 'Assignment ready for the builder' --phase building
 ```
 
-For a revision-bound handoff, pass the exact accepted **project commit** and
-project-relative binding paths. For example, start an OpenSpec run with the
-proposal, behavioural delta and binding design file selected by the user.
+For a revision-bound handoff, use this form of `start` with the same building
+checkpoint. Pass the exact accepted **project commit** and project-relative
+paths. This OpenSpec example selects the proposal, behavioural delta and binding
+design file.
 
 ```sh
 CHANGE=openspec/changes/my-change
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-002 \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-001 \
   --change "$CHANGE/proposal.md" --binding-file "$CHANGE/specs/example/spec.md" \
   --binding-file "$CHANGE/design.md" --accepted-revision "$ACCEPTED_PROJECT_COMMIT" \
   --assignment /path/to/assignment.md --next 'Launch the Builder'
@@ -146,7 +147,7 @@ If a selected file changes, agree the revision with the user, commit the revised
 files, and explicitly name their new project commit.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-002 \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
   --reconcile --accepted-revision "$REVISED_PROJECT_COMMIT" \
   --reason 'Accepted revised success example' --phase verifying
 ```
