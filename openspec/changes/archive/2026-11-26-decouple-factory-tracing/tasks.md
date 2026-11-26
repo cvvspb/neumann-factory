@@ -8,4 +8,4 @@
 
 ## Verification
 
-- [ ] Independently verify the committed candidate against the accepted proposal, behavioural delta and design, then sync and archive the completed change.
+- [x] Independently verify the committed candidate against the accepted proposal, behavioural delta and design, then sync and archive the completed change.
