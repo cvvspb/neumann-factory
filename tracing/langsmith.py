@@ -243,7 +243,9 @@ def load_langsmith_defaults(project, args):
     )
 
 
-def nesting_context(project, identity):
+def nesting_context(project, identity, originator):
+    if originator != "Codex Desktop":
+        return {}
     enabled = git(project, "config", "--local", "--bool", "--get",
                              "neumannFactory.langsmithCodexNesting", ok=False)
     if enabled.stdout.strip() != b"true":
@@ -479,7 +481,7 @@ def prepare_dispatch(project, request):
                             "thread_id": session, "claude_session_id": session,
                             **{k: event[k] for k in ("run_id", "dispatch_id", "assignment_id", "attempt")},
                         })),
-        capture={"langsmith_native_plugin": True}, identity=nesting_context(project, event),
+        capture={"langsmith_native_plugin": True}, identity=nesting_context(project, event, request.get("originator")),
     )
     return settings
 

@@ -49,7 +49,7 @@ def session_events(stdout, session_id):
 
 
 def active_codex_turn(chat, home):
-    """Read the active turn from the runtime-owned desktop session."""
+    """Read the active turn and thread originator from the matching Codex rollout."""
     paths = list((home / "sessions").glob(f"*/*/*/rollout-*-{chat}.jsonl"))
     if len(paths) != 1:
         return None
@@ -58,7 +58,7 @@ def active_codex_turn(chat, home):
         if header.get("type") != "session_meta":
             return None
         metadata = header.get("payload", {})
-        if metadata.get("id") != chat or metadata.get("originator") != "Codex Desktop":
+        if metadata.get("id") != chat:
             return None
         start = stream.tell()
         offset, tail = stream.seek(0, os.SEEK_END), b""
@@ -82,7 +82,7 @@ def active_codex_turn(chat, home):
                     if item.get("type") in ("task_complete", "turn_aborted"):
                         return None
                     if item.get("type") == "task_started":
-                        return str(uuid.UUID(item["turn_id"]))
+                        return str(uuid.UUID(item["turn_id"])), metadata.get("originator")
     return None
 
 
@@ -96,9 +96,10 @@ def coordinator_context(requested_chat):
         try:
             chat = str(uuid.UUID(chat))
             home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-            turn = active_codex_turn(chat, home)
-            if turn:
-                context.update(coordinator_chat_id=chat, coordinator_turn_id=turn)
+            active = active_codex_turn(chat, home)
+            if active:
+                turn, originator = active
+                context.update(coordinator_chat_id=chat, coordinator_turn_id=turn, originator=originator)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
     return context
@@ -216,12 +217,13 @@ def notify_worker(project, plugin, directory, record, kind, env):
         return {}
 
 
-def prepare_langsmith(project, args, directory, record, env):
+def prepare_langsmith(project, args, directory, record, env, originator):
     options = {key: str(value) if value is not None else None for key, value in (
         ("langsmith_eu_project", args.langsmith_eu_project), ("langsmith_profile", args.langsmith_profile),
         ("langsmith_native_plugin", args.langsmith_native_plugin),
     )}
-    request = {"options": options, "dispatch": worker_observation(directory, record, "worker_dispatched")}
+    request = {"options": options, "dispatch": worker_observation(directory, record, "worker_dispatched"),
+               "originator": originator}
     reply = factory["tracing_call"](project, [sys.executable, str(factory["LANGSMITH_PLUGIN"]), "--prepare"],
                                     request, 3, reply=True)
     argv, remove, worker_env, plugin_env, capture, identity = (
@@ -307,7 +309,9 @@ def capture(args):
         "claude_session_id": session_id,
         "worker_role": args.role or {"building": "builder", "verifying": "verifier"}.get(state["phase"], "worker"),
     }
-    identity.update(coordinator_context(args.coordinator_chat_id))
+    context = coordinator_context(args.coordinator_chat_id)
+    originator = context.pop("originator", None)
+    identity.update(context)
     record = {
         **identity,
         "started_at": factory["now"](),
@@ -322,7 +326,7 @@ def capture(args):
     if plugin == "langsmith":
         try:
             native_options, trace_env, env, native_capture, native_identity = prepare_langsmith(
-                project, args, directory, record, env)
+                project, args, directory, record, env, originator)
             identity.update(native_identity)
             record.update(native_capture)
             record.update(native_identity)

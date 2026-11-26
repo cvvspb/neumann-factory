@@ -422,7 +422,8 @@ class FactoryTests(unittest.TestCase):
         git(self.root, "config", "--local", "neumannFactory.langsmithCodexNesting", "true")
         adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
         def context():
-            return adapter["nesting_context"](self.root, capture["coordinator_context"](None))
+            dispatch = capture["coordinator_context"](None)
+            return adapter["nesting_context"](self.root, dispatch, dispatch.get("originator"))
         with patch.dict(os.environ, {"CODEX_THREAD_ID": session, "CODEX_HOME": str(home)}):
             binding = context()
             self.assertEqual(binding["coordinator_turn_id"], turn)
@@ -430,6 +431,11 @@ class FactoryTests(unittest.TestCase):
             mode("metadata")
             self.assertEqual(context(), {})
             mode("full")
+            for originator in ("codex_cli_rs", "codex_work_desktop"):
+                with self.subTest(originator=originator):
+                    rollout.write_text(message_text.replace("Codex Desktop", originator))
+                    self.assertEqual(capture["coordinator_context"](None)["coordinator_turn_id"], turn)
+                    self.assertEqual(context(), {})
             ended = {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn}}
             rollout.write_text(message_text + json.dumps(ended) + "\n")
             self.assertEqual(context(), {})
@@ -595,7 +601,7 @@ class FactoryTests(unittest.TestCase):
         def append(kind, **fields):
             with rollout.open("a") as out:
                 print(json.dumps({"type": kind, "payload": fields}), file=out)
-        append("session_meta", id=chat, originator="Codex Desktop")
+        append("session_meta", id=chat, originator="codex_cli_rs")
         append("event_msg", type="task_started", turn_id=turn)
         env = {"PATH": str(self.area), "TRACE_FIXTURE_PROJECT": str(self.root), "CODEX_THREAD_ID": chat,
                "CODEX_HOME": str(home), "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}
