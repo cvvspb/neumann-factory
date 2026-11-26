@@ -221,6 +221,35 @@ IDs. A dispatch without an outcome event indicates an incomplete event record.
 The launcher reads `run.json`, and the coordinator records workflow decisions
 through the Factory helper.
 
+### Select factory tracing for a checkout
+
+Run and dispatch commands use one consumer selected in the target checkout's local Git configuration.
+
+| Selection | Command |
+| --- | --- |
+| Installed executable | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin /absolute/path/to/plugin` |
+| LangSmith with the opt-ins below | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin langsmith` |
+| Off, including existing runs and native Claude hooks | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin off` |
+| Restore the checkout's previous defaults | `git -C "$PROJECT" config --local --unset neumannFactory.tracingPlugin` |
+
+An explicit selection takes precedence over saved LangSmith options. With the setting unset, existing LangSmith settings, receipts and command-line publication options work as before. An unconfigured checkout runs locally. Use `--local-only` to skip all factory tracing for one dispatch. The selection also applies to subsequent saved-capture publication and nesting commands. A host plugin enabled independently of the factory has its own controls.
+
+### Write a tracing plugin
+
+Install a trusted executable and select its absolute path. The factory invokes it directly with no arguments, the target checkout as its working directory, and a single UTF-8 JSON object on standard input. Return zero after accepting the observation. The factory ignores executable output and reports launch failures, non-zero status and timeouts on its own standard error. An external callback has three seconds, after which the factory stops its process group. Each invocation is independent. Use an ignored receipt or an external destination for plugin state. Authoritative run records, captured evidence and verification decisions belong to the factory.
+
+Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with timezone), `project_id`, `run_id`, `assignment_id` and `attempt`. Consumers should accept additional fields.
+
+| Event | Additional metadata |
+| --- | --- |
+| `run_started`, `run_checkpoint`, `run_completed` | Saved `phase`, `created_at`, `framework_revision`, `blocker_count` and the runtime's Coordinator chat ID when available. Cancellation and saved completion blockers are checkpoints. Read-only resume has no callback. |
+| `worker_dispatched` | `dispatch_id`, `worker_session_id`, `worker_role`, `runtime` (`claude-code`) and any observed Coordinator chat and turn IDs. The local dispatch record already exists. |
+| `worker_outcome` | The same worker identity, `started_at`, `duration_ms`, process `exit_status` (null if unavailable), `interrupted` when observed, and the stream metadata below. The local outcome has been saved. |
+
+Building and verifying phases supply the default Builder and Verifier roles. The `--role` option overrides that assignment label. The optional `model` comes from session initialisation, or the first observed assistant model if initialisation omits it. The `models` array identifies the model reported by each observed response and includes timing, block types and input usage where available. The `tools` array carries an observation ID, a built-in tool name (or `Tool call`), and an outcome of `returned`, `error` or `result_unobserved`. A tool's optional `model_response_id` matches the corresponding entry in `models`. Absent model identity stays unknown even when the operator requested a model with `--model`.
+
+The launcher carries `coordinator_chat_id` when supplied or available from the runtime. It adds `coordinator_turn_id` only when the matching Codex Desktop session identifies an active turn at dispatch. A chat-only dispatch still carries its run and worker identities. The common protocol contains metadata only. Prompt text, responses, tool arguments and raw results stay in the local capture. An integration must own any separate opt-in for exporting conversation content.
+
 ### Trace the Factory run from the desktop coordinator
 
 With an EU LangSmith project and CLI profile configured below, opt in for this

@@ -1,0 +1,616 @@
+#!/usr/bin/env python3
+"""EU LangSmith tracing plugin and its opt-in native Claude integration."""
+import argparse
+from datetime import datetime, timedelta, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import time
+import uuid
+
+FACTORY = Path(__file__).resolve().parents[1]
+if "factory" not in globals():
+    factory = runpy.run_path(str(FACTORY / "neumann-factory"))
+require = factory["require"]
+Refused = factory["Refused"]
+local = factory["local"]
+git = factory["git"]
+atomic = factory["atomic"]
+encoded = factory["encoded"]
+read_json = factory["read_json"]
+TERMINAL = factory["TERMINAL"]
+EU_LANGSMITH_API = "https://eu.api.smith.langchain.com"
+RUN_TRACE_RECEIPT = "langsmith-run.json"
+
+
+def dotted_segment(at, identity):
+    return at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + identity
+
+
+def langsmith_cli(profile, *args, payload=None):
+    env = os.environ.copy()
+    for key in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "LANGSMITH_WORKSPACE_ID"):
+        env.pop(key, None)
+    env.update(LANGSMITH_ENDPOINT=EU_LANGSMITH_API, LANGSMITH_PROFILE=profile)
+    result = subprocess.run(["langsmith", *args], env=env, capture_output=True,
+                            input=None if payload is None else encoded(payload), timeout=15)
+    require(result.returncode == 0, "EU LangSmith CLI returned exit status " + str(result.returncode))
+    return result.stdout
+
+
+def langsmith_url(profile, project, trace_id, started_at):
+    output = langsmith_cli(profile, "--format", "json", "runs", "get-url", "--project", project,
+                           "--run-id", trace_id, "--trace-id", trace_id, "--start-time", started_at)
+    url = json.loads(output)["url"]
+    require(url.startswith("https://eu.smith.langchain.com/"), "Unexpected LangSmith UI region.")
+    return url
+
+
+def run_label(run_id):
+    return re.sub(r"[-_]+", " ", run_id)
+
+
+def sync_run_trace(run, state):
+    path = local(run, RUN_TRACE_RECEIPT)
+    if not path.is_file():
+        return None
+    receipt = read_json(path)
+    identity = receipt["trace_id"]
+    phase = state["phase"]
+    blockers = state["blocker_count"]
+    displayed_phase = "blocked" if blockers and phase not in TERMINAL else phase
+    outputs = {"output": displayed_phase.capitalize(), "phase": phase, "blocker_count": blockers,
+               "updated_at": state["timestamp"]}
+    changes = {"outputs": outputs}
+    metadata = {key: state[key] for key in ("project_id", "run_id", "framework_revision")}
+    metadata.update(coordinator_chat_id=receipt["coordinator_chat_id"],
+                    thread_id=receipt["coordinator_chat_id"], factory_trace_id=identity)
+    if state["phase"] in TERMINAL:
+        changes["end_time"] = state["timestamp"]
+    try:
+        if receipt.get("published") and "end_time" in changes:
+            langsmith_cli(receipt["profile"], "api", "runs/" + identity, "-X", "PATCH",
+                          "--input", "-", payload=changes)
+        elif receipt.get("published"):
+            when = state["timestamp"]
+            child_id = str(uuid.uuid5(uuid.UUID(identity), when))
+            checkpoint = {
+                "id": child_id, "trace_id": identity, "parent_run_id": identity,
+                "name": "Factory checkpoint · " + displayed_phase, "run_type": "chain",
+                "start_time": when, "end_time": when, "session_name": receipt["project"],
+                "dotted_order": receipt["dotted_order"] + "." + dotted_segment(datetime.fromisoformat(when), child_id),
+                "inputs": metadata, "outputs": outputs, "extra": {"metadata": metadata},
+            }
+            langsmith_cli(receipt["profile"], "api", "runs/batch", "-X", "POST", "--input", "-",
+                          payload={"post": [checkpoint]})
+        else:
+            span = {
+                **changes, "id": identity, "trace_id": identity, "name": "Factory run",
+                "run_type": "chain", "start_time": state["created_at"],
+                "dotted_order": receipt["dotted_order"], "session_name": receipt["project"],
+                "inputs": {"input": "Codex coordinator · " + run_label(state["run_id"])},
+                "extra": {"metadata": metadata},
+                "events": [{"name": "factory_started", "time": state["created_at"]}],
+            }
+            langsmith_cli(receipt["profile"], "api", "runs/batch", "-X", "POST", "--input", "-",
+                          payload={"post": [span]})
+            receipt["published"] = True
+        receipt["status"] = "submitted"
+    except (OSError, Refused, subprocess.TimeoutExpired):
+        receipt["status"] = "failed"
+        print("Could not sync the EU LangSmith Factory trace. See " + str(path), file=sys.stderr)
+    if receipt.get("published") and not receipt.get("url"):
+        try:
+            receipt["url"] = langsmith_url(receipt["profile"], receipt["project"], identity, state["created_at"])
+        except (OSError, Refused, ValueError, KeyError, subprocess.TimeoutExpired):
+            pass
+    atomic(path, encoded(receipt) + b"\n")
+    return receipt
+
+
+def start_run_trace(root, run, state):
+    chat_id = state.get("coordinator_chat_id", "")
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", chat_id):
+        return None
+    enabled = git(root, "config", "--local", "--bool", "--get", "neumannFactory.langsmithRunTracing", ok=False)
+    if enabled.stdout.strip() != b"true":
+        return None
+    settings = {}
+    for option, key in (("project", "langsmithEuProject"), ("profile", "langsmithProfile")):
+        result = git(root, "config", "--local", "--get", "neumannFactory." + key, ok=False)
+        if result.returncode != 0 or not result.stdout.strip():
+            print("Factory tracing needs both the EU LangSmith project and profile.", file=sys.stderr)
+            return None
+        settings[option] = result.stdout.decode().strip()
+    identity = str(uuid.uuid4())
+    receipt = {**settings, "trace_id": identity, "coordinator_chat_id": chat_id,
+               "dotted_order": dotted_segment(datetime.fromisoformat(state["created_at"]), identity)}
+    atomic(local(run, RUN_TRACE_RECEIPT), encoded(receipt) + b"\n")
+    return sync_run_trace(run, state)
+
+
+def link_factory_trace(directory, receipt, dispatch, runs):
+    path = local(directory.parent.parent, RUN_TRACE_RECEIPT)
+    if not path.is_file():
+        return
+    parent = read_json(path)
+    if not parent.get("published") or any(parent[key] != receipt[key] for key in ("project", "profile")):
+        return
+    factory_id = parent["trace_id"]
+    worker_id = receipt["trace_id"]
+    started, finished = dispatch["started_at"], dispatch["finished_at"]
+    metadata = {key: dispatch[key] for key in ("project_id", "run_id", "assignment_id",
+                                               "attempt", "claude_session_id")}
+    metadata.update(factory_trace_id=factory_id, worker_trace_id=worker_id)
+    for span in runs:
+        span["extra"]["metadata"]["factory_trace_id"] = factory_id
+        if parent.get("url"):
+            span["extra"]["metadata"]["factory_trace_url"] = parent["url"]
+    identity = str(uuid.uuid5(uuid.UUID(factory_id), worker_id))
+    outputs = {"worker_trace_id": worker_id, "exit_status": dispatch["exit_status"]}
+    try:
+        outputs["worker_trace_url"] = langsmith_url(receipt["profile"], receipt["project"],
+                                              worker_id, started)
+    except (OSError, Refused, ValueError, KeyError, subprocess.TimeoutExpired):
+        pass
+    runs.append({
+        "id": identity, "trace_id": factory_id, "parent_run_id": factory_id,
+        "name": "Claude worker trace", "run_type": "chain", "session_name": receipt["project"],
+        "start_time": started, "end_time": finished, "inputs": metadata, "outputs": outputs,
+        "dotted_order": parent["dotted_order"] + "." + dotted_segment(datetime.fromisoformat(started), identity),
+        "extra": {"metadata": {**metadata, "thread_id": parent["coordinator_chat_id"]}},
+    })
+
+
+def publish_eu_trace(args, directory, record, observation):
+    receipt_path = local(directory, "langsmith.json")
+    receipt = {
+        "api_url": EU_LANGSMITH_API, "project": args.langsmith_eu_project,
+        "profile": args.langsmith_profile, "trace_id": record["dispatch_id"],
+        "trace_start_time": record["started_at"], "claude_session_id": record["claude_session_id"],
+    }
+    enrich_existing = False
+    if receipt_path.is_file():
+        previous = read_json(receipt_path)
+        if previous.get("status") == "submitted" and all(previous.get(k) == v for k, v in receipt.items()):
+            if previous.get("activity_spans_version") == 1:
+                return previous
+            enrich_existing = True
+
+    try:
+        before, after = [json.loads(line) for line in local(directory, "events.jsonl").read_bytes().splitlines()]
+        for event, kind, when in ((before, "worker_dispatched", record["started_at"]),
+                                  (after, "worker_outcome", record["finished_at"])):
+            require(event["event"] == kind and event["timestamp"] == when
+                    and all(event.get(key) == record[key] for key in (
+                        "project_id", "run_id", "assignment_id", "attempt", "dispatch_id",
+                        "claude_session_id", "coordinator_chat_id", "worker_role", "coordinator_turn_id",
+                    ) if key in record), "The dispatch events do not match the invocation record.")
+        require(after["exit_status"] == record["exit_status"], "The recorded exit status differs.")
+        runs = langsmith_runs({**observation, "langsmith_native_plugin": record.get("langsmith_native_plugin")},
+                             args.langsmith_eu_project)
+        if enrich_existing:
+            runs = runs[2:]
+            if not runs:
+                return previous
+        link_factory_trace(directory, receipt, record, runs)
+        payload = {"post": runs}
+        env = os.environ.copy()
+        for key in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "LANGSMITH_WORKSPACE_ID"):
+            env.pop(key, None)
+        sent = subprocess.run([
+            "langsmith", "--profile", args.langsmith_profile, "--api-url", EU_LANGSMITH_API,
+            "api", "runs/batch", "-X", "POST", "--input", "-",
+        ], input=json.dumps(payload).encode(), env=env, stdout=subprocess.DEVNULL,
+           stderr=subprocess.DEVNULL, timeout=30)
+        receipt.update(status="submitted" if sent.returncode == 0 else "failed",
+                       cli_exit_status=sent.returncode, activity_spans_version=1)
+    except (Refused, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        receipt.update(status="failed", error_type=type(error).__name__)
+    if not enrich_existing:
+        atomic(receipt_path, json.dumps(receipt, indent=2).encode() + b"\n")
+    if receipt["status"] == "failed":
+        print("EU LangSmith activity submission failed." if enrich_existing else
+              f"EU LangSmith submission failed. See {receipt_path}", file=sys.stderr)
+    return receipt
+
+
+def load_langsmith_defaults(project, args):
+    if args.local_only or args.langsmith_eu_project:
+        return
+
+    for key, option in (
+        ("neumannFactory.langsmithEuProject", "langsmith_eu_project"),
+        ("neumannFactory.langsmithProfile", "langsmith_profile"),
+        ("neumannFactory.langsmithNativePlugin", "langsmith_native_plugin"),
+    ):
+        if getattr(args, option) is not None:
+            continue
+        setting = git(project, "config", "--local", "--get", key, ok=False)
+        require(setting.returncode in (0, 1), f"Could not read the project Git setting {key}.")
+        if setting.returncode == 0:
+            value = setting.stdout.decode().strip()
+            require(value, f"The project Git setting {key} is empty.")
+            setattr(args, option, value)
+    require(
+        bool(args.langsmith_eu_project) == bool(args.langsmith_profile),
+        "Set both neumannFactory.langsmithEuProject and neumannFactory.langsmithProfile, or use --local-only.",
+    )
+
+
+def nesting_context(project, identity):
+    enabled = git(project, "config", "--local", "--bool", "--get",
+                             "neumannFactory.langsmithCodexNesting", ok=False)
+    if enabled.stdout.strip() != b"true":
+        return {}
+    try:
+        chat = identity["coordinator_chat_id"]
+        turn = identity["coordinator_turn_id"]
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        privacy = read_json(home / "langsmith_state_privacy.json")
+        if privacy.get("threads", {}).get(chat, {}).get("turns", {}).get(turn) != "full":
+            return {}
+        # Native LangSmith Codex plugin root ID, verified again before publishing.
+        root_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"langsmith-codex:{chat}:{turn}:0"))
+        return {"coordinator_chat_id": chat, "coordinator_turn_id": turn,
+                "coordinator_trace_id": root_id}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def worker_children(rows, record, parent, project_id, standalone_url):
+    """Copy the hosted tree with fresh deterministic IDs and no usage fields."""
+    source_id = record["dispatch_id"]
+    trace_id = record["coordinator_trace_id"]
+    chat = record["coordinator_chat_id"]
+    metadata = (parent.get("extra") or {}).get("metadata") or {}
+    require(
+        parent.get("id") == trace_id and parent.get("trace_id") == trace_id
+        and parent.get("session_id") == project_id and not parent.get("parent_run_id")
+        and parent.get("name") == "openai.codex" and metadata.get("thread_id") == chat
+        and metadata.get("ls_tracing_mode") not in {"metadata", "off"}
+        and parent["dotted_order"].endswith(trace_id),
+        "The published coordinator is not the recorded full Codex turn.",
+    )
+    source = {row["run_id"]: row for row in rows}
+    require(len(source) == len(rows), "The worker trace returned duplicate IDs.")
+    root = source.get(source_id) or {}
+    meta = root.get("custom_metadata") or {}
+    require(
+        not root.get("parent_run_id") and meta.get("thread_id") == record["claude_session_id"]
+        and all(meta.get(field) == record[field]
+                for field in ("project_id", "run_id", "assignment_id", "attempt", "coordinator_chat_id")),
+        "The published worker does not match the local dispatch.",
+    )
+    if not any(row["name"] == "Claude Code Turn" for row in rows) or not all(
+        row.get("end_time") for row in rows
+    ):
+        return []
+    children = {}
+    for row in rows:
+        require(row["trace_id"] == source_id, "Worker spans came from different traces.")
+        children.setdefault(row.get("parent_run_id"), []).append(row)
+    require([row["run_id"] for row in children.get(None, [])] == [source_id],
+            "The worker trace must have one root.")
+    copies = []
+    queue = [(root, trace_id, parent["dotted_order"])]
+    while queue:
+        row, ancestor, order = queue.pop()
+        original = row["run_id"]
+        identity = str(uuid.uuid5(uuid.UUID(trace_id), "neumann-factory-worker-copy:" + original))
+        when = datetime.fromisoformat(row["start_time"].replace("Z", "+00:00"))
+        require(when.tzinfo is not None, "A worker span has no timezone.")
+        span_order = order + "." + dotted_segment(when, identity)
+        is_root = original == source_id
+        meta = {key: value for key, value in (row.get("custom_metadata") or {}).items()
+                if key in ("ls_model_name", "ls_model_type", "ls_provider", "ls_message_format")}
+        meta.update(thread_id=chat, coordinator_chat_id=chat, claude_session_id=record["claude_session_id"],
+                    factory_run_id=record["run_id"], original_worker_trace_id=source_id,
+                    original_run_id=original, worker_trace_copy=True)
+        outputs = row.get("outputs") or {}
+        if is_root:
+            outputs = {**outputs, "worker_trace_url": standalone_url}
+        span = {
+            "id": identity, "trace_id": trace_id, "parent_run_id": ancestor,
+            "session_id": project_id, "dotted_order": span_order,
+            "name": "Claude " + record["worker_role"] if is_root else row["name"],
+            "run_type": row["run_type"], "start_time": row["start_time"], "end_time": row["end_time"],
+            "inputs": row.get("inputs") or {}, "outputs": outputs,
+            "tags": ["claude-worker-copy"], "extra": {"metadata": meta},
+        }
+        if row.get("error"):
+            span["error"] = row["error"]
+        copies.append(span)
+        queue.extend((child, identity, span_order) for child in reversed(children.get(original, [])))
+    require(len(copies) == len(source), "The worker trace has disconnected spans.")
+    return copies
+
+
+def nest_dispatch(project, run, session):
+    directory = local(run, "artifacts/claude-" + str(session))
+    record = read_json(local(directory, "invocation.json"))
+    receipt = read_json(local(directory, "langsmith.json"))
+    path = local(directory, "codex-nesting.json")
+    require(
+        record["project_root"] == str(project) and record["run_id"] == run.name
+        and record["claude_session_id"] == str(session) and record.get("langsmith_native_plugin")
+        and record.get("coordinator_trace_id") and receipt["status"] == "submitted"
+        and receipt["trace_id"] == record["dispatch_id"] and receipt["api_url"] == EU_LANGSMITH_API,
+        "The capture is not eligible for coordinator nesting.",
+    )
+    expected_parent = str(uuid.uuid5(
+        uuid.NAMESPACE_DNS,
+        "langsmith-codex:" + record["coordinator_chat_id"] + ":" + record["coordinator_turn_id"] + ":0",
+    ))
+    require(record["coordinator_trace_id"] == expected_parent, "The coordinator binding changed.")
+    traces = {"coordinator_trace_id": record["coordinator_trace_id"], "worker_trace_id": receipt["trace_id"]}
+
+    def save(status, **fields):
+        atomic(path, encoded({**traces, "status": status, **fields}) + b"\n")
+
+    def cloud(*args, payload=None):
+        result = langsmith_cli(receipt["profile"], *args, payload=payload)
+        return json.loads(result) if payload is None else None
+
+    def read_worker(project_id):
+        return cloud("--format", "json", "traces", "get", receipt["trace_id"],
+                     "--project-id", project_id, "--include-io", "--include-metadata")["runs"]
+
+    before_dispatch = datetime.fromisoformat(record["started_at"]) - timedelta(seconds=1)
+
+    def published_copies(project_id):
+        result = cloud(
+            "--format", "json", "runs", "list", "--project-id", project_id,
+            "--trace-ids", traces["coordinator_trace_id"], "--since", before_dispatch.isoformat(),
+            "--metadata", "original_worker_trace_id=" + receipt["trace_id"], "--limit", str(len(copies)),
+        )
+        rows = result if isinstance(result, list) else result["runs"]
+        return {row["run_id"] for row in rows}
+
+    # Finite, per-dispatch job. Retry with the same IDs if ingestion or networking is delayed.
+    with local(directory, ".codex-nesting.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        if path.is_file() and read_json(path).get("status") == "submitted":
+            return 0
+        save("pending")
+        deadline = time.monotonic() + 3600
+        delay = 2
+        copies = None
+        retry_submission_at = 0
+        while time.monotonic() < deadline:
+            if factory["tracing_plugin"](project, run, legacy_request=True) != "langsmith":
+                save("paused")
+                return 1
+            try:
+                parent = cloud("api", "runs/" + traces["coordinator_trace_id"], "-X", "GET")
+                project_id = str(uuid.UUID(parent["session_id"]))
+                original = cloud("api", "runs/" + receipt["trace_id"], "-X", "GET")
+                require(original["session_id"] == project_id, "The Codex and Claude projects differ.")
+                if copies is None:
+                    worker_url = langsmith_url(receipt["profile"], receipt["project"],
+                                               receipt["trace_id"], record["started_at"])
+                    copies = worker_children(read_worker(project_id), record, parent, project_id, worker_url) or None
+                if copies:
+                    visible = published_copies(project_id)
+                    missing = [span for span in copies if span["id"] not in visible]
+                    if not missing:
+                        save("submitted", nested_run_id=copies[0]["id"], span_count=len(copies))
+                        return 0
+                    if time.monotonic() >= retry_submission_at:
+                        cloud("api", "runs/batch", "-X", "POST", "--input", "-", payload={"post": missing})
+                        retry_submission_at = time.monotonic() + 30
+            except (OSError, Refused, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+                pass
+            time.sleep(delay)
+            delay = min(delay * 2, 30)
+        save("failed")
+        return 1
+
+
+def queue_nesting(directory, record, receipt):
+    if not record.get("coordinator_trace_id") or receipt["status"] != "submitted":
+        return
+    try:
+        subprocess.Popen(
+            [sys.executable, str(FACTORY / "capture-claude"), "--project", record["project_root"],
+             "--run", record["run_id"], "--nest-dispatch", record["claude_session_id"]],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, cwd=directory,
+        )
+    except OSError:
+        print("Could not start Codex trace nesting.", file=sys.stderr)
+
+
+def publish_saved_capture(args):
+    project = factory["checkout"](args.project)
+    run, state = factory["load_run"](project, args.run)
+    session_id = str(args.publish_session)
+    directory = local(run, "artifacts/claude-" + session_id)
+    record = read_json(local(directory, "invocation.json"))
+    require(
+        record["project_root"] == str(project) and record["project_id"] == state["project_id"]
+        and record["run_id"] == state["run_id"] and record["claude_session_id"] == session_id,
+        "The capture belongs to a different project, run or session.",
+    )
+    factory["ignored"](project)
+    git(project, "check-ignore", "-q", "--no-index", str(directory.relative_to(project)) + "/")
+    capture = runpy.run_path(str(FACTORY / "capture-claude"))
+    observation = capture["worker_observation"](directory, record, "worker_outcome")
+    receipt = publish_eu_trace(args, directory, record, observation)
+    queue_nesting(directory, record, receipt)
+    print(json.dumps({"capture_directory": str(directory), "langsmith": receipt}, indent=2))
+    return 0 if receipt["status"] == "submitted" else 1
+
+
+def prepare_dispatch(project, request):
+    args = argparse.Namespace(local_only=False, **request["options"])
+    load_langsmith_defaults(project, args)
+    settings = {"argv": ["--safe-mode"], "remove_env": [], "worker_env": {}, "capture": {}, "identity": {},
+                "plugin_env": {"NEUMANN_LANGSMITH_EU_PROJECT": args.langsmith_eu_project or "",
+                               "NEUMANN_LANGSMITH_PROFILE": args.langsmith_profile or ""}}
+    if not args.langsmith_native_plugin:
+        return settings
+    require(args.langsmith_eu_project and args.langsmith_profile, "Native tracing needs an EU project and profile.")
+    plugin = Path(args.langsmith_native_plugin).expanduser().resolve()
+    manifest = plugin / ".claude-plugin/plugin.json"
+    require(manifest.is_file() and read_json(manifest).get("name") == "langsmith-tracing",
+            "Provide the installed LangSmith tracing plugin directory.")
+    event = request["dispatch"]
+    session = event["worker_session_id"]
+    started = datetime.fromisoformat(event["timestamp"])
+    order = ".".join(dotted_segment(started, part) for part in (event["dispatch_id"], session))
+    settings.update(
+        argv=["--setting-sources", "", "--plugin-dir", str(plugin), "--strict-mcp-config",
+              "--mcp-config", '{"mcpServers":{}}'],
+        remove_env=["CLAUDE_CODE_SAFE_MODE", "CC_LANGSMITH_API_KEY", "LANGSMITH_API_KEY",
+                    "LANGCHAIN_API_KEY", "LANGSMITH_AGENT_ID", "LANGSMITH_WORKSPACE_ID"],
+        worker_env=dict(TRACE_TO_LANGSMITH="true", LANGSMITH_ENDPOINT=EU_LANGSMITH_API,
+                        LANGSMITH_PROFILE=args.langsmith_profile, CC_LANGSMITH_PROJECT=args.langsmith_eu_project,
+                        CC_LANGSMITH_PARENT_DOTTED_ORDER=order, CC_LANGSMITH_RUNS_ENDPOINTS="[]",
+                        CC_LANGSMITH_METADATA=json.dumps({
+                            "thread_id": session, "claude_session_id": session,
+                            **{k: event[k] for k in ("run_id", "dispatch_id", "assignment_id", "attempt")},
+                        })),
+        capture={"langsmith_native_plugin": True}, identity=nesting_context(project, event),
+    )
+    return settings
+
+
+def activity_spans(observation, worker):
+    def span(identity, name, kind, first, last, inputs, outputs, metadata):
+        return {
+            "id": identity, "name": name, "run_type": kind, "parent_run_id": worker["id"],
+            "trace_id": worker["trace_id"], "session_name": worker["session_name"],
+            "dotted_order": worker["dotted_order"] + "." + dotted_segment(first, identity),
+            "start_time": first.isoformat(), "end_time": last.isoformat(),
+            "inputs": inputs, "outputs": outputs,
+            "extra": {"metadata": {**worker["extra"]["metadata"], **metadata}},
+        }
+
+    for response in observation["models"]:
+        identity = response["id"]
+        if not response.get("first"):
+            continue
+        model = response["model"]
+        yield span(
+            identity, "Claude model response", "llm", datetime.fromisoformat(response["first"]),
+            datetime.fromisoformat(response["last"]),
+            {"model": model, "recorded_input_usage": response["input_usage"]},
+            {"observed_blocks": sorted(response["blocks"])},
+            {"ls_provider": "anthropic", "ls_model_name": model,
+             "timing_basis": "first_to_last_observed_response_block",
+             "first_capture_line": response["first_capture_line"],
+             "last_capture_line": response["last_capture_line"]},
+        )
+    for tool in observation["tools"]:
+        if not tool.get("first"):
+            continue
+        identity, name = tool["id"], tool["name"]
+        at = datetime.fromisoformat(tool["first"])
+        end = datetime.fromisoformat(tool.get("last") or tool["first"])
+        metadata = {key: tool[key] for key in ("call_capture_line", "result_capture_line")
+                    if key in tool}
+        if "model_response_id" in tool:
+            metadata["model_response_run_id"] = tool["model_response_id"]
+        metadata["timing_basis"] = ("observed_tool_call_to_result" if tool.get("last") else "observed_tool_call_only")
+        outputs = {key: tool[key] for key in ("outcome", "numLines", "startLine") if key in tool}
+        tool_span = span(identity, name, "tool", at, end, {"tool": name}, outputs, metadata)
+        if outputs["outcome"] == "error":
+            tool_span["error"] = "Claude Code reported a tool error."
+        yield tool_span
+
+
+def langsmith_runs(record, tracing_project):
+    dispatch_id = str(uuid.UUID(record["dispatch_id"]))
+    session_id = str(uuid.UUID(record["worker_session_id"]))
+    start, end = record["started_at"], record["timestamp"]
+    metadata = {key: record[key] for key in ("project_id", "run_id", "assignment_id", "attempt",
+                "dispatch_id", "worker_role", "runtime", "coordinator_chat_id", "coordinator_turn_id") if key in record}
+    metadata["claude_session_id"] = session_id
+    started = datetime.fromisoformat(start)
+    root_order = dotted_segment(started, dispatch_id)
+    outcome = {"exit_status": record["exit_status"], "duration_ms": record["duration_ms"]}
+    thread_metadata = {**metadata, "thread_id": session_id}
+    common = {
+        "trace_id": dispatch_id, "session_name": tracing_project, "run_type": "chain",
+        "start_time": start, "end_time": end, "inputs": metadata,
+    }
+    role = record.get("worker_role", "worker")
+    label = (
+        f"Claude {role} · {run_label(record['run_id'])}"
+        f" · A{record['assignment_id']}/{record['attempt']}"
+    )
+    exit_status = record["exit_status"]
+    if exit_status != 0 or record.get("is_error"):
+        common["error"] = "Claude invocation did not complete successfully."
+    status = "Failed" if "error" in common else "Succeeded"
+    if exit_status and "error" in common:
+        status += f" (exit {exit_status})"
+    summary = f"{status} · {record['duration_ms'] / 1000:.1f} s"
+    root = {
+        **common, "id": dispatch_id, "name": "Factory Claude dispatch", "dotted_order": root_order,
+        "inputs": {"input": label},
+        "extra": {"metadata": thread_metadata}, "outputs": {**outcome, "output": summary},
+        "events": [{"name": "worker_dispatched", "time": start}, {"name": "worker_outcome", "time": end}],
+    }
+    if not record.get("session_initialised"):
+        require(record["exit_status"] != 0, "Claude init metadata is missing for this session.")
+        return [root]
+
+    usage = record.get("usage", {})
+    timing = record.get("timing", {})
+    model = {key: record[key] for key in ("model", "claude_code_version") if key in record}
+    child = {
+        **common, "id": session_id, "name": "Claude Code session", "parent_run_id": dispatch_id,
+        "dotted_order": root_order + "." + dotted_segment(started, session_id),
+        "extra": {"metadata": {**thread_metadata, **model}},
+        "outputs": {**outcome, **model, **timing, "usage": usage},
+    }
+    if record.get("langsmith_native_plugin"):
+        return [root, child]
+    return [root, child, *activity_spans(record, child)]
+
+
+
+def main():
+    event = json.load(sys.stdin)
+    project = Path.cwd()
+    if sys.argv[1:] == ["--prepare"]:
+        print(json.dumps(prepare_dispatch(project, event)))
+        return
+    run = local(project, ".agent/runs/" + factory["slug"](event["run_id"]))
+    kind = event["event"]
+    if kind == "run_started":
+        receipt = start_run_trace(project, run, event)
+    elif kind in {"run_checkpoint", "run_completed"}:
+        receipt = sync_run_trace(run, event)
+    elif kind == "worker_outcome" and not event.get("interrupted"):
+        args = argparse.Namespace(langsmith_eu_project=os.environ.get("NEUMANN_LANGSMITH_EU_PROJECT"),
+                                  langsmith_profile=os.environ.get("NEUMANN_LANGSMITH_PROFILE"))
+        if not args.langsmith_eu_project:
+            return
+        session = str(uuid.UUID(event["worker_session_id"]))
+        directory = local(run, "artifacts/claude-" + session)
+        record = read_json(local(directory, "invocation.json"))
+        receipt = publish_eu_trace(args, directory, record, event)
+        queue_nesting(directory, record, receipt)
+    else:
+        return
+    if receipt:
+        print(json.dumps(receipt))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, Refused, ValueError, TypeError, KeyError) as error:
+        print(f"LangSmith tracing failed: {error}", file=sys.stderr)
+        sys.exit(1)

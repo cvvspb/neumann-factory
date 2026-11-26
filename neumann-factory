@@ -23,8 +23,7 @@ DEFINITIONS = ["neumann-factory", "AGENTS.md", "workflows/change.md"] + [
 TERMINAL = {"complete", "cancelled"}
 PHASES = {"ready", "building", "verifying", "blocked", "complete", "cancelled"}
 MAX_RUN_REPAIRS = 4
-EU_LANGSMITH_API = "https://eu.api.smith.langchain.com"
-RUN_TRACE_RECEIPT = "langsmith-run.json"
+LANGSMITH_PLUGIN = Path(__file__).resolve().parent / "tracing/langsmith.py"
 
 
 class Refused(Exception):
@@ -99,110 +98,60 @@ def read_json(path):
     return json.loads(path.read_bytes())
 
 
-def dotted_segment(at, identity):
-    return at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + identity
-
-
-def langsmith_cli(profile, *args, payload=None):
-    env = os.environ.copy()
-    for key in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "LANGSMITH_WORKSPACE_ID"):
-        env.pop(key, None)
-    env.update(LANGSMITH_ENDPOINT=EU_LANGSMITH_API, LANGSMITH_PROFILE=profile)
-    result = subprocess.run(["langsmith", *args], env=env, capture_output=True,
-                            input=None if payload is None else encoded(payload), timeout=15)
-    require(result.returncode == 0, "EU LangSmith CLI returned exit status " + str(result.returncode))
-    return result.stdout
-
-
-def langsmith_url(profile, project, trace_id, started_at):
-    output = langsmith_cli(profile, "--format", "json", "runs", "get-url", "--project", project,
-                           "--run-id", trace_id, "--trace-id", trace_id, "--start-time", started_at)
-    url = json.loads(output)["url"]
-    require(url.startswith("https://eu.smith.langchain.com/"), "Unexpected LangSmith UI region.")
-    return url
-
-
-def run_label(run_id):
-    return re.sub(r"[-_]+", " ", run_id)
-
-
-def sync_run_trace(run, state):
-    path = local(run, RUN_TRACE_RECEIPT)
-    if not path.is_file():
+def tracing_plugin(root, run, legacy_request=False):
+    setting = git(root, "config", "--local", "--get", "neumannFactory.tracingPlugin", ok=False)
+    if setting.returncode == 1:
+        # The existing settings and run receipt predate explicit plugin selection.
+        if legacy_request or (run / "langsmith-run.json").is_file() or git(
+            root, "config", "--local", "--get-regexp", r"^neumannfactory\.langsmith", ok=False
+        ).stdout:
+            return "langsmith"
         return None
-    receipt = read_json(path)
-    identity = receipt["trace_id"]
-    phase = state["phase"]
-    blockers = len(state["blockers"])
-    displayed_phase = "blocked" if blockers and phase not in TERMINAL else phase
-    outputs = {"output": displayed_phase.capitalize(), "phase": phase, "blocker_count": blockers,
-               "updated_at": state["updated_at"]}
-    changes = {"outputs": outputs}
-    metadata = {key: state[key] for key in ("project_id", "run_id", "framework_revision")}
-    metadata.update(coordinator_chat_id=receipt["coordinator_chat_id"],
-                    thread_id=receipt["coordinator_chat_id"], factory_trace_id=identity)
-    if state["phase"] in TERMINAL:
-        changes["end_time"] = state["updated_at"]
-    try:
-        if receipt.get("published") and "end_time" in changes:
-            langsmith_cli(receipt["profile"], "api", "runs/" + identity, "-X", "PATCH",
-                          "--input", "-", payload=changes)
-        elif receipt.get("published"):
-            when = state["updated_at"]
-            child_id = str(uuid.uuid5(uuid.UUID(identity), when))
-            checkpoint = {
-                "id": child_id, "trace_id": identity, "parent_run_id": identity,
-                "name": "Factory checkpoint · " + displayed_phase, "run_type": "chain",
-                "start_time": when, "end_time": when, "session_name": receipt["project"],
-                "dotted_order": receipt["dotted_order"] + "." + dotted_segment(datetime.fromisoformat(when), child_id),
-                "inputs": metadata, "outputs": outputs, "extra": {"metadata": metadata},
-            }
-            langsmith_cli(receipt["profile"], "api", "runs/batch", "-X", "POST", "--input", "-",
-                          payload={"post": [checkpoint]})
-        else:
-            span = {
-                **changes, "id": identity, "trace_id": identity, "name": "Factory run",
-                "run_type": "chain", "start_time": state["created_at"],
-                "dotted_order": receipt["dotted_order"], "session_name": receipt["project"],
-                "inputs": {"input": "Codex coordinator · " + run_label(state["run_id"])},
-                "extra": {"metadata": metadata},
-                "events": [{"name": "factory_started", "time": state["created_at"]}],
-            }
-            langsmith_cli(receipt["profile"], "api", "runs/batch", "-X", "POST", "--input", "-",
-                          payload={"post": [span]})
-            receipt["published"] = True
-        receipt["status"] = "submitted"
-    except (OSError, Refused, subprocess.TimeoutExpired):
-        receipt["status"] = "failed"
-        print("Could not sync the EU LangSmith Factory trace. See " + str(path), file=sys.stderr)
-    if receipt.get("published") and not receipt.get("url"):
+    selection = os.fsdecode(setting.stdout.rstrip(b"\n"))
+    if setting.returncode or not (selection in {"off", "langsmith"} or Path(selection).is_absolute()):
+        print("Tracing disabled: neumannFactory.tracingPlugin needs off, langsmith or an absolute executable path.",
+              file=sys.stderr)
+        return None
+    return None if selection == "off" else selection
+
+
+def tracing_call(root, command, payload, timeout, *, reply=False, quiet=False, env=None):
+    with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE if reply else subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL if quiet else None, start_new_session=True) as process:
         try:
-            receipt["url"] = langsmith_url(receipt["profile"], receipt["project"], identity, state["created_at"])
-        except (OSError, Refused, ValueError, KeyError, subprocess.TimeoutExpired):
-            pass
-    atomic(path, encoded(receipt) + b"\n")
-    return receipt
+            output, _ = process.communicate(encoded(payload), timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            stop_group(process)
+            raise
+    require(process.returncode == 0, "exit status " + str(process.returncode))
+    return json.loads(output) if reply and output else None
 
 
-def start_run_trace(root, run, state):
-    chat_id = os.environ.get("CODEX_THREAD_ID", "")
-    if not re.fullmatch(r"[0-9a-fA-F-]{36}", chat_id):
-        return None
-    enabled = git(root, "config", "--local", "--bool", "--get", "neumannFactory.langsmithRunTracing", ok=False)
-    if enabled.stdout.strip() != b"true":
-        return None
-    settings = {}
-    for option, key in (("project", "langsmithEuProject"), ("profile", "langsmithProfile")):
-        result = git(root, "config", "--local", "--get", "neumannFactory." + key, ok=False)
-        if result.returncode != 0 or not result.stdout.strip():
-            print("Factory tracing needs both the EU LangSmith project and profile.", file=sys.stderr)
-            return None
-        settings[option] = result.stdout.decode().strip()
-    identity = str(uuid.uuid4())
-    receipt = {**settings, "trace_id": identity, "coordinator_chat_id": chat_id,
-               "dotted_order": dotted_segment(datetime.fromisoformat(state["created_at"]), identity)}
-    atomic(local(run, RUN_TRACE_RECEIPT), encoded(receipt) + b"\n")
-    return sync_run_trace(run, state)
+def observe(root, plugin, event, env=None):
+    """Deliver one metadata observation outside run state and evidence."""
+    if plugin is None:
+        return {}
+    bundled = plugin == "langsmith"
+    command = [sys.executable, str(LANGSMITH_PLUGIN)] if bundled else [plugin]
+    try:
+        receipt = tracing_call(root, command, {"version": 1, **event}, 90 if bundled else 3,
+                               reply=bundled, quiet=not bundled, env=env)
+        return {"langsmith": receipt} if receipt else {}
+    except (OSError, ValueError, Refused, subprocess.TimeoutExpired) as error:
+        print(f"Tracing plugin {plugin} failed for {event['event']}: {error}", file=sys.stderr)
+        return {}
+
+
+def observe_run(root, run, state, event):
+    plugin = tracing_plugin(root, run)
+    assignment = state["assignments"][-1]
+    data = {key: state[key] for key in ("project_id", "run_id", "framework_revision", "created_at", "phase")}
+    data.update(event=event, timestamp=state["updated_at"], blocker_count=len(state["blockers"]),
+                assignment_id=assignment["id"], attempt=assignment["attempt"])
+    if os.environ.get("CODEX_THREAD_ID"):
+        data["coordinator_chat_id"] = os.environ["CODEX_THREAD_ID"]
+    return observe(root, plugin, data)
 
 
 def config_valid(root, config):
@@ -529,9 +478,7 @@ def start(args, root, framework):
              "active_verifier": None, "history": []}
     save(run, state, "start", args.reason or "Bounded assignment accepted from " + args.change)
     result = {"run_id": run_id, "handoff": str(run / "handoff.md"), "accepted_input_fingerprint": fingerprint}
-    receipt = start_run_trace(root, run, state)
-    if receipt:
-        result["langsmith"] = receipt
+    result.update(observe_run(root, run, state, "run_started"))
     return result
 
 
@@ -862,20 +809,21 @@ def main():
                     result = start(args, root, framework)
                 else:
                     run, state = load_run(root, args.run)
-                    if args.command == "checkpoint":
-                        result = checkpoint(args, root, framework, run, state)
-                        receipt = sync_run_trace(run, state)
-                        if receipt:
-                            result["langsmith"] = receipt
-                    elif args.command == "check":
-                        result = check(args, root, framework, run, state)
-                    elif args.command == "complete":
+                    if args.command in {"checkpoint", "complete"}:
                         before = state["updated_at"]
+                        receipt = {}
                         try:
-                            result = complete(root, framework, run, state)
+                            if args.command == "checkpoint":
+                                result = checkpoint(args, root, framework, run, state)
+                            else:
+                                result = complete(root, framework, run, state)
                         finally:
                             if state["updated_at"] != before:
-                                sync_run_trace(run, state)
+                                event = "run_completed" if state["phase"] == "complete" else "run_checkpoint"
+                                receipt = observe_run(root, run, state, event)
+                        result.update(receipt)
+                    elif args.command == "check":
+                        result = check(args, root, framework, run, state)
                     else:
                         result = resume(root, framework, run, state)
         print(json.dumps(result, indent=2))

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Capture a fresh Claude Code session for an existing Factory run."""
 import argparse
-from datetime import datetime, timedelta
-import fcntl
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -17,8 +16,6 @@ import uuid
 # Share v0.2's run and path validation without changing the pinned helper.
 factory = runpy.run_path(str(Path(__file__).resolve().with_name("neumann-factory")))
 require = factory["require"]
-EU_LANGSMITH_API = factory["EU_LANGSMITH_API"]
-dotted_segment = factory["dotted_segment"]
 BUILT_IN_TOOLS = {
     "Agent", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Skill",
     "Task", "TodoWrite", "WebFetch", "WebSearch", "Write",
@@ -34,6 +31,8 @@ def write_event(output, identity, event, timestamp, **details):
 
 
 def integer_fields(values, keys):
+    if not isinstance(values, dict):
+        return {}
     return {key: values[key] for key in keys if type(values.get(key)) is int and values[key] >= 0}
 
 
@@ -41,281 +40,24 @@ def session_events(stdout, session_id):
     if stdout.is_file():
         with stdout.open("rb") as stream:
             for number, line in enumerate(stream, start=1):
-                event = json.loads(line)
-                if event.get("session_id") == session_id:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("session_id") == session_id:
                     yield number, event
 
 
-def activity_spans(events, worker, started, finished):
-    """Summarise observed stream events without exporting free-form content."""
-    model_responses, calls, results = {}, {}, {}
-    namespace = uuid.UUID(worker["trace_id"])
-    for line_number, event in events:
-        raw_time = event.get("timestamp")
-        if not isinstance(raw_time, str):
-            continue
-        try:
-            at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if at.tzinfo is None or not started <= at <= finished:
-            continue
-        message = event.get("message") or {}
-        blocks = message.get("content", [])
-        if event.get("type") == "assistant":
-            message_id = message.get("id")
-            model = message.get("model", "")
-            model_id = None
-            if message_id and re.fullmatch(r"claude-[a-z0-9.-]{1,64}", model):
-                model_id = str(uuid.uuid5(namespace, "model:" + message_id))
-                response = model_responses.setdefault(model_id, {
-                    "model": model, "first": at, "last": at, "blocks": set(), "inputs": {},
-                    "first_capture_line": line_number,
-                })
-                response["first"] = min(response["first"], at)
-                response["last"] = max(response["last"], at)
-                response["last_capture_line"] = line_number
-                response["inputs"].update(integer_fields(message.get("usage") or {}, (
-                    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
-                )))
-                response["blocks"].update(block.get("type") for block in blocks
-                                          if block.get("type") in {"text", "thinking", "tool_use"})
-            for block in blocks:
-                if block.get("type") == "tool_use" and block.get("id"):
-                    name = block.get("name")
-                    name = name if name in BUILT_IN_TOOLS else "Tool call"
-                    calls.setdefault(block["id"], (at, name, model_id, line_number))
-        if event.get("type") == "user":
-            for block in blocks:
-                if block.get("type") == "tool_result" and block.get("tool_use_id"):
-                    details = event.get("tool_use_result") if len(blocks) == 1 else None
-                    file = details.get("file") if isinstance(details, dict) else None
-                    lines = integer_fields(file, ("numLines", "startLine")) if isinstance(file, dict) else {}
-                    results.setdefault(block["tool_use_id"], (at, block.get("is_error") is True, lines, line_number))
-
-    def span(identity, name, kind, first, last, inputs, outputs, metadata):
-        return {
-            "id": identity, "name": name, "run_type": kind, "parent_run_id": worker["id"],
-            "trace_id": worker["trace_id"], "session_name": worker["session_name"],
-            "dotted_order": worker["dotted_order"] + "." + dotted_segment(first, identity),
-            "start_time": first.isoformat(), "end_time": last.isoformat(),
-            "inputs": inputs, "outputs": outputs,
-            "extra": {"metadata": {**worker["extra"]["metadata"], **metadata}},
-        }
-
-    for identity, response in model_responses.items():
-        model = response["model"]
-        yield span(
-            identity, "Claude model response", "llm", response["first"], response["last"],
-            {"model": model, "recorded_input_usage": response["inputs"]},
-            {"observed_blocks": sorted(response["blocks"])},
-            {"ls_provider": "anthropic", "ls_model_name": model,
-             "timing_basis": "first_to_last_observed_response_block",
-             "first_capture_line": response["first_capture_line"],
-             "last_capture_line": response["last_capture_line"]},
-        )
-    for call_id, (at, name, model_id, line_number) in calls.items():
-        identity = str(uuid.uuid5(namespace, "tool:" + call_id))
-        result = results.get(call_id)
-        metadata = {"call_capture_line": line_number, "timing_basis": "observed_tool_call_to_result"}
-        if model_id is not None:
-            metadata["model_response_run_id"] = model_id
-        outputs = {"outcome": "result_unobserved"}
-        end = at
-        if result is not None and result[0] >= at:
-            end, failed, lines, metadata["result_capture_line"] = result
-            outputs = {"outcome": "error" if failed else "returned"}
-            if name == "Read" and not failed:
-                outputs.update(lines)
-        else:
-            metadata["timing_basis"] = "observed_tool_call_only"
-        tool_span = span(identity, name, "tool", at, end, {"tool": name}, outputs, metadata)
-        if outputs["outcome"] == "error":
-            tool_span["error"] = "Claude Code reported a tool error."
-        yield tool_span
-
-
-def langsmith_runs(directory, record, tracing_project):
-    dispatch_id = str(uuid.UUID(record["dispatch_id"]))
-    session_id = str(uuid.UUID(record["claude_session_id"]))
-    start, end = record["started_at"], record["finished_at"]
-    require(end, "The launcher has not recorded an outcome for this capture.")
-    before, after = [
-        json.loads(line) for line in factory["local"](directory, "events.jsonl").read_bytes().splitlines()
-    ]
-    metadata = {key: record[key] for key in (
-        "project_id", "run_id", "assignment_id", "attempt", "dispatch_id", "claude_session_id",
-        "coordinator_chat_id", "worker_role",
-    ) if key in record}
-    for event, name, timestamp in ((before, "worker_dispatched", start), (after, "worker_outcome", end)):
-        require(
-            event["event"] == name and event["timestamp"] == timestamp
-            and all(event.get(key) == value for key, value in metadata.items()),
-            "The dispatch events do not match the invocation record.",
-        )
-    require(after["exit_status"] == record["exit_status"], "The recorded exit status differs.")
-
-    init, result = {}, {}
-    stdout = factory["local"](directory, "stdout.jsonl")
-    for _, event in session_events(stdout, session_id):
-        if event.get("type") == "system" and event.get("subtype") == "init":
-            init = event
-        elif event.get("type") == "result":
-            result = event
-
-    started = datetime.fromisoformat(start)
-    root_order = dotted_segment(started, dispatch_id)
-    outcome = {"exit_status": record["exit_status"], "duration_ms": record["duration_ms"]}
-    thread_metadata = {**metadata, "thread_id": session_id}
-    common = {
-        "trace_id": dispatch_id, "session_name": tracing_project, "run_type": "chain",
-        "start_time": start, "end_time": end, "inputs": metadata,
-    }
-    role = record.get("worker_role", "worker")
-    label = (
-        f"Claude {role} · {factory['run_label'](record['run_id'])}"
-        f" · A{record['assignment_id']}/{record['attempt']}"
-    )
-    exit_status = record["exit_status"]
-    if exit_status != 0 or result.get("is_error") is True:
-        common["error"] = "Claude invocation did not complete successfully."
-    status = "Failed" if "error" in common else "Succeeded"
-    if exit_status and "error" in common:
-        status += f" (exit {exit_status})"
-    summary = f"{status} · {record['duration_ms'] / 1000:.1f} s"
-    root = {
-        **common, "id": dispatch_id, "name": "Factory Claude dispatch", "dotted_order": root_order,
-        "inputs": {"input": label},
-        "extra": {"metadata": thread_metadata}, "outputs": {**outcome, "output": summary},
-        "events": [{"name": event["event"], "time": event["timestamp"]} for event in (before, after)],
-    }
-    if not init:
-        require(record["exit_status"] != 0, "Claude init metadata is missing for this session.")
-        return [root]
-
-    usage = integer_fields(result.get("usage") or {}, (
-        "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
-    ))
-    timing = integer_fields(result, ("duration_api_ms", "ttft_ms", "num_turns"))
-    model = {key: init[key] for key in ("model", "claude_code_version") if isinstance(init.get(key), str)}
-    child = {
-        **common, "id": session_id, "name": "Claude Code session", "parent_run_id": dispatch_id,
-        "dotted_order": root_order + "." + dotted_segment(started, session_id),
-        "extra": {"metadata": {**thread_metadata, **model}},
-        "outputs": {**outcome, **model, **timing, "usage": usage},
-    }
-    if record.get("langsmith_native_plugin"):
-        return [root, child]
-    activity = activity_spans(session_events(stdout, session_id), child, started, datetime.fromisoformat(end))
-    return [root, child, *activity]
-
-
-def link_factory_trace(directory, receipt, dispatch, runs):
-    path = factory["local"](directory.parent.parent, factory["RUN_TRACE_RECEIPT"])
-    if not path.is_file():
-        return
-    parent = factory["read_json"](path)
-    if not parent.get("published") or any(parent[key] != receipt[key] for key in ("project", "profile")):
-        return
-    factory_id = parent["trace_id"]
-    worker_id = receipt["trace_id"]
-    started, finished = dispatch["started_at"], dispatch["finished_at"]
-    metadata = {key: dispatch[key] for key in ("project_id", "run_id", "assignment_id",
-                                               "attempt", "claude_session_id")}
-    metadata.update(factory_trace_id=factory_id, worker_trace_id=worker_id)
-    for span in runs:
-        span["extra"]["metadata"]["factory_trace_id"] = factory_id
-        if parent.get("url"):
-            span["extra"]["metadata"]["factory_trace_url"] = parent["url"]
-    identity = str(uuid.uuid5(uuid.UUID(factory_id), worker_id))
-    outputs = {"worker_trace_id": worker_id, "exit_status": dispatch["exit_status"]}
-    try:
-        outputs["worker_trace_url"] = factory["langsmith_url"](receipt["profile"], receipt["project"],
-                                                             worker_id, started)
-    except (OSError, factory["Refused"], ValueError, KeyError, subprocess.TimeoutExpired):
-        pass
-    runs.append({
-        "id": identity, "trace_id": factory_id, "parent_run_id": factory_id,
-        "name": "Claude worker trace", "run_type": "chain", "session_name": receipt["project"],
-        "start_time": started, "end_time": finished, "inputs": metadata, "outputs": outputs,
-        "dotted_order": parent["dotted_order"] + "." + dotted_segment(datetime.fromisoformat(started), identity),
-        "extra": {"metadata": {**metadata, "thread_id": parent["coordinator_chat_id"]}},
-    })
-
-
-def publish_eu_trace(args, directory, record):
-    receipt_path = factory["local"](directory, "langsmith.json")
-    receipt = {
-        "api_url": EU_LANGSMITH_API, "project": args.langsmith_eu_project,
-        "profile": args.langsmith_profile, "trace_id": record["dispatch_id"],
-        "trace_start_time": record["started_at"], "claude_session_id": record["claude_session_id"],
-    }
-    enrich_existing = False
-    if receipt_path.is_file():
-        previous = factory["read_json"](receipt_path)
-        if previous.get("status") == "submitted" and all(previous.get(k) == v for k, v in receipt.items()):
-            if previous.get("activity_spans_version") == 1:
-                return previous
-            enrich_existing = True
-
-    try:
-        runs = langsmith_runs(directory, record, args.langsmith_eu_project)
-        if enrich_existing:
-            runs = runs[2:]
-            if not runs:
-                return previous
-        link_factory_trace(directory, receipt, record, runs)
-        payload = {"post": runs}
-        env = os.environ.copy()
-        for key in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "LANGSMITH_WORKSPACE_ID"):
-            env.pop(key, None)
-        sent = subprocess.run([
-            "langsmith", "--profile", args.langsmith_profile, "--api-url", EU_LANGSMITH_API,
-            "api", "runs/batch", "-X", "POST", "--input", "-",
-        ], input=json.dumps(payload).encode(), env=env, stdout=subprocess.DEVNULL,
-           stderr=subprocess.DEVNULL, timeout=30)
-        receipt.update(status="submitted" if sent.returncode == 0 else "failed",
-                       cli_exit_status=sent.returncode, activity_spans_version=1)
-    except (factory["Refused"], OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
-        receipt.update(status="failed", error_type=type(error).__name__)
-    if not enrich_existing:
-        factory["atomic"](receipt_path, json.dumps(receipt, indent=2).encode() + b"\n")
-    if receipt["status"] == "failed":
-        print("EU LangSmith activity submission failed." if enrich_existing else
-              f"EU LangSmith submission failed. See {receipt_path}", file=sys.stderr)
-    return receipt
-
-
-def load_langsmith_defaults(project, args):
-    if args.local_only or args.langsmith_eu_project:
-        return
-
-    for key, option in (
-        ("neumannFactory.langsmithEuProject", "langsmith_eu_project"),
-        ("neumannFactory.langsmithProfile", "langsmith_profile"),
-        ("neumannFactory.langsmithNativePlugin", "langsmith_native_plugin"),
-    ):
-        if getattr(args, option) is not None:
-            continue
-        setting = factory["git"](project, "config", "--local", "--get", key, ok=False)
-        require(setting.returncode in (0, 1), f"Could not read the project Git setting {key}.")
-        if setting.returncode == 0:
-            value = setting.stdout.decode().strip()
-            require(value, f"The project Git setting {key} is empty.")
-            setattr(args, option, value)
-    require(
-        bool(args.langsmith_eu_project) == bool(args.langsmith_profile),
-        "Set both neumannFactory.langsmithEuProject and neumannFactory.langsmithProfile, or use --local-only.",
-    )
-
-
 def active_codex_turn(chat, home):
-    """Resolve a desktop turn from its rollout and the plugin's recorded privacy mode."""
+    """Read the active turn from the runtime-owned desktop session."""
     paths = list((home / "sessions").glob(f"*/*/*/rollout-*-{chat}.jsonl"))
     if len(paths) != 1:
         return None
     with paths[0].open("rb") as stream:
-        metadata = json.loads(stream.readline()).get("payload", {})
+        header = json.loads(stream.readline())
+        if header.get("type") != "session_meta":
+            return None
+        metadata = header.get("payload", {})
         if metadata.get("id") != chat or metadata.get("originator") != "Codex Desktop":
             return None
         start = stream.tell()
@@ -329,7 +71,7 @@ def active_codex_turn(chat, home):
             if offset == start:
                 lines.insert(0, tail)
             for line in reversed(lines):
-                if b'"task_started"' not in line and b'"task_complete"' not in line:
+                if not any(marker in line for marker in (b'"task_started"', b'"task_complete"', b'"turn_aborted"')):
                     continue
                 try:
                     event = json.loads(line)
@@ -337,200 +79,165 @@ def active_codex_turn(chat, home):
                     continue  # The current last record can still be written.
                 item = event.get("payload", {})
                 if event.get("type") == "event_msg":
-                    if item.get("type") == "task_complete":
+                    if item.get("type") in ("task_complete", "turn_aborted"):
                         return None
                     if item.get("type") == "task_started":
-                        turn = str(uuid.UUID(item["turn_id"]))
-                        privacy = factory["read_json"](home / "langsmith_state_privacy.json")
-                        mode = privacy.get("threads", {}).get(chat, {}).get("turns", {}).get(turn)
-                        return turn if mode == "full" else None
+                        return str(uuid.UUID(item["turn_id"]))
     return None
 
 
-def nesting_context(project, args):
-    if not args.langsmith_native_plugin:
+def coordinator_context(requested_chat):
+    runtime_chat = os.environ.get("CODEX_THREAD_ID")
+    chat = requested_chat or runtime_chat
+    if not chat:
         return {}
-    enabled = factory["git"](project, "config", "--local", "--bool", "--get",
-                             "neumannFactory.langsmithCodexNesting", ok=False)
-    if enabled.stdout.strip() != b"true":
-        return {}
-    try:
-        chat = str(uuid.UUID(os.environ.get("CODEX_THREAD_ID", "")))
-        if args.coordinator_chat_id and args.coordinator_chat_id != chat:
-            return {}
-        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-        turn = active_codex_turn(chat, home)
-        if not turn:
-            return {}
-        # Native LangSmith Codex plugin root ID, verified again before publishing.
-        root_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"langsmith-codex:{chat}:{turn}:0"))
-        return {"coordinator_chat_id": chat, "coordinator_turn_id": turn,
-                "coordinator_trace_id": root_id}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
-
-
-def worker_children(rows, record, parent, project_id, standalone_url):
-    """Copy the hosted tree with fresh deterministic IDs and no usage fields."""
-    source_id = record["dispatch_id"]
-    trace_id = record["coordinator_trace_id"]
-    chat = record["coordinator_chat_id"]
-    metadata = (parent.get("extra") or {}).get("metadata") or {}
-    require(
-        parent.get("id") == trace_id and parent.get("trace_id") == trace_id
-        and parent.get("session_id") == project_id and not parent.get("parent_run_id")
-        and parent.get("name") == "openai.codex" and metadata.get("thread_id") == chat
-        and metadata.get("ls_tracing_mode") not in {"metadata", "off"}
-        and parent["dotted_order"].endswith(trace_id),
-        "The published coordinator is not the recorded full Codex turn.",
-    )
-    source = {row["run_id"]: row for row in rows}
-    require(len(source) == len(rows), "The worker trace returned duplicate IDs.")
-    root = source.get(source_id) or {}
-    meta = root.get("custom_metadata") or {}
-    require(
-        not root.get("parent_run_id") and meta.get("thread_id") == record["claude_session_id"]
-        and all(meta.get(field) == record[field]
-                for field in ("project_id", "run_id", "assignment_id", "attempt", "coordinator_chat_id")),
-        "The published worker does not match the local dispatch.",
-    )
-    if not any(row["name"] == "Claude Code Turn" for row in rows) or not all(
-        row.get("end_time") for row in rows
-    ):
-        return []
-    children = {}
-    for row in rows:
-        require(row["trace_id"] == source_id, "Worker spans came from different traces.")
-        children.setdefault(row.get("parent_run_id"), []).append(row)
-    require([row["run_id"] for row in children.get(None, [])] == [source_id],
-            "The worker trace must have one root.")
-    copies = []
-    queue = [(root, trace_id, parent["dotted_order"])]
-    while queue:
-        row, ancestor, order = queue.pop()
-        original = row["run_id"]
-        identity = str(uuid.uuid5(uuid.UUID(trace_id), "neumann-factory-worker-copy:" + original))
-        when = datetime.fromisoformat(row["start_time"].replace("Z", "+00:00"))
-        require(when.tzinfo is not None, "A worker span has no timezone.")
-        span_order = order + "." + dotted_segment(when, identity)
-        is_root = original == source_id
-        meta = {key: value for key, value in (row.get("custom_metadata") or {}).items()
-                if key in ("ls_model_name", "ls_model_type", "ls_provider", "ls_message_format")}
-        meta.update(thread_id=chat, coordinator_chat_id=chat, claude_session_id=record["claude_session_id"],
-                    factory_run_id=record["run_id"], original_worker_trace_id=source_id,
-                    original_run_id=original, worker_trace_copy=True)
-        outputs = row.get("outputs") or {}
-        if is_root:
-            outputs = {**outputs, "worker_trace_url": standalone_url}
-        span = {
-            "id": identity, "trace_id": trace_id, "parent_run_id": ancestor,
-            "session_id": project_id, "dotted_order": span_order,
-            "name": "Claude " + record["worker_role"] if is_root else row["name"],
-            "run_type": row["run_type"], "start_time": row["start_time"], "end_time": row["end_time"],
-            "inputs": row.get("inputs") or {}, "outputs": outputs,
-            "tags": ["claude-worker-copy"], "extra": {"metadata": meta},
-        }
-        if row.get("error"):
-            span["error"] = row["error"]
-        copies.append(span)
-        queue.extend((child, identity, span_order) for child in reversed(children.get(original, [])))
-    require(len(copies) == len(source), "The worker trace has disconnected spans.")
-    return copies
-
-
-def nest_dispatch(project, run, session):
-    directory = factory["local"](run, "artifacts/claude-" + str(session))
-    record = factory["read_json"](factory["local"](directory, "invocation.json"))
-    receipt = factory["read_json"](factory["local"](directory, "langsmith.json"))
-    path = factory["local"](directory, "codex-nesting.json")
-    require(
-        record["project_root"] == str(project) and record["run_id"] == run.name
-        and record["claude_session_id"] == str(session) and record.get("langsmith_native_plugin")
-        and record.get("coordinator_trace_id") and receipt["status"] == "submitted"
-        and receipt["trace_id"] == record["dispatch_id"] and receipt["api_url"] == EU_LANGSMITH_API,
-        "The capture is not eligible for coordinator nesting.",
-    )
-    expected_parent = str(uuid.uuid5(
-        uuid.NAMESPACE_DNS,
-        "langsmith-codex:" + record["coordinator_chat_id"] + ":" + record["coordinator_turn_id"] + ":0",
-    ))
-    require(record["coordinator_trace_id"] == expected_parent, "The coordinator binding changed.")
-    traces = {"coordinator_trace_id": record["coordinator_trace_id"], "worker_trace_id": receipt["trace_id"]}
-
-    def save(status, **fields):
-        factory["atomic"](path, factory["encoded"]({**traces, "status": status, **fields}) + b"\n")
-
-    def cloud(*args, payload=None):
-        result = factory["langsmith_cli"](receipt["profile"], *args, payload=payload)
-        return json.loads(result) if payload is None else None
-
-    def read_worker(project_id):
-        return cloud("--format", "json", "traces", "get", receipt["trace_id"],
-                     "--project-id", project_id, "--include-io", "--include-metadata")["runs"]
-
-    before_dispatch = datetime.fromisoformat(record["started_at"]) - timedelta(seconds=1)
-
-    def published_copies(project_id):
-        result = cloud(
-            "--format", "json", "runs", "list", "--project-id", project_id,
-            "--trace-ids", traces["coordinator_trace_id"], "--since", before_dispatch.isoformat(),
-            "--metadata", "original_worker_trace_id=" + receipt["trace_id"], "--limit", str(len(copies)),
-        )
-        rows = result if isinstance(result, list) else result["runs"]
-        return {row["run_id"] for row in rows}
-
-    # Finite, per-dispatch job. Retry with the same IDs if ingestion or networking is delayed.
-    with factory["local"](directory, ".codex-nesting.lock").open("a") as lock:
+    context = {"coordinator_chat_id": chat}
+    if chat == runtime_chat:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return 0
-        if path.is_file() and factory["read_json"](path).get("status") == "submitted":
-            return 0
-        save("pending")
-        deadline = time.monotonic() + 3600
-        delay = 2
-        copies = None
-        retry_submission_at = 0
-        while time.monotonic() < deadline:
-            try:
-                parent = cloud("api", "runs/" + traces["coordinator_trace_id"], "-X", "GET")
-                project_id = str(uuid.UUID(parent["session_id"]))
-                original = cloud("api", "runs/" + receipt["trace_id"], "-X", "GET")
-                require(original["session_id"] == project_id, "The Codex and Claude projects differ.")
-                if copies is None:
-                    worker_url = factory["langsmith_url"](receipt["profile"], receipt["project"],
-                                                          receipt["trace_id"], record["started_at"])
-                    copies = worker_children(read_worker(project_id), record, parent, project_id, worker_url) or None
-                if copies:
-                    visible = published_copies(project_id)
-                    missing = [span for span in copies if span["id"] not in visible]
-                    if not missing:
-                        save("submitted", nested_run_id=copies[0]["id"], span_count=len(copies))
-                        return 0
-                    if time.monotonic() >= retry_submission_at:
-                        cloud("api", "runs/batch", "-X", "POST", "--input", "-", payload={"post": missing})
-                        retry_submission_at = time.monotonic() + 30
-            except (OSError, factory["Refused"], subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-                pass
-            time.sleep(delay)
-            delay = min(delay * 2, 30)
-        save("failed")
-        return 1
+            chat = str(uuid.UUID(chat))
+            home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+            turn = active_codex_turn(chat, home)
+            if turn:
+                context.update(coordinator_chat_id=chat, coordinator_turn_id=turn)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return context
 
 
-def queue_nesting(directory, record, receipt):
-    if not record.get("coordinator_trace_id") or receipt["status"] != "submitted":
-        return
+def observed_time(event, started, finished):
+    timestamp = event.get("timestamp")
+    if isinstance(timestamp, str):
+        try:
+            at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            if at.tzinfo and started <= at <= finished:
+                return at.astimezone(timezone.utc).isoformat()
+        except ValueError:
+            pass
+    return None
+
+
+def stream_metadata(directory, record):
+    """Keep only observed identities, activity labels, timings and counters."""
+    stream = factory["local"](directory, "stdout.jsonl")
+    models, calls, results = {}, {}, {}
+    summary = {"session_initialised": False}
+    namespace = uuid.UUID(record["dispatch_id"])
+    started, finished = (datetime.fromisoformat(record[key]) for key in ("started_at", "finished_at"))
+    for line, event in session_events(stream, record["claude_session_id"]):
+        kind = event.get("type")
+        if kind == "system" and event.get("subtype") == "init":
+            summary["session_initialised"] = True
+            for key in ("model", "claude_code_version"):
+                value = event.get(key)
+                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value):
+                    summary[key] = value
+            continue
+        if kind == "result":
+            summary["is_error"] = event.get("is_error") is True
+            summary["usage"] = integer_fields(event.get("usage"), (
+                "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+            ))
+            summary["timing"] = integer_fields(event, ("duration_api_ms", "ttft_ms", "num_turns"))
+            continue
+        message = event.get("message")
+        if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+            continue
+        blocks = [block for block in message["content"] if isinstance(block, dict)]
+        at = observed_time(event, started, finished)
+        model_id = None
+        if kind == "assistant":
+            model = message.get("model")
+            if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
+                summary.setdefault("model", model)
+                response_key = ("model:" + message["id"] if isinstance(message.get("id"), str)
+                                else "model-line:" + str(line))
+                model_id = str(uuid.uuid5(namespace, response_key))
+                response = models.setdefault(model_id, {"id": model_id, "model": model, "input_usage": {},
+                                                        "blocks": set(), "first_capture_line": line})
+                if at:
+                    response["first"] = min(at, response.get("first", at))
+                    response["last"] = max(at, response.get("last", at))
+                response["last_capture_line"] = line
+                response["input_usage"].update(integer_fields(message.get("usage"), (
+                    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+                )))
+                response["blocks"].update(b["type"] for b in blocks
+                                          if b.get("type") in ("text", "thinking", "tool_use"))
+        for block in blocks:
+            if kind == "assistant" and block.get("type") == "tool_use" and isinstance(block.get("id"), str):
+                call_id = block["id"]
+                name = block.get("name")
+                tool = {"id": str(uuid.uuid5(namespace, "tool:" + call_id)),
+                        "name": name if isinstance(name, str) and name in BUILT_IN_TOOLS else "Tool call",
+                        "outcome": "result_unobserved", "call_capture_line": line}
+                if at:
+                    tool["first"] = at
+                if model_id:
+                    tool["model_response_id"] = model_id
+                calls.setdefault(call_id, tool)
+            if kind == "user" and block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str):
+                details = event.get("tool_use_result") if len(blocks) == 1 else None
+                file = details.get("file") if isinstance(details, dict) else None
+                results.setdefault(block["tool_use_id"], (
+                    at, block.get("is_error") is True, line, integer_fields(file, ("numLines", "startLine")),
+                ))
+    for response in models.values():
+        response["blocks"] = sorted(response["blocks"])
+    for call_id, tool in calls.items():
+        if call_id in results:
+            at, failed, line, counts = results[call_id]
+            tool.update(outcome="error" if failed else "returned", result_capture_line=line)
+            if at and ("first" not in tool or at >= tool["first"]):
+                tool["last"] = at
+            if tool["name"] == "Read" and not failed:
+                tool.update(counts)
+    return {**summary, "models": list(models.values()), "tools": list(calls.values())}
+
+
+def worker_observation(directory, record, kind):
+    identity = {key: record[key] for key in ("project_id", "run_id", "assignment_id", "attempt",
+                "dispatch_id", "worker_role", "coordinator_chat_id", "coordinator_turn_id") if key in record}
+    identity.update(runtime="claude-code", worker_session_id=record["claude_session_id"])
+    event = {**identity, "event": kind, "timestamp": record["started_at"]}
+    if kind == "worker_outcome":
+        event.update(started_at=record["started_at"], timestamp=record["finished_at"],
+                     exit_status=record["exit_status"], duration_ms=record["duration_ms"])
+        if record.get("interrupted"):
+            event["interrupted"] = True
+        event.update(stream_metadata(directory, record))
+    return event
+
+
+def notify_worker(project, plugin, directory, record, kind, env):
     try:
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "--project", record["project_root"],
-             "--run", record["run_id"], "--nest-dispatch", record["claude_session_id"]],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True, cwd=directory,
-        )
-    except OSError:
-        print("Could not start Codex trace nesting.", file=sys.stderr)
+        return factory["observe"](project, plugin, worker_observation(directory, record, kind), env)
+    except (OSError, ValueError, KeyError, TypeError, factory["Refused"]) as error:
+        print(f"Tracing observation {kind} failed: {error}", file=sys.stderr)
+        return {}
+
+
+def prepare_langsmith(project, args, directory, record, env):
+    options = {key: str(value) if value is not None else None for key, value in (
+        ("langsmith_eu_project", args.langsmith_eu_project), ("langsmith_profile", args.langsmith_profile),
+        ("langsmith_native_plugin", args.langsmith_native_plugin),
+    )}
+    request = {"options": options, "dispatch": worker_observation(directory, record, "worker_dispatched")}
+    reply = factory["tracing_call"](project, [sys.executable, str(factory["LANGSMITH_PLUGIN"]), "--prepare"],
+                                    request, 3, reply=True)
+    argv, remove, worker_env, plugin_env, capture, identity = (
+        reply[key] for key in ("argv", "remove_env", "worker_env", "plugin_env", "capture", "identity"))
+    require(isinstance(argv, list) and argv and all(isinstance(arg, str) and "\x00" not in arg for arg in argv),
+            "Invalid tracing plugin worker arguments.")
+    require(isinstance(remove, list) and isinstance(worker_env, dict) and isinstance(plugin_env, dict)
+            and all(isinstance(k, str) and k and "=" not in k and "\x00" not in k
+                    for k in [*remove, *worker_env, *plugin_env])
+            and all(isinstance(v, str) and "\x00" not in v for v in [*worker_env.values(), *plugin_env.values()]),
+            "Invalid tracing plugin environment.")
+    require(isinstance(capture, dict) and isinstance(identity, dict)
+            and all(record.get(k, v) == v for k, v in {**capture, **identity}.items()),
+            "Tracing plugin metadata conflicts with the dispatch.")
+    return (argv, {**os.environ, **plugin_env}, {**{k: v for k, v in env.items() if k not in remove}, **worker_env},
+            capture, identity)
 
 
 def capture(args):
@@ -539,15 +246,8 @@ def capture(args):
     require(state["phase"] not in factory["TERMINAL"], "Run has already ended.")
     if state.get("accepted_revision"):
         factory["change_inputs"](project, state)
-    load_langsmith_defaults(project, args)
-    if args.langsmith_native_plugin:
-        require(args.langsmith_eu_project and args.langsmith_profile,
-                "Native tracing needs an EU project and a CLI profile.")
-        plugin = Path(args.langsmith_native_plugin).expanduser().resolve()
-        plugin_manifest = plugin / ".claude-plugin/plugin.json"
-        require(plugin_manifest.is_file()
-                and factory["read_json"](plugin_manifest).get("name") == "langsmith-tracing",
-                "Provide the installed LangSmith tracing plugin directory.")
+    legacy_request = bool(args.langsmith_eu_project or args.langsmith_native_plugin)
+    plugin = None if args.local_only else factory["tracing_plugin"](project, run, legacy_request)
     assignment = state["assignments"][-1]
     brief = factory["local"](run, assignment["path"]).read_bytes()
     require(factory["digest"](brief) == assignment["sha256"], "Saved assignment has changed.")
@@ -586,11 +286,6 @@ def capture(args):
         "claude", "-p", "--verbose", "--output-format", "stream-json",
         "--session-id", session_id, "--tools", args.tools, "--permission-mode", "dontAsk",
     ]
-    if args.langsmith_native_plugin:
-        command.extend(["--setting-sources", "", "--plugin-dir", str(plugin),
-                        "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'])
-    else:
-        command.append("--safe-mode")
     if args.allowed_tools:
         command.extend(["--allowedTools", *args.allowed_tools])
     if args.model:
@@ -612,9 +307,7 @@ def capture(args):
         "claude_session_id": session_id,
         "worker_role": args.role or {"building": "builder", "verifying": "verifier"}.get(state["phase"], "worker"),
     }
-    if args.coordinator_chat_id:
-        identity["coordinator_chat_id"] = args.coordinator_chat_id
-    identity.update(nesting_context(project, args))
+    identity.update(coordinator_context(args.coordinator_chat_id))
     record = {
         **identity,
         "started_at": factory["now"](),
@@ -624,27 +317,25 @@ def capture(args):
         "stdout": "stdout.jsonl",
         "stderr": "stderr.log",
     }
-    if args.langsmith_native_plugin:
-        record["langsmith_native_plugin"] = True
-        started = datetime.fromisoformat(record["started_at"])
-        parent_order = ".".join(dotted_segment(started, part) for part in (identity["dispatch_id"], session_id))
-        for key in ("CLAUDE_CODE_SAFE_MODE", "CC_LANGSMITH_API_KEY", "LANGSMITH_API_KEY",
-                    "LANGCHAIN_API_KEY", "LANGSMITH_AGENT_ID", "LANGSMITH_WORKSPACE_ID"):
-            env.pop(key, None)
-        env.update(
-            TRACE_TO_LANGSMITH="true", LANGSMITH_ENDPOINT=EU_LANGSMITH_API,
-            LANGSMITH_PROFILE=args.langsmith_profile, CC_LANGSMITH_PROJECT=args.langsmith_eu_project,
-            CC_LANGSMITH_PARENT_DOTTED_ORDER=parent_order, CC_LANGSMITH_RUNS_ENDPOINTS="[]",
-            CC_LANGSMITH_METADATA=json.dumps({
-                "thread_id": session_id, "claude_session_id": session_id,
-                "run_id": state["run_id"], "dispatch_id": identity["dispatch_id"],
-                "assignment_id": assignment["id"], "attempt": assignment["attempt"],
-            }),
-        )
+    trace_env = None
+    native_options = ["--safe-mode"]
+    if plugin == "langsmith":
+        try:
+            native_options, trace_env, env, native_capture, native_identity = prepare_langsmith(
+                project, args, directory, record, env)
+            identity.update(native_identity)
+            record.update(native_capture)
+            record.update(native_identity)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired, factory["Refused"]) as error:
+            print(f"LangSmith tracing unavailable for this dispatch: {error}", file=sys.stderr)
+            plugin = None
+    command.extend(native_options)
     factory["atomic"](manifest, json.dumps(record, indent=2).encode() + b"\n")
     with (directory / record["events"]).open("x", encoding="utf-8") as events:
         write_event(events, identity, "worker_dispatched", record["started_at"],
                     launcher_cwd=str(Path.cwd()))
+        if plugin:
+            notify_worker(project, plugin, directory, record, "worker_dispatched", trace_env)
         started = time.monotonic()
         try:
             with (directory / record["stdout"]).open("xb") as out, (directory / record["stderr"]).open("xb") as err:
@@ -667,29 +358,9 @@ def capture(args):
             write_event(events, identity, "worker_outcome", record["finished_at"],
                         invocation_record=str(manifest.relative_to(run)), **outcome)
             summary = {"capture_directory": str(directory), **record}
-            if args.langsmith_eu_project and not record.get("interrupted"):
-                summary["langsmith"] = publish_eu_trace(args, directory, record)
-                queue_nesting(directory, record, summary["langsmith"])
+            if plugin and factory["tracing_plugin"](project, run, legacy_request) == plugin:
+                summary.update(notify_worker(project, plugin, directory, record, "worker_outcome", trace_env))
             print(json.dumps(summary, indent=2))
-
-
-def publish_saved_capture(args):
-    project = factory["checkout"](args.project)
-    run, state = factory["load_run"](project, args.run)
-    session_id = str(args.publish_session)
-    directory = factory["local"](run, "artifacts/claude-" + session_id)
-    record = factory["read_json"](factory["local"](directory, "invocation.json"))
-    require(
-        record["project_root"] == str(project) and record["project_id"] == state["project_id"]
-        and record["run_id"] == state["run_id"] and record["claude_session_id"] == session_id,
-        "The capture belongs to a different project, run or session.",
-    )
-    factory["ignored"](project)
-    factory["git"](project, "check-ignore", "-q", "--no-index", str(directory.relative_to(project)) + "/")
-    receipt = publish_eu_trace(args, directory, record)
-    queue_nesting(directory, record, receipt)
-    print(json.dumps({"capture_directory": str(directory), "langsmith": receipt}, indent=2))
-    return 0 if receipt["status"] == "submitted" else 1
 
 
 def main():
@@ -709,7 +380,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--publish-session", type=uuid.UUID, help="Publish an existing Claude capture")
     mode.add_argument("--nest-dispatch", type=uuid.UUID, help="Retry nesting a published capture under Codex")
-    mode.add_argument("--local-only", action="store_true", help="Capture this dispatch without EU publication")
+    mode.add_argument("--local-only", action="store_true", help="Capture this dispatch with factory tracing off")
     args = parser.parse_args()
     if args.local_only and (args.langsmith_eu_project or args.langsmith_profile):
         parser.error("--local-only cannot be combined with EU publication options.")
@@ -723,12 +394,15 @@ def main():
         parser.error("--nest-dispatch reuses the recorded destination and role.")
     os.umask(0o077)
     try:
-        if args.nest_dispatch:
-            root = factory["checkout"](args.project)
-            run, _ = factory["load_run"](root, args.run)
-            return nest_dispatch(root, run, args.nest_dispatch)
-        if args.publish_session:
-            return publish_saved_capture(args)
+        if args.nest_dispatch or args.publish_session:
+            project = factory["checkout"](args.project)
+            run, _ = factory["load_run"](project, args.run)
+            require(factory["tracing_plugin"](project, run, legacy_request=True) == "langsmith",
+                    "This retry needs the LangSmith tracing plugin selected in this checkout.")
+            adapter = runpy.run_path(str(factory["LANGSMITH_PLUGIN"]), init_globals={"factory": factory})
+            if args.nest_dispatch:
+                return adapter["nest_dispatch"](project, run, args.nest_dispatch)
+            return adapter["publish_saved_capture"](args)
         return capture(args)
     except (factory["Refused"], OSError, ValueError, KeyError, TypeError, IndexError) as error:
         print(f"Capture refused: {error}", file=sys.stderr)

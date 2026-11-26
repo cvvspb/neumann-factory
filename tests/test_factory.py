@@ -43,7 +43,7 @@ class FactoryTests(unittest.TestCase):
         make_repo(cls.framework)
         for name in ("neumann-factory", "AGENTS.md"):
             shutil.copyfile(SOURCE / name, cls.framework / name)
-        for folder in ("roles", "workflows"):
+        for folder in ("roles", "workflows", "tracing"):
             shutil.copytree(SOURCE / folder, cls.framework / folder)
         commit(cls.framework)
 
@@ -285,49 +285,25 @@ class FactoryTests(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertFalse((self.directory / "artifacts").exists())
 
+    def fixture_executable(self, name):
+        executable = self.area / name
+        executable.write_text(f"#!{sys.executable}\n" + (SOURCE / f"tests/fixtures/{name}.py").read_text())
+        executable.chmod(0o700)
+        return executable
+
+    def dispatch(self, *args, expected, launcher=None):
+        process = subprocess.run([sys.executable, str(launcher or SOURCE / "capture-claude"),
+                                  "--project", str(self.root), "--run", "risk", *args],
+                                 capture_output=True, text=True, timeout=20)
+        self.assertEqual(process.returncode, expected, process.stdout + process.stderr)
+        return process
+
     def test_claude_capture_links_dispatch_and_outcome_to_the_saved_assignment(self):
         self.start()
         state_file = self.directory / "run.json"
         before = state_file.read_bytes()
         assignment = self.state()["assignments"][-1]
-        claude = self.area / "claude"
-        claude.write_text(f"#!{sys.executable}\n" + dedent("""\
-            from datetime import datetime, timezone
-            import json
-            import os
-            from pathlib import Path
-            import sys
-
-            if sys.argv[1:3] == ["auth", "status"]:
-                print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}))
-                sys.exit(0)
-            session = sys.argv[sys.argv.index("--session-id") + 1]
-            capture = Path(".agent/runs/risk/artifacts") / ("claude-" + session)
-            dispatch, = map(json.loads, (capture / "events.jsonl").read_text().splitlines())
-            assert dispatch["event"] == "worker_dispatched" and dispatch["claude_session_id"] == session
-            assert sys.stdin.read() == Path("..", "assignment.md").read_text()
-            print(json.dumps({"type": "system", "subtype": "init",
-                              "session_id": session, "model": "claude-fixture"}))
-            def activity(event_type, content, **fields):
-                envelope = {"type": event_type, "session_id": session,
-                            "timestamp": datetime.now(timezone.utc).isoformat(), **fields}
-                envelope["message"] = {"content": [content]}
-                if event_type == "assistant":
-                    envelope["message"].update(id="msg_fixture", model="claude-fixture",
-                                               usage={"input_tokens": 42, "output_tokens": 1})
-                print(json.dumps(envelope))
-            activity("assistant", {"type": "thinking", "thinking": "PRIVATE_FIXTURE_THINKING"})
-            activity("assistant", {"type": "tool_use", "name": "Read", "id": "call_fixture",
-                                   "input": {"file_path": "PRIVATE_FIXTURE_PATH"}})
-            activity("user", {"type": "tool_result", "tool_use_id": "call_fixture",
-                              "content": "PRIVATE_FIXTURE_FILE"},
-                     tool_use_result={"file": {"content": "PRIVATE_FIXTURE_FILE",
-                                                "numLines": 3, "startLine": 2}})
-            print(json.dumps({"type": "result", "session_id": session,
-                              "result": "PRIVATE_FIXTURE_RESULT", "usage": {"input_tokens": 42}}))
-            sys.exit(int(os.environ["FACTORY_FIXTURE_EXIT"]))
-            """))
-        claude.chmod(0o700)
+        self.fixture_executable("claude")
         langsmith = self.area / "langsmith"
         langsmith.write_text(f"#!{sys.executable}\n" + dedent("""\
             import os
@@ -349,7 +325,7 @@ class FactoryTests(unittest.TestCase):
         for exit_status, chat_args in ((0, ["--coordinator-chat-id", "fixture-chat"]), (17, [])):
             with self.subTest(exit_status=exit_status):
                 env = dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"],
-                           FACTORY_FIXTURE_EXIT=str(exit_status), LANGSMITH_API_KEY="fixture-key",
+                           FACTORY_FIXTURE_EXIT=str(exit_status), CODEX_THREAD_ID="", LANGSMITH_API_KEY="fixture-key",
                            LANGSMITH_ENDPOINT="https://api.smith.langchain.com")
                 capture_args = [] if exit_status == 0 else ["--local-only"]
                 result = subprocess.run(command + chat_args + capture_args, cwd=self.framework,
@@ -444,21 +420,25 @@ class FactoryTests(unittest.TestCase):
             privacy.write_text(json.dumps({"threads": {session: {"turns": {turn: value}}}}))
         mode("full")
         git(self.root, "config", "--local", "neumannFactory.langsmithCodexNesting", "true")
-        args = Namespace(langsmith_native_plugin=True, coordinator_chat_id=None, role=None)
-        context = capture["nesting_context"]
+        adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
+        def context():
+            return adapter["nesting_context"](self.root, capture["coordinator_context"](None))
         with patch.dict(os.environ, {"CODEX_THREAD_ID": session, "CODEX_HOME": str(home)}):
-            binding = context(self.root, args)
+            binding = context()
             self.assertEqual(binding["coordinator_turn_id"], turn)
             self.assertEqual(binding["coordinator_chat_id"], session)
             mode("metadata")
-            self.assertEqual(context(self.root, args), {})
+            self.assertEqual(context(), {})
             mode("full")
             ended = {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn}}
             rollout.write_text(message_text + json.dumps(ended) + "\n")
-            self.assertEqual(context(self.root, args), {})
+            self.assertEqual(context(), {})
+            aborted = {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": turn}}
+            rollout.write_text(message_text + json.dumps(aborted) + "\n")
+            self.assertNotIn("coordinator_turn_id", capture["coordinator_context"](None))
 
     def test_nested_worker_copies_keep_hierarchy_and_exclude_usage(self):
-        capture = runpy.run_path(str(SOURCE / "capture-claude"))
+        capture = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
         chat = "00000000-0000-4000-8000-000000000010"
         coordinator = "00000000-0000-4000-8000-000000000011"
         worker = "00000000-0000-4000-8000-000000000012"
@@ -504,7 +484,7 @@ class FactoryTests(unittest.TestCase):
             make(original, record, parent, project, url)
 
     def test_native_tracing_defaults_are_project_local_and_respect_overrides(self):
-        load = runpy.run_path(str(SOURCE / "capture-claude"))["load_langsmith_defaults"]
+        load = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))["load_langsmith_defaults"]
         plugin = self.area / "installed-plugin"
         git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
         git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
@@ -562,7 +542,7 @@ class FactoryTests(unittest.TestCase):
             worker_id = "00000000-0000-4000-8000-000000000032"
             worker_session = "00000000-0000-4000-8000-000000000033"
             worker_spans = [{"trace_id": worker_id, "extra": {"metadata": {"thread_id": worker_session}}}]
-            launcher = runpy.run_path(str(SOURCE / "capture-claude"))
+            launcher = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
             launcher["link_factory_trace"](
                 self.directory / "artifacts" / ("claude-" + worker_session),
                 {"profile": "fixture-eu", "project": "fixture-project", "trace_id": worker_id},
@@ -593,6 +573,180 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(worker["extra"]["metadata"]["factory_trace_id"], trace)
         self.assertEqual(link["parent_run_id"], trace)
         self.assertEqual(link["outputs"]["worker_trace_url"], "https://eu.smith.langchain.com/trace/" + worker_id)
+
+    def test_installed_plugin_observes_work_with_langsmith_absent(self):
+        # Run both entry points from a stand-alone framework with no bundled adapter or EU CLI.
+        self.framework = shutil.copytree(self.framework, self.area / "standalone")
+        shutil.rmtree(self.framework / "tracing")
+        launcher = self.framework / "capture-claude"
+        shutil.copyfile(SOURCE / "capture-claude", launcher)
+        self.fixture_executable("claude")
+        recorder = self.fixture_executable("record_trace")
+        os.symlink(shutil.which("git"), self.area / "git")
+        for key, value in (("langsmithRunTracing", "true"), ("langsmithEuProject", "private-project"),
+                           ("langsmithProfile", "private-profile"), ("langsmithNativePlugin", "/missing/native"),
+                           ("langsmithCodexNesting", "true"), ("tracingPlugin", str(recorder))):
+            git(self.root, "config", "--local", "neumannFactory." + key, value)
+        home = self.area / "codex"
+        chat = "00000000-0000-4000-8000-000000000021"
+        turn = "00000000-0000-4000-8000-000000000022"
+        rollout = home / "sessions" / "2026" / "11" / "26" / ("rollout-test-" + chat + ".jsonl")
+        rollout.parent.mkdir(parents=True)
+        def append(kind, **fields):
+            with rollout.open("a") as out:
+                print(json.dumps({"type": kind, "payload": fields}), file=out)
+        append("session_meta", id=chat, originator="Codex Desktop")
+        append("event_msg", type="task_started", turn_id=turn)
+        env = {"PATH": str(self.area), "TRACE_FIXTURE_PROJECT": str(self.root), "CODEX_THREAD_ID": chat,
+               "CODEX_HOME": str(home), "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}
+        with patch.dict(os.environ, env):
+            self.call("start", "--run", "risk", "--change", "requirements.md", "--assignment",
+                      str(self.assignment), "--next", "PRIVATE_FIXTURE_NEXT")
+            self.cp("--phase", "building")
+            for model in ("claude-alpha", "claude-beta", ""):
+                if not model:
+                    append("event_msg", type="task_complete", turn_id=turn)
+                with patch.dict(os.environ, {"FACTORY_OBSERVED_MODEL": model,
+                                            "FACTORY_RESPONSE_MODEL": "claude-fallback" if model else ""}):
+                    result = self.dispatch("--model", "requested-alias", expected=17, launcher=launcher)
+                    summary = json.loads(result.stdout)
+                    self.assertEqual(summary["exit_status"], 17)
+                    self.assertIn("PRIVATE_FIXTURE_RESULT", (Path(summary["capture_directory"]) / "stdout.jsonl").read_text())
+            self.dispatch("--local-only", expected=17, launcher=launcher)
+            self.cp("--phase", "cancelled")
+        raw = (self.area / "observations.jsonl").read_text()
+        for private in ("PRIVATE_FIXTURE", self.assignment.read_text().strip(), "requested-alias",
+                        "private-profile", str(self.root), "langsmith", "msg_fixture", "call_fixture"):
+            self.assertNotIn(private, raw)
+        events = list(map(json.loads, raw.splitlines()))
+        self.assertEqual([x["event"] for x in events],
+                         ["run_started", "run_checkpoint"] + ["worker_dispatched", "worker_outcome"] * 3 +
+                         ["run_checkpoint"])
+        self.assertEqual([events[i]["phase"] for i in (0, 1, -1)], ["ready", "building", "cancelled"])
+        for event in events:
+            self.assertEqual([event[k] for k in ("version", "project_id", "run_id", "assignment_id", "attempt")],
+                             [1, "fixture-one", "risk", 1, 1])
+        for index, model in ((2, "claude-alpha"), (4, "claude-beta"), (6, None)):
+            dispatch, outcome = events[index:index + 2]
+            self.assertEqual(dispatch["dispatch_id"], outcome["dispatch_id"])
+            self.assertEqual(dispatch["worker_session_id"], outcome["worker_session_id"])
+            self.assertEqual(outcome["exit_status"], 17)
+            self.assertEqual(outcome.get("model"), model)
+            self.assertEqual([m["model"] for m in outcome["models"]], ["claude-fallback"] if model else [])
+            self.assertEqual([(tool["name"], tool["outcome"]) for tool in outcome["tools"]], [("Read", "returned")])
+            for event in (dispatch, outcome):
+                self.assertEqual([event[k] for k in ("worker_role", "runtime", "coordinator_chat_id")],
+                                 ["builder", "claude-code", chat])
+                self.assertEqual(event.get("coordinator_turn_id"), turn if model else None)
+        self.assertFalse((self.directory / "langsmith-run.json").exists())
+
+    def test_trace_failures_leave_worker_and_completion_outcomes_intact(self):
+        recorder = self.fixture_executable("record_trace")
+        self.fixture_executable("claude")
+        key = "neumannFactory.tracingPlugin"
+        git(self.root, "config", "--local", key, str(self.area / "missing-plugin"))
+        self.start()
+        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "17",
+               "TRACE_FIXTURE_PROJECT": str(self.root), "FACTORY_REQUIRE_SAFE_MODE": "1"}
+        with patch.dict(os.environ, env):
+            missing = self.dispatch(expected=17)
+            self.assertIn("missing-plugin", missing.stderr)
+            self.assertEqual(json.loads(missing.stdout)["exit_status"], 17)
+            git(self.root, "config", "--local", key, str(recorder))
+            with patch.dict(os.environ, {"TRACE_FIXTURE_TIMEOUT": "worker_outcome"}):
+                timeout = self.dispatch(expected=17)
+            self.assertIn("timed out", timeout.stderr)
+            self.assertEqual(json.loads(timeout.stdout)["exit_status"], 17)
+            with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "worker_dispatched"}):
+                failure = self.dispatch(expected=17)
+            self.assertIn("exit status 23", failure.stderr)
+            self.report()
+            with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "run_checkpoint"}):
+                blocked = self.call("complete", "--run", "risk", expected=2)
+            self.assertIn("Missing required checks", blocked.stderr)
+            self.assertIn("exit status 23", blocked.stderr)
+            self.cp("--phase", "verifying", "--clear-blockers")
+            self.assertTrue(self.check()["eligible"])
+            self.report()
+            with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "run_completed"}):
+                self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
+        time.sleep(1)
+        self.assertFalse((self.area / "escaped-callback").exists())
+
+    def test_off_suppresses_old_receipt_hooks_and_retries(self):
+        self.start()
+        # This deliberately unreadable receipt belongs to the earlier selection.
+        receipt = self.directory / "langsmith-run.json"
+        receipt.write_text("old receipt")
+        self.fixture_executable("claude")
+        spy = self.area / "langsmith"
+        spy.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath(__file__).with_name('sent').touch()\n")
+        spy.chmod(0o700)
+        for key, value in (("langsmithRunTracing", "true"), ("langsmithEuProject", "saved"),
+                           ("langsmithProfile", "saved"), ("langsmithNativePlugin", "/missing/native"),
+                           ("langsmithCodexNesting", "true"), ("tracingPlugin", "off")):
+            git(self.root, "config", "--local", "neumannFactory." + key, value)
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}):
+            self.cp("--next", "Verify with tracing disabled")
+            result = self.dispatch(expected=17)
+            self.assertFalse(result.stderr, result.stderr)
+            session = json.loads(result.stdout)["claude_session_id"]
+            for retry in (["--publish-session", session, "--langsmith-eu-project", "saved", "--langsmith-profile", "saved"],
+                          ["--nest-dispatch", session]):
+                self.assertIn("selected", self.dispatch(*retry, expected=2).stderr)
+            self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+            self.assertTrue(self.check()["eligible"])
+            self.report()
+            self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
+        self.assertEqual(receipt.read_text(), "old receipt")
+        self.assertFalse((self.area / "sent").exists())
+
+    def test_missing_native_plugin_falls_back_to_safe_dispatch(self):
+        self.start()
+        self.fixture_executable("claude")
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}):
+            result = self.dispatch("--langsmith-native-plugin", str(self.area / "missing-native"),
+                                   "--langsmith-eu-project", "fixture", "--langsmith-profile", "eu", expected=17)
+        self.assertIn("LangSmith tracing", result.stderr)
+        self.assertEqual(json.loads(result.stdout)["exit_status"], 17)
+
+    def test_malformed_native_preparation_keeps_original_worker_arguments(self):
+        self.start()
+        self.fixture_executable("claude")
+        broken = self.area / "broken"
+        (broken / "tracing").mkdir(parents=True)
+        (broken / "tracing/langsmith.py").write_text("print('{\"argv\":null}')\n")
+        for name in ("capture-claude", "neumann-factory"):
+            shutil.copyfile(SOURCE / name, broken / name)
+        git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_REQUIRE_SAFE_MODE": "1", "FACTORY_FIXTURE_EXIT": "17"}):
+            result = self.dispatch(expected=17, launcher=broken / "capture-claude")
+        self.assertIn("LangSmith tracing unavailable", result.stderr)
+        self.assertEqual(json.loads(result.stdout)["exit_status"], 17)
+
+    def test_native_dispatch_uses_existing_checkout_opt_in(self):
+        self.start()
+        self.fixture_executable("claude")
+        native = self.area / "native/.claude-plugin/plugin.json"
+        native.parent.mkdir(parents=True)
+        native.write_text('{"name":"langsmith-tracing"}')
+        plugin = str(native.parents[1].resolve())
+        for key, value in (("langsmithEuProject", "fixture"), ("langsmithProfile", "eu"),
+                           ("langsmithNativePlugin", plugin)):
+            git(self.root, "config", "--local", "neumannFactory." + key, value)
+        eu = self.area / "langsmith"
+        eu.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.read()\n")
+        eu.chmod(0o700)
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_NATIVE_PLUGIN": plugin, "FACTORY_FIXTURE_EXIT": "17",
+                                     "LANGSMITH_API_KEY": "unused"}):
+            result = self.dispatch(expected=17)
+        summary = json.loads(result.stdout)
+        self.assertTrue(summary["langsmith_native_plugin"])
+        self.assertEqual(summary["langsmith"]["status"], "submitted")
 
     def test_one_active_run_cancellation_and_no_fake_complete_transition(self):
         self.start()
