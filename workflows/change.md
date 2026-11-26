@@ -1,9 +1,13 @@
 # One bounded change · v0.2
 
 For a vague idea, begin in a Designer chat with [the Designer role](../roles/designer.md).
-Explore the current project, agree a success example and refine a project-native
-change. On acceptance, hand the outcome, target checkout, selected files and
-accepted project commit to a fresh user-facing Coordinator. Use the host's peer
+Explore the current project. If existing behaviour answers the question, show
+the user and close on their confirmation without drafting a change or starting a
+run. Otherwise, agree a success example and refine a project-native change. At
+acceptance, point to each consequential agreement in the draft, including any
+delegated choices and deferred scope. Correct gaps or misclassifications, then
+hand those references, the outcome, target checkout, selected files and accepted
+project commit to a fresh user-facing Coordinator. Use the host's peer
 chat when the user asks for it, or provide the same opening for manual transfer.
 An actionable accepted spec can go straight to the Coordinator.
 
@@ -21,7 +25,11 @@ An actionable accepted spec can go straight to the Coordinator.
    current assignment. On success, launch a fresh builder using the pinned role
    snapshot and assignment. Record its return as a claim. Only the coordinator
    writes run state. Preserve identifiable session metadata; otherwise unknown.
-4. Integrate and commit. `resume` compares the actual checkout with the run.
+4. Follow [the Coordinator role](../roles/coordinator.md) for delivery decisions.
+   Raise non-urgent alternatives at handoff. If acceptance falls outside scope or
+   waiting would cause substantial avoidable rework, pause the dependent work,
+   raise the decision promptly and continue independent work where possible.
+   Integrate and commit. `resume` compares the actual checkout with the run.
    `checkpoint --reconcile` explicitly accepts changed candidate/inputs with a
    reason, preserves old evidence and invalidates its eligibility. For a changed
    binding file, first agree and commit the revised contents, then provide the

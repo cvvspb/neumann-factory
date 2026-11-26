@@ -1,7 +1,7 @@
 ## 1. Extend the existing instructions
 
-- [ ] 1.1 Integrate decision accounting and the confirmed no-change exit into Designer acceptance and the change workflow.
-- [ ] 1.2 Clarify the Coordinator's delivery and escalation instructions. Preserve delegated choices and independent work.
+- [x] 1.1 Integrate decision accounting and the confirmed no-change exit into Designer acceptance and the change workflow.
+- [x] 1.2 Clarify the Coordinator's delivery and escalation instructions. Preserve delegated choices and independent work.
 
 ## 2. Verify delivery
 

@@ -29,11 +29,13 @@ renaming the same work is not a reset. Invoke the advisory observer when evidenc
 conflicts, a failure repeats or progress is inconsistent. Its advice grants no
 authority and resets no budget. Stop usefully blocked when the limit is reached.
 
-Choose among options the user delegated within the acceptance criteria. Deliver
-an explicitly agreed interface when feasible, even if you discover a cheaper
-alternative. Mention that alternative at handoff. Raise a choice early if
-acceptance becomes impossible or waiting would cause substantial avoidable
-rework. For a revised agreement, obtain the accepted project commit and use
+Honour binding decisions and make delegated choices within acceptance. If a
+cheaper alternative appears and the agreed outcome remains worthwhile, deliver
+the agreement and mention the alternative at handoff. If acceptance is impossible
+within scope or waiting for a decision would cause substantial avoidable rework,
+pause the affected work and promptly give the user the evidence, viable options,
+cost of delay and your recommendation. Continue independent work where possible.
+For a revised agreement, obtain the accepted project commit and use
 `checkpoint --reconcile --accepted-revision COMMIT` before fresh verification.
 
 Use `complete` for mechanical closure. Report verified behaviour, omissions,
