@@ -24,6 +24,37 @@ change path, additional binding paths and accepted project Git revision. You can
 close the design chat. If you already have an actionable accepted spec, start
 directly with the Coordinator in the target project.
 
+### Load skills for a role or task
+
+Give a fresh agent its role and task. On direct entry, it opens the selected
+role under `roles/` in the named Factory checkout. On dispatch or fresh-session
+resume, use that role's pinned snapshot. The agent reads the role's base skills
+before starting work and its conditional skills when their stated triggers
+occur. The caller supplies no startup skill list.
+
+The Factory installs each skill once under `skills/`, outside runtime discovery
+paths. The lock and upstream licence are alongside the skill directories. Paths
+in a role refer to the Factory even when the agent runs in a consumer checkout.
+For a run, use a clean Factory checkout at its framework revision or read a
+named file with `git -C "$FACTORY" show "$FRAMEWORK_REV:skills/<skill>/SKILL.md"`.
+Use the same revision for companion files referenced by the skill.
+
+The Designer starts by reading `grilling`. It consults the project glossary
+directly for established terms and reads `domain-modeling` when shaping terms,
+clarifying domain relationships or recording an architectural decision. The
+Coordinator, Builder, Verifier and advisory Observer have empty base and
+conditional sets.
+
+For an extra skill, give its path and reason in that worker's task. For example,
+“Builder, use the target project's `perf/trace-analysis/SKILL.md` to identify
+which frame stage accounts for this regression.” Make a required procedure
+explicit, e.g. “Verifier, the release check in `release/check/SKILL.md` is
+mandatory for the release verdict.” A worker reports an unavailable skill and
+continues within its role. A mandatory procedure blocks the dependent step,
+including a passing verdict that depends on it. Other work can proceed.
+Subsequent tasks start with their role defaults. Handoffs carry the decisions
+and source paths that matter to the next role.
+
 ## Attach a project
 
 Set `FACTORY` to this checkout and `PROJECT` to the target Git checkout root.
@@ -173,11 +204,12 @@ A new checkout needs a new run; reference the old run in its start reason.
 ## Fresh sessions in the installed runtime
 
 The live demonstration uses Codex's native fresh subagents (`fork_turns: "none"`).
-Each brief supplies the explicit project root, run ID, pinned role and relevant
-canonical sources. The builder gets its assignment; the verifier gets requirements
-and evidence before builder conclusions; the observer gets the staged reading
-order; the resumed coordinator gets only root/run/framework pointers. The parent
-coordinator imports returns and captures checks.
+Each brief supplies the target and Factory checkout paths, run ID, the worker's
+own pinned role and relevant canonical sources. Give the Builder its assignment,
+the Verifier requirements and evidence before Builder conclusions, and the
+Observer its bounded question and staged reading order. Give a resumed
+Coordinator the checkout, run and its pinned role pointers. The Coordinator
+imports returns and captures checks.
 
 For an installed Codex CLI, the inspected local help supports this equivalent
 manual launch recipe (the CLI recipe itself is not the live demonstration):
@@ -205,16 +237,32 @@ python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" \
 ```
 
 Omit `--coordinator-chat-id` when the coordinator chat ID is unavailable.
-The launcher sends the current saved assignment to a fresh Claude session.
-Tools are disabled by default. For an assignment that permits a
-specific Bash command, pass `--tools Bash` and a matching `--allowed-tools` rule.
-Use `--model` and `--effort` to select the review model and effort when needed.
+The launcher sends the selected role's checked snapshot text, checkout and
+run pointers, and the task to a fresh Claude session. Building selects Builder
+and uses the saved assignment. Verifying selects Verifier and asks for a review
+against the accepted inputs and evidence. Use `--brief FILE` to supply this
+worker's task, including any skill reference, in place of the default. For
+example, use `--role verifier --brief /path/to/review.md` to require a particular
+release procedure. To use a saved assignment written specifically for a
+Verifier, pass its path as the brief. The run's assignment and attempt stay
+the same. Outside building and verifying, select the intended Factory role
+with `--role` or use the default generic worker.
+
+Tools are disabled by default. The role instructions arrive in the prompt
+even in that mode. For a read-only review, use `--tools Read --allowed-tools Read`
+to let the worker open its project files and evidence. For skills or sources in
+another checkout, permit the specific Git read it needs with `--tools Bash`
+and a matching `--allowed-tools` rule. A worker with insufficient access applies
+its role's missing-skill rule and reports any missing evidence. Use `--model`
+and `--effort` to select the review model and effort when needed.
 
 Each invocation prints its capture path under
 `.agent/runs/<run-id>/artifacts/claude-<session-id>/`. It writes raw stdout and
-stderr along with `invocation.json` and `events.jsonl`. The launcher records
-`worker_dispatched` before starting Claude and `worker_outcome` when the
-process returns or the launcher catches a failure. The events and invocation
+stderr along with the exact supplied `prompt.md`, `invocation.json` and
+`events.jsonl`. To check what entered context, inspect that prompt and the file
+reads observed in the local stream. A runtime inventory can list skill names.
+The launcher records `worker_dispatched` before starting Claude and
+`worker_outcome` when the process returns or the launcher catches a failure. The events and invocation
 record share the dispatch, project, run, assignment, attempt and Claude session
 IDs. A dispatch without an outcome event indicates an incomplete event record.
 
@@ -246,7 +294,7 @@ Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with time
 | `worker_dispatched` | `dispatch_id`, `worker_session_id`, `worker_role`, `runtime` (`claude-code`) and any observed Coordinator chat and turn IDs. The local dispatch record already exists. |
 | `worker_outcome` | The same worker identity, `started_at`, `duration_ms`, process `exit_status` (null if unavailable), `interrupted` when observed, and the stream metadata below. The local outcome has been saved. |
 
-Building and verifying phases supply the default Builder and Verifier roles. The `--role` option overrides that assignment label. The optional `model` comes from session initialisation, or the first observed assistant model if initialisation omits it. The `models` array identifies the model reported by each observed response and includes timing, block types and input usage where available. The `tools` array carries an observation ID, a built-in tool name (or `Tool call`), and an outcome of `returned`, `error` or `result_unobserved`. A tool's optional `model_response_id` matches the corresponding entry in `models`. Absent model identity stays unknown even when the operator requested a model with `--model`.
+Building and verifying phases supply the default Builder and Verifier roles. The `--role` option selects the role and its trace label. The optional `model` comes from session initialisation, or the first observed assistant model if initialisation omits it. The `models` array identifies the model reported by each observed response and includes timing, block types and input usage where available. The `tools` array carries an observation ID, a built-in tool name (or `Tool call`), and an outcome of `returned`, `error` or `result_unobserved`. A tool's optional `model_response_id` matches the corresponding entry in `models`. Absent model identity stays unknown even when the operator requested a model with `--model`.
 
 The launcher carries `coordinator_chat_id` when supplied or available from the runtime. It adds `coordinator_turn_id` when the chat matches the current Codex thread and its rollout identifies an active turn at dispatch. This applies to Desktop, CLI and Work Mode threads. A chat-only dispatch still carries its run and worker identities. The common protocol contains metadata only. Prompt text, responses, tool arguments and raw results stay in the local capture. An integration must own any separate opt-in for exporting conversation content.
 
@@ -348,8 +396,8 @@ alongside the Claude session. The launcher retries for up to an hour while the
 native traces become visible. It copies the published Claude spans into the
 Codex trace and links back to the original Claude Threads entry. The copied
 spans carry their source IDs and omit usage accounting fields. Building and
-verifying phases give the branches their default names. Supply
-`--role builder`, `--role verifier` or `--role worker` to override the label.
+verifying phases give the branches their default names. Use `--role` to select
+a different Factory role or a generic worker.
 
 The local `codex-nesting.json` receipt records the submission separately from
 Factory progress. To retry an eligible capture after the job stops, run

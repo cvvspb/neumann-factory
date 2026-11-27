@@ -298,6 +298,66 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(process.returncode, expected, process.stdout + process.stderr)
         return process
 
+    def test_claude_sends_only_the_pinned_role_and_current_task(self):
+        self.assignment.write_text("Builder: read perf/trace/SKILL.md to locate the slow stage.\n")
+        self.call("start", "--run", "risk", "--change", "requirements.md", "--assignment",
+                  str(self.assignment), "--next", "Investigate performance")
+        self.cp("--phase", "building")
+        self.fixture_executable("claude")
+        launcher = self.area / "launcher/capture-claude"
+        launcher.parent.mkdir()
+        for name in ("neumann-factory", "capture-claude"):
+            shutil.copyfile(SOURCE / name, launcher.with_name(name))
+        # No working-tree role is available beside this launcher.
+        snapshots = {Path(item["source"]).stem: (self.directory / item["path"]).read_bytes()
+                     for item in self.state()["inputs"]
+                     if item["role"] == "framework" and item["source"].startswith("roles/")}
+
+        def prompt(role, *args):
+            record = json.loads(self.dispatch("--local-only", *args, expected=0, launcher=launcher).stdout)
+            self.assertEqual(record["worker_role"], role)
+            supplied = (Path(record["capture_directory"]) / record["prompt"]).read_bytes()
+            for name, instructions in snapshots.items():
+                self.assertEqual(instructions in supplied, name == role)
+            return supplied
+
+        review = self.area / "review.md"
+        review.write_bytes(b"Verifier: release/check/SKILL.md is mandatory for release sign-off.\r\n")
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_FIXTURE_EXIT": "0"}):
+            self.assertTrue(prompt("builder").endswith(self.assignment.read_bytes()))
+            self.cp("--phase", "verifying")
+            default = prompt("verifier")
+            self.assertNotIn(b"perf/trace/", default)
+            self.assertIn(b"requirements.md", default)
+            self.assertIn(b"run.json", default)
+            scoped = prompt("verifier", "--brief", str(review))
+            self.assertTrue(scoped.endswith(review.read_bytes()))
+            self.assertNotIn(b"perf/trace/", scoped)
+            for role in ("designer", "observer", "coordinator", "worker"):
+                with self.subTest(role=role):
+                    task = self.area / "task.md"
+                    task.write_text("Inspect the changed interface.")
+                    supplied = prompt(role, "--role", role, "--brief", str(task))
+                    self.assertTrue(supplied.endswith(task.read_bytes()))
+                    self.assertNotIn(b"release/check/", supplied)
+                    self.assertNotIn(b"perf/trace/", supplied)
+            next_assignment = self.area / "new-assignment.md"
+            next_assignment.write_text("Update the help text.")
+            self.cp("--new-assignment", str(next_assignment))
+            fresh = prompt("builder")
+            self.assertTrue(fresh.endswith(next_assignment.read_bytes()))
+            self.assertNotIn(b"release/check/", fresh)
+            self.assertNotIn(b"perf/trace/", fresh)
+
+    def test_claude_refuses_an_altered_pinned_role_before_dispatch(self):
+        self.start()
+        entry = next(item for item in self.state()["inputs"] if item["source"] == "roles/verifier.md")
+        (self.directory / entry["path"]).write_text("Altered role")
+        result = self.dispatch("--local-only", expected=2)
+        self.assertIn("Pinned role has changed: roles/verifier.md", result.stderr)
+        self.assertFalse((self.directory / "artifacts").exists())
+
     def test_claude_capture_links_dispatch_and_outcome_to_the_saved_assignment(self):
         self.start()
         state_file = self.directory / "run.json"

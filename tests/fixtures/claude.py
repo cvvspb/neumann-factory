@@ -11,7 +11,7 @@ session = sys.argv[sys.argv.index("--session-id") + 1]
 capture = Path(".agent/runs/risk/artifacts") / ("claude-" + session)
 dispatch, = map(json.loads, (capture / "events.jsonl").read_text().splitlines())
 assert dispatch["event"] == "worker_dispatched" and dispatch["claude_session_id"] == session
-assert sys.stdin.read() == Path("..", "assignment.md").read_text()
+assert sys.stdin.buffer.read() == (capture / "prompt.md").read_bytes()
 if os.environ.get("FACTORY_NATIVE_PLUGIN"):
     assert sys.argv[sys.argv.index("--plugin-dir") + 1] == os.environ["FACTORY_NATIVE_PLUGIN"]
     assert "--safe-mode" not in sys.argv and "--strict-mcp-config" in sys.argv

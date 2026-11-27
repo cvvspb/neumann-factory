@@ -242,6 +242,36 @@ def prepare_langsmith(project, args, directory, record, env, originator):
             capture, identity)
 
 
+def worker_prompt(project, run, state, role, assignment, task_file):
+    # Keep the generic worker available for assignments outside the Factory roles.
+    if role == "worker":
+        instructions = (b"Act as a generic worker. Base and conditional skills: none. "
+                        b"Read a skill named for your task when needed. Report an unavailable skill, "
+                        b"block a step whose procedure is explicitly mandatory and continue independent work.")
+    else:
+        source = f"roles/{role}.md"
+        snapshot = next((item for item in state["inputs"]
+                         if item["role"] == "framework" and item["source"] == source), None)
+        require(snapshot is not None, f"Missing pinned role: {source}")
+        instructions = factory["local"](run, snapshot["path"]).read_bytes()
+        require(factory["digest"](instructions) == snapshot["sha256"], f"Pinned role has changed: {source}")
+
+    context = (
+        f"Target checkout: {project}\nFactory checkout: {Path(__file__).resolve().parent}\n"
+        f"Pinned Factory revision: {state['framework_revision']}\n"
+        f"Run and evidence: {run / 'run.json'}\n"
+        f"Accepted project inputs: {', '.join([state['change'], *state.get('binding_files', [])])}\n"
+    ).encode()
+    if task_file:
+        task = task_file.read_bytes()
+        require(task.strip(), "An explicit worker brief must contain a task.")
+    elif role == "verifier":
+        task = b"Review the committed candidate against the accepted project inputs and captured checks."
+    else:
+        task = assignment
+    return instructions + b"\n\n" + context + b"\nCurrent task\n\n" + task
+
+
 def capture(args):
     project = factory["checkout"](args.project)
     run, state = factory["load_run"](project, args.run)
@@ -251,8 +281,10 @@ def capture(args):
     legacy_request = bool(args.langsmith_eu_project or args.langsmith_native_plugin)
     plugin = None if args.local_only else factory["tracing_plugin"](project, run, legacy_request)
     assignment = state["assignments"][-1]
-    brief = factory["local"](run, assignment["path"]).read_bytes()
-    require(factory["digest"](brief) == assignment["sha256"], "Saved assignment has changed.")
+    saved = factory["local"](run, assignment["path"]).read_bytes()
+    require(factory["digest"](saved) == assignment["sha256"], "Saved assignment has changed.")
+    role = args.role or {"building": "builder", "verifying": "verifier"}.get(state["phase"], "worker")
+    brief = worker_prompt(project, run, state, role, saved, args.brief)
 
     session_id = str(uuid.uuid4())
     directory = factory["local"](run, "artifacts/claude-" + session_id)
@@ -307,7 +339,7 @@ def capture(args):
         "attempt": assignment["attempt"],
         "assignment_sha256": assignment["sha256"],
         "claude_session_id": session_id,
-        "worker_role": args.role or {"building": "builder", "verifying": "verifier"}.get(state["phase"], "worker"),
+        "worker_role": role,
     }
     context = coordinator_context(args.coordinator_chat_id)
     originator = context.pop("originator", None)
@@ -320,7 +352,9 @@ def capture(args):
         "events": "events.jsonl",
         "stdout": "stdout.jsonl",
         "stderr": "stderr.log",
+        "prompt": "prompt.md",
     }
+    factory["atomic"](directory / record["prompt"], brief)
     trace_env = None
     native_options = ["--safe-mode"]
     if plugin == "langsmith":
@@ -374,7 +408,9 @@ def main():
     parser.add_argument("--coordinator-chat-id", help="Chat ID of the dispatching coordinator")
     parser.add_argument("--tools", default="", help="Claude built-in tools to expose (default: none)")
     parser.add_argument("--allowed-tools", action="append", help="Claude tool permission rule (repeatable)")
-    parser.add_argument("--role", choices=("builder", "verifier", "worker"), help="Worker role for tracing")
+    parser.add_argument("--role", choices=("designer", "coordinator", "builder", "verifier", "observer", "worker"),
+                        help="Select the pinned Factory role, or worker for a generic assignment")
+    parser.add_argument("--brief", type=Path, help="Use this role-specific task in place of the saved assignment")
     parser.add_argument("--model", help="Claude model or alias")
     parser.add_argument("--effort", help="Claude effort level")
     parser.add_argument("--langsmith-eu-project", help="Publish trace metadata to this EU LangSmith project")
@@ -394,6 +430,8 @@ def main():
         args.publish_session and not args.langsmith_eu_project
     ):
         parser.error("EU publication requires both --langsmith-eu-project and --langsmith-profile.")
+    if args.brief and (args.publish_session or args.nest_dispatch):
+        parser.error("--brief applies only to a fresh dispatch.")
     if args.nest_dispatch and (args.langsmith_eu_project or args.role):
         parser.error("--nest-dispatch reuses the recorded destination and role.")
     os.umask(0o077)
