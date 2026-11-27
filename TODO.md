@@ -1,4 +1,24 @@
-# Deferred work
+# Factory issue tracker
+
+## Open issues
+
+Add a checkbox with the next `NF-` number and a short description of the problem.
+If an issue becomes an OpenSpec change, add its change ID here and track delivery
+in that change's `tasks.md`. Tick the box when the issue is resolved.
+
+- [ ] **NF-1 — Trim repeated interview instructions in the Designer role.**
+  The rule about grouping independent questions appears in both the role and
+  its base skill. The role also tells the Designer twice to look up project
+  facts. Preserve the early-draft rule once the problem and one success
+  example are clear. NF-2 tracks who performs the lookup.
+  [Designer role](roles/designer.md) · [Grilling skill](skills/grilling/SKILL.md)
+
+- [ ] **NF-2 — Decide who looks up project facts during a Designer interview.**
+  The Factory asks the Designer to investigate in the current chat. The
+  grilling skill delegates the lookup to a fresh subagent and continues with
+  independent questions. Decide which approach the Designer should use.
+
+## Deferred work
 
 These are triggers for reconsideration, not a roadmap to implement after v0.2.
 

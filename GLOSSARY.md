@@ -1,0 +1,86 @@
+# Neumann Factory
+
+Neumann Factory coordinates agents delivering a software change. Its shared vocabulary makes clear what the user agreed, who owns the work and what counts as evidence that it is complete.
+
+## Language
+
+### What the user agrees
+
+**Target project**:
+The project receiving the change and the source of the requirements that govern it. The Factory itself can be the **Target project**.
+
+**Accepted change**:
+The outcome, scope and conditions for success that the user has agreed for the **Target project**. One **Accepted change** can span several **Runs**.
+
+**Binding decision**:
+A choice the user has settled as part of the **Accepted change**. Revisiting it requires agreement with the user.
+
+**Delegated choice**:
+A choice the user has left to delivery. For example, if the user requires a way to identify a failed check and delegates the interface, the **Coordinator** can choose a command-line view.
+
+**Accepted project revision**:
+The commit of the **Target project** that identifies the agreed versions of the selected change documents. The **Candidate** can advance while that agreement still holds.
+_Avoid_: starting commit, candidate commit when referring to the agreement.
+
+**Design handoff**:
+The **Designer**’s brief for a fresh **Coordinator**. It identifies the **Target project**, the bounded outcome, the selected change documents and the **Accepted project revision**.
+
+### Who owns the work
+
+**Role**:
+A defined set of responsibilities and limits on an agent’s authority. Two agents using the same model can hold different **Roles**.
+
+**Designer**:
+The optional **Role** that helps the user resolve an open design question and, when a change is needed, agree what successful delivery looks like.
+
+**Coordinator**:
+The **Role** accountable to the user for a **Run**. It gives the **Builder** an **Assignment**, integrates the result and owns the record of what happened and what comes next.
+_Avoid_: scheduler.
+
+**Builder**:
+The **Role** responsible for implementing one **Assignment** and reporting the changes, checks and unresolved issues to the **Coordinator**.
+
+**Verifier**:
+The **Role** that assesses the **Candidate** in a fresh session against the **Accepted change** and **Captured checks**. It forms its assessment without inheriting the **Builder**’s conversation.
+
+**Advisory observer**:
+The on-demand **Role** that investigates a specific discrepancy, such as repeated repairs or conflicting evidence. Its recommendation goes to the **Coordinator**, who decides how to proceed.
+_Avoid_: monitor.
+
+### How delivery is bounded
+
+**Run**:
+One bounded delivery effort owned by a **Coordinator** in the **Target project**. A fresh **Coordinator** session can resume the same **Run**.
+_Avoid_: chat, session when referring to the whole delivery effort.
+
+**Assignment**:
+The **Coordinator**’s brief to one **Builder**, defining the outcome, permitted scope and constraints for its part of a **Run**.
+
+**Run handoff**:
+The current account of a **Run** for a returning **Coordinator**. It identifies the **Candidate**, completed work, outstanding checks, blockers and next action.
+
+**Repair cycle**:
+A further attempt within a **Run** to correct a failed or inconclusive result. Each cycle counts towards both the current **Assignment**’s repair limit and the **Run**’s overall limit.
+
+### What counts for completion
+
+**Candidate**:
+The version of the **Target project** under assessment. Completion applies to a specific committed version verified in a clean checkout.
+
+**Accepted inputs**:
+The versions of the change documents, project instructions, configuration and Factory definitions against which a **Run** is verified. If an agreed requirement changes, an earlier passing check cannot establish that the **Candidate** meets the revised requirement.
+
+**Claim**:
+An agent’s account of what it did or observed. A **Builder** saying that the tests passed is a **Claim**.
+
+**Required check**:
+A named project check selected for a **Run**. Each **Required check** needs **Eligible evidence** before the **Run** can complete.
+
+**Captured check**:
+The Factory’s record of one execution of a project check, including its outcome, output and the **Candidate** it ran against. A failed execution still produces a **Captured check**.
+
+**Eligible evidence**:
+A passing **Captured check** that still counts towards completion. Its recorded output must be intact, and its clean **Candidate**, **Accepted inputs** and set of **Required checks** must still match the **Run**.
+
+**Verifier verdict**:
+The **Verifier**’s judgement of pass, fail or inconclusive for a specific **Candidate** and its **Accepted inputs**. Completion requires a pass with no blocking omissions, and the latest result for every **Required check** must be cited and count as **Eligible evidence**.
