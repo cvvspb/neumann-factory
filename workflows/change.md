@@ -11,6 +11,13 @@ project commit to a fresh user-facing Coordinator. Use the host's peer
 chat when the user asks for it, or provide the same opening for manual transfer.
 An actionable accepted spec can go straight to the Coordinator.
 
+On direct entry, dispatch and fresh-session resume, start with the selected
+role instructions and load the base skills they declare before working. Read
+conditional skills when the declared trigger occurs. A worker brief can add a
+skill for one task by giving its path and reason. Carry references and decisions
+between sessions. Report an unavailable skill. If its procedure is explicitly
+mandatory, block the dependent step and continue independent work.
+
 1. Inspect the checkout and authoritative instructions. Attach project config
    with document references and named argument-array checks with finite timeouts.
    Commit the attachment separately from unrelated work. Use a clean fixture when
@@ -35,14 +42,15 @@ An actionable accepted spec can go straight to the Coordinator.
    binding file, first agree and commit the revised contents, then provide the
    new `--accepted-revision` on that reconciliation. Diagnose any
    unfinished check and confirm its process has stopped before acknowledging it.
-5. `checkpoint --phase verifying`, run all required `check` commands, and launch
-   a fresh verifier against the candidate and authoritative inputs. Save its JSON
-   through `checkpoint --report-kind verifier --report ...`.
+5. `checkpoint --phase verifying`, run all required `check` commands, and give a
+   fresh verifier its pinned role, review task, candidate and authoritative
+   inputs. Save the Verifier's JSON through `checkpoint --report-kind verifier --report ...`.
 6. On failure/inconclusive evidence, `checkpoint --repair` starts a repair cycle.
    Default budget: two per assignment and four per run including revised
    assignments. The run ceiling cannot be reset; reaching it needs a human scope
    decision. Repeated failure/conflicting evidence can
-   trigger the advisory observer. At the limit, stop blocked. A materially changed
+   trigger the advisory observer. Give it its own pinned role and bounded
+   question. At the limit, stop blocked. A materially changed
    assignment requires an explicit recorded reason to reset the budget. Observer
    advice never resets it. Repair, reconcile, recheck and obtain a new verifier.
 7. `complete` validates candidate, inputs, required checks, output/report hashes
@@ -53,7 +61,7 @@ An actionable accepted spec can go straight to the Coordinator.
    the whole accepted change.
 
 At any pause, checkpoint completed work and next action. A fresh coordinator reads
-`resume`, handoff, applicable instructions and canonical documents. It must not
-automatically replay commands or trust stale completion. `run.json` is the sole
+its pinned role, `resume`, handoff, applicable instructions and canonical
+documents. It must not automatically replay commands or trust stale completion. `run.json` is the sole
 operational authority; `handoff.md` is a regenerated view. Checks are trusted local
 commands, not a security sandbox. Ignored output is local and needs explicit backup.

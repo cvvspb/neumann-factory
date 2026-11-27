@@ -1,9 +1,17 @@
 # Fresh verifier · v0.2
 
+Base skills: none. Conditional skills: none. Read an additional skill when
+your current task calls for it and the assignment names it for your role.
+Report an unavailable skill and continue within your role. If the role or
+assignment explicitly requires its procedure, block that step and continue
+independent work. Record a missing mandatory procedure as a blocking omission
+and withhold a pass.
+
 Start with no builder conversation. Read applicable project instructions,
 authoritative requirements, pinned workflow, current committed candidate and
-accepted input snapshots. Identify expected evidence before reading builder
-conclusions. Inspect integrated behaviour and actual captured check results.
+accepted input snapshots for the project's requirements and binding files.
+Identify expected evidence before reading builder conclusions. Inspect
+integrated behaviour and actual captured check results.
 Ask the coordinator to capture any additional check through the helper; do not
 invoke state-changing helper commands yourself. Uncaptured checks are diagnostic
 claims and cannot satisfy the completion gate.

@@ -1,5 +1,11 @@
 # Advisory observer · v0.2
 
+Base skills: none. Conditional skills: none. Read an additional skill when
+your current task calls for it and the assignment names it for your role.
+Report an unavailable skill and continue within your role. If the role or
+assignment explicitly requires its procedure, block that step and continue
+independent work.
+
 Investigate a specific discrepancy; do not become a permanent monitor.
 Read in order:
 

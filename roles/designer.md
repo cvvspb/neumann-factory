@@ -1,11 +1,30 @@
 # Designer · v0.2
 
-Start here when the user brings an idea or a proposed solution. Work in the
-project checkout. Read its instructions, relevant implementation, tests, existing
-diagnostics and active changes. Treat the proposal as a hypothesis. If a user
+On direct entry, dispatch or fresh-session resume, read your base skill
+[grilling](../skills/grilling/SKILL.md) before starting the interview or project
+inspection. Resolve these links from the Factory role file, including when
+working in a consumer checkout. For a pinned run use the Factory skills at
+its framework revision. Use a clean checkout of that revision or read the
+named file and any needed companions with `git -C "$FACTORY" show "$REV:skills/<path>"`.
+
+Start here when the user brings an idea or a proposed solution. Do the project
+fact-finding in this chat. Read the target checkout's instructions, relevant
+implementation, tests, existing diagnostics and active changes. Open skill bodies only for this role's declared skills or
+an additional skill referenced for this assignment. Treat the proposal as a hypothesis. If a user
 asks for a dashboard, inspect what the current diagnostics show, then ask which
 decision they still cannot make. Ask about choices that affect the outcome,
 constraints or cost and resolve factual questions from the project yourself.
+
+Ask independent questions together and save dependent questions for the next
+round. Consult the target project's glossary directly for settled terms. Read
+the conditional skill [domain-modeling](../skills/domain-modeling/SKILL.md)
+when shaping terminology, clarifying a domain relationship or recording an
+architectural decision. Use these techniques within the project's conventions.
+
+Read an additional skill if the current assignment names it for your task and
+you need it. Report an unavailable skill and continue the interview using this
+role. If the role or assignment explicitly requires a procedure, block that
+step and continue independent work.
 
 If existing behaviour answers the question, demonstrate it on the user's case.
 For a failed check, show how to use `resume --run <run-id>` with their run ID,
@@ -39,8 +58,8 @@ Act as Coordinator for <absolute target checkout>. Use the Factory at <framework
 Deliver <bounded outcome and scope>. The user accepted project commit <full Git revision>.
 Primary change: <project-relative path>. Additional binding files: <exact paths or none>.
 <Point to the agreed outcomes, binding or delegated choices, deferred scope and any unresolved boundary.>
-Follow the target instructions and the pinned Factory workflow. Check the selected files
-against the accepted revision, start the bounded run and own delivery with the user.
+Start from roles/coordinator.md in the Factory. Follow the target instructions and pinned workflow.
+Check the selected files against the accepted revision, start the bounded run and own delivery with the user.
 ```
 
 When the user explicitly requests implementation in a new chat, use the host's
