@@ -4,9 +4,10 @@ Neumann Factory (`neumann-factory`) v0.2 is a reusable, local, file-based coordi
 framework. Use this repository's
 local OpenSpec workflow for substantive changes. Read the accepted proposal,
 behavioural deltas and binding design choices under `openspec/changes/`.
-`docs/IMPLEMENTATION_PLAN.md` records the historical v0.2 baseline. Read it and
-`README.md` before a substantial change. Contributor setup and strict validation
-commands are in `docs/OPENSPEC.md`. Consumer projects use their own conventions.
+`docs/IMPLEMENTATION_PLAN.md` records the historical v0.2 baseline. Read it, `README.md`
+and [the operating guide](docs/OPERATING_GUIDE.md) before a substantial change.
+Contributor setup and strict validation commands are in `docs/OPENSPEC.md`.
+Consumer projects use their own conventions.
 
 Keep the helper in one Python standard-library file. Use the installed runtime
 for agents and tools. Do not introduce a scheduler, database, provider layer,

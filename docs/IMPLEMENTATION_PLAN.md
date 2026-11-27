@@ -1,8 +1,8 @@
 > Implementation baseline for **Neumann Factory**, code name `neumann-factory`, v0.2.
 > v0.2 is the first implemented version; it names the plan iteration, not a missing feature set.
 > The supplied plan is retained below with names updated. The current user request
-> overrides embedded historical prompts. Behaviour and commands are documented in
-> README.md; implementation decisions and review disposition are in REVIEW.md.
+> overrides embedded historical prompts. See the [operating guide](OPERATING_GUIDE.md)
+> for current behaviour and commands. Implementation decisions and review disposition are in REVIEW.md.
 > Sections 10–13 describe the earlier review context. A real Opus review has now
 > completed; do not repeat it merely because the historical prompt says to.
 

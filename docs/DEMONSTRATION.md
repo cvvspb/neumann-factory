@@ -66,8 +66,10 @@ The suite contains 15 tests. The final release-commit capture, exit status,
 before/after Git identity and output hash are in the framework's ignored
 `.agent/runs/implementation/artifacts/final-verification.json` and `unit-tests.log`.
 
-The separate Codex CLI launch recipe in README was checked against installed help;
-the live route above uses native fresh sessions. No CLI-based model run is claimed.
+At the time of the demonstration, the README included a separate Codex CLI launch
+recipe, checked against installed help. That recipe is now in the
+[operating guide](OPERATING_GUIDE.md#fresh-sessions-in-the-installed-runtime).
+The demonstration itself used native fresh sessions.
 
 To attach a real product: choose a clean authorized checkout, populate the template
 with that project's actual canonical requirement/decision/lesson/instruction files

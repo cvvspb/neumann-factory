@@ -34,9 +34,10 @@ process-group termination on timeout; observer reads existing history and named
 artifacts, with no indexing service or schema framework.
 
 Retained deliberately: explicit `cancelled` phase from the agreed plan; snapshot
-hashes to detect altered evidence; the baseline plan outside `.agent/`. The README
-is the operational guide, not another product specification. Observer reports are
-opaque advisory artifacts, never mechanically promoted into policy.
+hashes to detect altered evidence; the baseline plan outside `.agent/`. At the time of
+review, the README held operating instructions and the project documents held
+the requirements. Those instructions now live in the
+[operating guide](OPERATING_GUIDE.md). Observer reports are opaque advisory artifacts, never mechanically promoted into policy.
 
 The gate establishes evidence consistency, not requirement completeness, verifier
 judgement quality, model independence or resistance to adversarial local edits.
