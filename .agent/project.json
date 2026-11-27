@@ -1,0 +1,49 @@
+{
+  "format_version": 1,
+  "project_id": "neumann-factory",
+  "framework_ref": "b2ef05732ba2d9e4c20f0b25bd5f7b436f301130",
+  "documents": {
+    "requirements": [
+      "README.md"
+    ],
+    "architecture": [],
+    "decisions": [],
+    "lessons": [],
+    "instructions": [
+      "AGENTS.md"
+    ]
+  },
+  "checks": [
+    {
+      "id": "unit",
+      "argv": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-v"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 300
+    },
+    {
+      "id": "openspec",
+      "argv": [
+        "pnpm",
+        "spec",
+        "validate",
+        "--all",
+        "--strict"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 120
+    }
+  ],
+  "execution_scope": {
+    "allowed": "Only the accepted change and its ordinary tests/docs.",
+    "escalate": "Consequential semantic, architectural or irreversible decisions."
+  },
+  "repair_limit": 2
+}
