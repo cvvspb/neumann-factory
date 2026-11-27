@@ -239,13 +239,15 @@ python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" \
 Omit `--coordinator-chat-id` when the coordinator chat ID is unavailable.
 The launcher sends the selected role's checked snapshot text, checkout and
 run pointers, and the task to a fresh Claude session. Building selects Builder
-and uses the saved assignment. Verifying selects Verifier and asks for a review
-against the accepted inputs and evidence. Use `--brief FILE` to supply this
-worker's task, including any skill reference, in place of the default. For
-example, use `--role verifier --brief /path/to/review.md` to require a particular
-release procedure. To use a saved assignment written specifically for a
-Verifier, pass its path as the brief. The run's assignment and attempt stay
-the same. Outside building and verifying, select the intended Factory role
+and verifying selects Verifier. Both receive the Coordinator's saved assignment
+in full. Shared requirements apply to both. Each worker follows the procedures
+assigned to its role, so a mandatory Verifier release check reaches the Verifier
+and a Builder-only trace-analysis skill applies only to the Builder.
+
+Use `--brief FILE` for an independent task. For example,
+`--role verifier --brief /path/to/review.md` replaces the saved assignment text
+in this dispatch with the review brief. The run retains its assignment and
+attempt. Outside building and verifying, select the intended Factory role
 with `--role` or use the default generic worker.
 
 Tools are disabled by default. The role instructions arrive in the prompt

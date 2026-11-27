@@ -299,7 +299,11 @@ class FactoryTests(unittest.TestCase):
         return process
 
     def test_claude_sends_only_the_pinned_role_and_current_task(self):
-        self.assignment.write_text("Builder: read perf/trace/SKILL.md to locate the slow stage.\n")
+        self.assignment.write_bytes(
+            b"Shared acceptance: retain the frame budget.\r\n"
+            b"Builder: read perf/trace/SKILL.md to locate the slow stage.\r\n"
+            b"Verifier: release/check/SKILL.md is mandatory for release sign-off.\r\n"
+        )
         self.call("start", "--run", "risk", "--change", "requirements.md", "--assignment",
                   str(self.assignment), "--next", "Investigate performance")
         self.cp("--phase", "building")
@@ -322,18 +326,24 @@ class FactoryTests(unittest.TestCase):
             return supplied
 
         review = self.area / "review.md"
-        review.write_bytes(b"Verifier: release/check/SKILL.md is mandatory for release sign-off.\r\n")
+        review.write_bytes(b"Verifier: consult docs/api-review/SKILL.md for this interface review.\r\n")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_FIXTURE_EXIT": "0"}):
-            self.assertTrue(prompt("builder").endswith(self.assignment.read_bytes()))
+            builder = prompt("builder")
+            self.assertTrue(builder.endswith(self.assignment.read_bytes()))
+            self.assertIn(b"assigned to your role (builder)", builder)
             self.cp("--phase", "verifying")
             default = prompt("verifier")
-            self.assertNotIn(b"perf/trace/", default)
+            self.assertTrue(default.endswith(self.assignment.read_bytes()))
+            self.assertIn(b"assigned to your role (verifier)", default)
+            self.assertIn(b"other roles' duties and skill references as context only", default)
             self.assertIn(b"requirements.md", default)
             self.assertIn(b"run.json", default)
             scoped = prompt("verifier", "--brief", str(review))
             self.assertTrue(scoped.endswith(review.read_bytes()))
             self.assertNotIn(b"perf/trace/", scoped)
+            self.assertNotIn(b"release/check/", scoped)
+            self.assertNotIn(b"retain the frame budget", scoped)
             for role in ("designer", "observer", "coordinator", "worker"):
                 with self.subTest(role=role):
                     task = self.area / "task.md"
@@ -349,6 +359,7 @@ class FactoryTests(unittest.TestCase):
             self.assertTrue(fresh.endswith(next_assignment.read_bytes()))
             self.assertNotIn(b"release/check/", fresh)
             self.assertNotIn(b"perf/trace/", fresh)
+            self.assertNotIn(b"api-review/", fresh)
 
     def test_claude_refuses_an_altered_pinned_role_before_dispatch(self):
         self.start()

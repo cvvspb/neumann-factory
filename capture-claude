@@ -265,10 +265,10 @@ def worker_prompt(project, run, state, role, assignment, task_file):
     if task_file:
         task = task_file.read_bytes()
         require(task.strip(), "An explicit worker brief must contain a task.")
-    elif role == "verifier":
-        task = b"Review the committed candidate against the accepted project inputs and captured checks."
     else:
-        task = assignment
+        scope = (f"Apply the shared requirements and the duties assigned to your role ({role}). "
+                 "Treat other roles' duties and skill references as context only.").encode()
+        task = scope + b"\n\nCoordinator's saved assignment\n\n" + assignment
     return instructions + b"\n\n" + context + b"\nCurrent task\n\n" + task
 
 
