@@ -47,10 +47,8 @@ captures fresh checks and requests a fresh review. The local helper allows
 completion only when the required checks and a passing review cover the same
 clean commit and accepted inputs.
 
-The Coordinator alone owns the run. If failures repeat or the evidence
-conflicts, an **Observer** can investigate and advise. If repairs reach their
-limit or delivery requires changing what you agreed, the Coordinator brings
-you the evidence and the decision to make.
+If repairs reach their limit or delivery requires changing what you agreed,
+the Coordinator brings you the evidence and the decision to make.
 
 In the [recorded local demonstration](docs/DEMONSTRATION.md), a fresh
 Coordinator picked up from the saved files and reran a check whose previous
