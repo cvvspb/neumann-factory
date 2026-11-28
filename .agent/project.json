@@ -3,7 +3,9 @@
   "project_id": "neumann-factory",
   "framework_ref": "3b1701d904077ec75adf8fce581db9ddbc0755ff",
   "documents": {
-    "requirements": [],
+    "requirements": [
+      "docs/OPENSPEC.md"
+    ],
     "architecture": [
       "docs/OPERATING_GUIDE.md"
     ],
