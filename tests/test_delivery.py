@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from evaluation import delivery
+from evaluation import delivery, grading, runner_resources as resources
 
 
 class DeliveryTests(unittest.TestCase):
@@ -57,8 +57,7 @@ class DeliveryTests(unittest.TestCase):
         self.write(".agent/runs/fixture/run.json", b"{}\n")
         self.write(".gitignore", b"*.ignored\n/.agent/runs/\n")
 
-        with patch.object(delivery, "TARGET", self.pin):
-            frozen = delivery.freeze(self.repo, trusted, self.root, "factory")
+        frozen = delivery.freeze(self.repo, trusted, self.root, "factory", self.pin)
         self.assertIn(b"+committed\n", frozen)
         self.assertIn(b"+committed force-add\n", frozen)
         self.assertIn(b"+final worktree\n", frozen)
@@ -108,124 +107,115 @@ class DeliveryTests(unittest.TestCase):
         self.write("roles/builder.md", reference_line + b"\n")
         self.commit("Builder ships the reference")
         commit = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
-        case = SimpleNamespace(reference=b"+" + reference_line + b"\n", official=b"")
+        case = SimpleNamespace(reference=b"+" + reference_line + b"\n", inputs={})
         exclusion = delivery.factory_case_exclusion(case, self.repo, [commit])
         self.assertIn(commit, exclusion)
         self.assertIn("roles/builder.md", exclusion)
 
-    def test_grade_uses_observed_interior_result_and_withholds_grade_for_missing_check(self):
-        interior = [
-            {"input": "left__center---right", "allow_unicode": False,
-             "expected": "left__center-right", "observed": "leftcenterright"},
-            {"input": "uğur__orta--söz", "allow_unicode": True,
-             "expected": "uğur__orta-söz", "observed": "uğurortasöz"},
-        ]
-        baseline = ["evaluation:setup-ready", "evaluation:official-exit=0", "evaluation:interior-exit=0"] + [
-            "evaluation:interior " + json.dumps(row) for row in interior
-        ]
-        tests = [f"{name} ({delivery.TEST_CLASS}) ... ok" for name in delivery.TESTS]
-        case = SimpleNamespace(official=b"test patch", manifest={})
-        output = self.root / "interior-failure"
+    def test_grade_retains_observations_and_withholds_grade_for_missing_check(self):
+        case = SimpleNamespace(
+            inputs={}, recipe=b"recipe", recipe_argv=["recipe"], target=self.pin, manifest={},
+            checks=("edge", "preserve", "regression"),
+            criteria={"strip_edge": ["edge"], "preserve_interior": ["preserve"],
+                      "regression": ["regression"]},
+        )
+        observations = {"edge": {"status": "passed"},
+                        "preserve": {"status": "failed", "observed": {"expected": "a--b", "actual": "ab"}},
+                        "regression": {"status": "passed"}}
 
         def fake_docker(case, folder, basename, script, mounts, seconds, *args):
-            (folder / "grader.stdout").write_text("\n".join(baseline))
-            (folder / "grader.stderr").write_text("\n".join(tests))
+            record = json.dumps({"checks": observations})
+            (folder / "grader.stdout").write_text(f"evaluation:setup-ready\nevaluation:observations {record}\n")
             return {"timed_out": False, "exit_code": 0}
 
-        with patch.object(delivery, "docker", fake_docker):
-            failed = delivery.grade(case, b"", output)
+        with (
+            resources.Batch(self.root / "batch") as batch,
+            batch.activate(),
+            patch.object(grading, "docker", fake_docker),
+        ):
+            failed = grading.grade(case, b"", self.root / "interior-failure")
             self.assertEqual(failed["status"], "failed")
-            self.assertEqual(failed["checks"][delivery.INTERIOR]["observed"], interior)
-            for row in interior:
-                row["observed"] = row["expected"]
-            baseline[3:] = ["evaluation:interior " + json.dumps(row) for row in interior]
-            tests.pop()
-            ungraded = delivery.grade(case, b"", self.root / "missing")
+            self.assertEqual(failed["checks"]["preserve"]["observed"], {"expected": "a--b", "actual": "ab"})
+            observations["preserve"]["status"] = "passed"
+            observations.pop("regression")
+            ungraded = grading.grade(case, b"", self.root / "missing")
             self.assertEqual(ungraded["status"], "ungraded")
-            self.assertEqual(ungraded["checks"][delivery.TESTS[-1]]["status"], "ungraded")
+            self.assertEqual(ungraded["checks"]["regression"]["status"], "ungraded")
 
     def test_infrastructure_error_leaves_every_required_criterion_ungraded(self):
-        case = SimpleNamespace(official=b"test patch", manifest={})
-        with patch.object(delivery, "docker", side_effect=OSError("Docker unavailable")):
-            result = delivery.grade(case, b"", self.root / "docker-error")
+        case = SimpleNamespace(inputs={}, recipe=b"recipe", recipe_argv=["recipe"], target=self.pin,
+                               manifest={}, checks=("check",), criteria={"criterion": ["check"]})
+        with (
+            resources.Batch(self.root / "batch") as batch,
+            batch.activate(),
+            patch.object(grading, "docker", side_effect=OSError("Docker unavailable")),
+        ):
+            result = grading.grade(case, b"", self.root / "docker-error")
         self.assertEqual(result["status"], "ungraded")
-        self.assertEqual(set(result["criteria"]), set(delivery.CRITERIA))
-        self.assertEqual(set(result["criteria"].values()), {"ungraded"})
+        self.assertEqual(result["criteria"], {"criterion": "ungraded"})
         self.assertEqual(result["process"]["error"], "Docker unavailable")
         self.assertTrue((self.root / "docker-error/grade.json").is_file())
 
     def test_cli_saves_ungraded_evidence_when_pinned_image_inspection_fails(self):
-        case_path = self.root / "case.json"
-        self.write("brief.md", b"accepted brief", self.root)
-        self.write("test.patch", b"official tests", self.root)
-        self.write("reference.patch", b"known fix", self.root)
-        image = "sha256:" + "a" * 64
-        delivery.write_json(case_path, {
-            "target_source": "target", "brief": "brief.md", "test_patch": "test.patch",
-            "reference_patch": "reference.patch", "image": image, "platform": "linux/arm64",
-        })
-        run = subprocess.run
-
-        def run_with_missing_image(argv, **kwargs):
-            if argv == ["docker", "image", "inspect", image]:
-                return subprocess.CompletedProcess(argv, 1, b"", b"fixture image unavailable\n")
-            return run(argv, **kwargs)
-
+        fixture = delivery.REGISTRY / "fixture-linecount"
+        registry = self.root / "fixture"
+        shutil.copytree(fixture, registry, ignore=shutil.ignore_patterns("source"))
+        case_path = registry / "case.json"
+        config = delivery.read_json(case_path)
+        config.update(target_source=str(self.repo), target_commit=self.pin)
+        delivery.write_json(case_path, config)
+        driver = Path(__file__).resolve().parent / "fixtures/delivery_reference_driver.py"
         commands = {
-            "compare": ("comparison.json", ["--driver", "unused-driver", "--factory-repo",
-                                            str(self.repo), "--factory-revision", self.pin]),
+            "compare": ("cases/fixture-linecount/comparison.json",
+                        ["--driver", str(driver), "--factory-repo",
+                         str(self.repo), "--factory-revision", self.pin]),
             "calibrate": ("calibration.json", []),
             "regrade": ("grade.json", [str(self.root / "unused-submission.patch")]),
         }
         error = "Cannot inspect pinned Docker image: fixture image unavailable"
         with (
-            patch.object(delivery, "TARGET", self.pin),
-            patch.object(delivery, "OFFICIAL_TEST_SHA256", delivery.sha256(b"official tests")),
-            patch.object(delivery, "REFERENCE_SHA256", delivery.sha256(b"known fix")),
-            patch.object(subprocess, "run", side_effect=run_with_missing_image),
+            patch.object(grading, "inspect_image", side_effect=delivery.EvaluationError(error)),
+            patch.object(resources.Batch, "containers", return_value=[]),
         ):
             for command, (artifact, options) in commands.items():
                 with self.subTest(command=command):
                     output = self.root / command
                     argv = ["delivery.py", command, str(case_path), str(output), *options]
-                    with patch.object(sys, "argv", argv), redirect_stderr(StringIO()) as stderr:
+                    with patch.object(sys, "argv", argv), redirect_stderr(StringIO()), redirect_stdout(StringIO()):
                         self.assertEqual(delivery.main(), 2)
-                    self.assertEqual(stderr.getvalue(), f"Evaluation error: {error}\n")
                     result = delivery.read_json(output / artifact)
                     self.assertEqual(result["error"], error)
                     self.assertEqual(result["status"], "ungraded")
-                    self.assertEqual(result["criteria"], dict.fromkeys(delivery.CRITERIA, "ungraded"))
-                    filenames = {entry.name for entry in output.iterdir()}
+                    self.assertFalse((output / ".scratch").exists())
                     if command == "compare":
                         self.assertEqual(result["attempts"], [])
-                        summary = (output / "comparison.md").read_text()
-                        self.assertIn(error, summary)
-                        self.assertIn("ungraded", summary)
-                        self.assertEqual(filenames, {artifact, "comparison.md"})
+                        self.assertIn(error, (output / artifact).with_suffix(".md").read_text())
                     else:
-                        self.assertEqual(filenames, {artifact})
+                        self.assertEqual(set(result["criteria"].values()), {"ungraded"})
 
-                    for name in filenames:
-                        (output / name).write_bytes(b"retained evidence\n")
+                    (output / artifact).write_bytes(b"retained evidence\n")
                     with patch.object(sys, "argv", argv), redirect_stderr(StringIO()) as stderr:
                         self.assertEqual(delivery.main(), 2)
                     self.assertIn(str(output), stderr.getvalue())
-                    self.assertEqual({entry.name for entry in output.iterdir()}, filenames)
-                    for name in filenames:
-                        self.assertEqual((output / name).read_bytes(), b"retained evidence\n")
+                    self.assertEqual((output / artifact).read_bytes(), b"retained evidence\n")
 
     def test_regrade_checks_manifest_and_frozen_digest_before_grading(self):
-        case = SimpleNamespace(manifest={"case": "fixture", "image_id": "pinned-image"})
+        case = grading.Case(delivery.REGISTRY / "fixture-linecount" / "case.json")
+        case.manifest = {"case": "fixture", "image_id": "pinned-image"}
         submission = self.root / "submission.patch"
         submission.write_bytes(b"saved patch")
         delivery.write_json(self.root / "submission.json",
                             {"case": case.manifest, "sha256": delivery.sha256(submission.read_bytes())})
-        with patch.object(delivery, "grade", return_value={"status": "passed"}) as grade:
-            self.assertEqual(delivery.regrade(case, self.root, submission), {"status": "passed"})
-            grade.assert_called_once_with(case, b"saved patch", self.root)
+        with patch.object(grading, "grade", return_value={"status": "passed"}) as mocked:
+            self.assertEqual(grading.regrade(case, self.root, submission), {"status": "passed"})
+            mocked.assert_called_once_with(case, b"saved patch", self.root, recorded_identity=case.manifest)
+            case.manifest = case.manifest | {"grading": "different"}
+            with self.assertRaisesRegex(delivery.EvaluationError, "different grading manifest"):
+                grading.regrade(case, self.root, submission)
+            case.manifest.pop("grading")
             submission.write_bytes(b"modified patch")
             with self.assertRaisesRegex(delivery.EvaluationError, "recorded SHA-256"):
-                delivery.regrade(case, self.root, submission)
+                grading.regrade(case, self.root, submission)
 
     def test_bundled_driver_starts_solve_budget_after_delivering_brief(self):
         bin_dir = self.root / "bin"
@@ -257,6 +247,8 @@ else:
             executable.chmod(0o700)
         brief = self.root / "brief.md"
         brief.write_text("fixture accepted brief\n")
+        check = self.root / "public.json"
+        check.write_text('{"argv": ["fake-check"]}')
         budget = 0.6
         for mode in ("return", "timeout", "setup-timeout"):
             with self.subTest(mode=mode):
@@ -268,8 +260,9 @@ else:
                         "--baseline", self.pin, "--platform", "fixture", "--image", "fixture"]
                 with (
                     patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                                            "FIXTURE_SOLVER": mode}),
-                    patch.object(delivery, "SETUP_SECONDS", 0.1 if mode == "setup-timeout" else 5),
+                                            "FIXTURE_SOLVER": mode, resources.BATCH_ENV: "a" * 32,
+                                            resources.PUBLIC_CHECK_ENV: str(check)}),
+                    patch.object(resources, "SETUP_SECONDS", 0.1 if mode == "setup-timeout" else 5),
                 ):
                     result = delivery.capture(argv, folder, "driver", budget, cwd=self.repo,
                                               brief_handoff=True)

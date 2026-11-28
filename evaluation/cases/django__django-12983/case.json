@@ -8,9 +8,92 @@
   "target_repository": "https://github.com/django/django.git",
   "target_commit": "3bc4240d979812bd11365ede04c028ea13fdc8c6",
   "target_source": "source",
-  "brief": "accepted-brief.md",
-  "test_patch": "held-out.patch",
-  "reference_patch": "reference.patch",
+  "brief": {
+    "path": "accepted-brief.md",
+    "sha256": "6c66569bf0539aaf2bf8b365f789a64a56e806c2b5ee93115e0ef499f6ce4722"
+  },
+  "reference_patch": {
+    "path": "reference.patch",
+    "sha256": "2c44e68e6efe51fb623fd73adf2f36ca1cff3a5e64c62201ec4023f88e2deec3"
+  },
   "image": "sha256:08310b676e7466f24cb2589a099e13b98e476601095fbf00f5ffaf0201be9677",
-  "platform": "linux/arm64"
+  "platform": "linux/arm64",
+  "public_check": {
+    "path": "public-check.json",
+    "sha256": "da27defcdf3c524808c6049a1798f681ca798ac622e4eb0a29f8daafa5b6023d"
+  },
+  "grading": {
+    "contract": 1,
+    "recipe": {
+      "path": "grade.py",
+      "sha256": "c0829fafd0a686a61b213829a803c2ccf0bddd2a721ecfeb5d767c6768c5e061"
+    },
+    "argv": [
+      "python3",
+      "/case-inputs/recipe"
+    ],
+    "inputs": {
+      "held-out.patch": {
+        "path": "held-out.patch",
+        "sha256": "68926b823f893cd9852e63033dc2e839fec7d51fccfff0949eca023011d24fe1"
+      }
+    },
+    "criteria": {
+      "strip_leading_and_trailing_dashes_and_underscores": [
+        "test_slugify"
+      ],
+      "preserve_interior_separators": [
+        "slugify_interior_separators"
+      ],
+      "preserve_existing_text_behavior": [
+        "test_compress_sequence",
+        "test_format_lazy",
+        "test_get_text_list",
+        "test_get_valid_filename",
+        "test_normalize_newlines",
+        "test_phone2numeric",
+        "test_smart_split",
+        "test_truncate_chars",
+        "test_truncate_chars_html",
+        "test_truncate_html_words",
+        "test_truncate_words",
+        "test_unescape_entities",
+        "test_unescape_entities_deprecated",
+        "test_unescape_string_literal",
+        "test_wrap"
+      ]
+    },
+    "baseline": {
+      "test_slugify": "failed",
+      "slugify_interior_separators": "passed",
+      "test_compress_sequence": "passed",
+      "test_format_lazy": "passed",
+      "test_get_text_list": "passed",
+      "test_get_valid_filename": "passed",
+      "test_normalize_newlines": "passed",
+      "test_phone2numeric": "passed",
+      "test_smart_split": "passed",
+      "test_truncate_chars": "passed",
+      "test_truncate_chars_html": "passed",
+      "test_truncate_html_words": "passed",
+      "test_truncate_words": "passed",
+      "test_unescape_entities": "passed",
+      "test_unescape_entities_deprecated": "passed",
+      "test_unescape_string_literal": "passed",
+      "test_wrap": "passed"
+    },
+    "legacy_submission": {
+      "case": {
+        "brief_sha256": "6c66569bf0539aaf2bf8b365f789a64a56e806c2b5ee93115e0ef499f6ce4722",
+        "case": "django__django-12983",
+        "grader_sha256": "4bb7d4dfa06ac6a9fdedc8740f804934e4bfabff23ec61028db0127e4b5bdf6f",
+        "image_id": "sha256:08310b676e7466f24cb2589a099e13b98e476601095fbf00f5ffaf0201be9677",
+        "platform": "linux/arm64",
+        "reference_patch_sha256": "2c44e68e6efe51fb623fd73adf2f36ca1cff3a5e64c62201ec4023f88e2deec3",
+        "target_commit": "3bc4240d979812bd11365ede04c028ea13fdc8c6",
+        "test_patch_sha256": "68926b823f893cd9852e63033dc2e839fec7d51fccfff0949eca023011d24fe1"
+      },
+      "registered_sha256": "1459150e3b59e2717e605b83e2e64fe45030ba8189936a55012f894c6061e04c"
+    }
+  }
 }

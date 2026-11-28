@@ -1,0 +1,3 @@
+{
+  "argv": ["python3", "-B", "tests/runtests.py", "utils_tests.test_text", "--settings=test_sqlite", "--parallel=1"]
+}

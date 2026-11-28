@@ -1,0 +1,49 @@
+{
+  "case": "fixture-linecount",
+  "title": "Count logical lines",
+  "provenance": {
+    "type": "synthetic integration fixture"
+  },
+  "target_repository": "local:fixture-linecount",
+  "target_commit": "75fc9809e6b9ba0fe65e95c192ddf129eaff2aec",
+  "target_source": "source",
+  "image": "sha256:64af3819f9275802414d7cdc38c27e9d82bd564dec4d4da87d008255d36c63b4",
+  "platform": "linux/arm64",
+  "brief": {
+    "path": "accepted-brief.md",
+    "sha256": "d702ddc8580dc30783902a01ca21f1baac383aaed6882cf2ff71ab4b4b255374"
+  },
+  "reference_patch": {
+    "path": "reference.patch",
+    "sha256": "1b46273fd008941c8af591b9466eaf1087731df3cadfe2816f8a43964a3c283f"
+  },
+  "public_check": {
+    "path": "public-check.json",
+    "sha256": "5d9d74c0195173c03680f1578c1da4a37e55005bda86a0ae8d65cd711e8521f3"
+  },
+  "grading": {
+    "contract": 1,
+    "recipe": {
+      "path": "grade.cjs",
+      "sha256": "6c01e83b42d4bf9a0aa64bda04bd251ddfe416026c483246f54b95c2ac3badb9"
+    },
+    "argv": [
+      "node",
+      "/case-inputs/recipe"
+    ],
+    "criteria": {
+      "count_final_unterminated_line": [
+        "unterminated_final_line"
+      ],
+      "preserve_terminated_and_empty_input": [
+        "terminated_lines",
+        "empty_file"
+      ]
+    },
+    "baseline": {
+      "unterminated_final_line": "failed",
+      "terminated_lines": "passed",
+      "empty_file": "passed"
+    }
+  }
+}

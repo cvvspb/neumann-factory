@@ -1,0 +1,7 @@
+diff --git a/bin/linecount b/bin/linecount
+--- a/bin/linecount
++++ b/bin/linecount
+@@ -1,2 +1,2 @@
+ #!/bin/sh
+-wc -l < "$1" | tr -d ' '
++awk 'END {print NR}' < "$1"

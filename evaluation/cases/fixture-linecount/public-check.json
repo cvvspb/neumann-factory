@@ -1,0 +1,3 @@
+{
+  "argv": ["/bin/sh", "-eu", "-c", "printf 'one\\ntwo\\n' > /tmp/public-lines; test \"$(./bin/linecount /tmp/public-lines)\" = 2"]
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the isolated Codex or Factory solver for the Django delivery pilot."""
+"""Run the isolated Codex or Factory solver for a registered case."""
 
 import argparse
 import json
@@ -12,6 +12,12 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
+
+if __package__:
+    from .runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
+else:
+    from runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 
 
 CHECK_CLIENT = """\
@@ -50,7 +56,7 @@ def json_write(path, value):
 
 
 class TargetChecks:
-    """Offer the same fixed, offline regression command to both solver modes."""
+    """Expose only the selected case's public offline command to the solver."""
 
     def __init__(self, args):
         self.root = args.attempt_root / "test-command"
@@ -58,28 +64,52 @@ class TargetChecks:
         self.results = self.root / "results"
         self.requests.mkdir(parents=True)
         self.results.mkdir()
+        self.evidence = args.attempt_root / "check-evidence"
+        self.evidence.mkdir()
         self.client = self.root / "run.py"
         self.client.write_text(CHECK_CLIENT)
         self.stop = threading.Event()
-        self.container = "nf-django-check-" + os.urandom(8).hex()
-        self.command = [
-            "docker", "run", "--rm", "--pull=never", "--name", self.container,
-            "--platform", args.platform, "--network", "none", "--read-only",
-            "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--pids-limit", "128", "--memory", "512m",
-            "--mount", f"type=bind,source={args.workspace},target=/workspace,readonly",
-            "-w", "/workspace", "-e", "PYTHONPATH=/workspace",
-            args.image, "python3", "-B", "tests/runtests.py", "utils_tests.test_text",
-            "--settings=test_sqlite", "--parallel=1",
-        ]
+        self.lock = threading.Lock()
+        self.container = None
+        self.owner = docker_owner(os.environ.get(BATCH_ENV))
+        config = read_json(Path(os.environ[PUBLIC_CHECK_ENV]))
+        self.entrypoint, *self.check_args = config["argv"]
+        self.workspace, self.image, self.platform = args.workspace, args.image, args.platform
         self.thread = threading.Thread(target=self.serve, daemon=True)
 
-    def remove_container(self):
+    def execute(self, key):
+        name = "neumann-delivery-check-" + uuid.uuid4().hex
+        command = [
+            "docker", "run", "--rm", "--pull=never", "--name", name, "--label", self.owner,
+            "--platform", self.platform, "--network", "none", "--read-only",
+            "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", "128", "--memory", "512m",
+            *bind(self.workspace, "/workspace"), "-w", "/workspace", "-e", "HOME=/tmp",
+            "-e", "PYTHONPATH=/workspace", "-e", "PYTHONDONTWRITEBYTECODE=1",
+            "--entrypoint", self.entrypoint, self.image, *self.check_args,
+        ]
+        with self.lock:
+            if self.stop.is_set():
+                return
+            self.container = name
+        evidence = self.evidence / f"{key}.json"
+        started = time.monotonic()
+        json_write(evidence, {"argv": command, "start_monotonic": started})
         try:
-            subprocess.run(["docker", "rm", "-f", self.container], timeout=8,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            print(f"Could not remove the target-check container: {exc}", file=sys.stderr)
+            proc = subprocess.run(command, text=True, errors="replace",
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  timeout=90, check=False)
+            value = {"status": proc.returncode, "output": proc.stdout, "timed_out": False}
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            value = {"status": 1, "output": f"Target check failed to execute: {exc}\n",
+                     "timed_out": isinstance(exc, subprocess.TimeoutExpired)}
+            remove_container(name)
+        finally:
+            with self.lock:
+                self.container = None
+        json_write(evidence, value | {"argv": command, "start_monotonic": started,
+                                      "end_monotonic": time.monotonic()})
+        json_write(self.results / key, value)
 
     def serve(self):
         seen = set()
@@ -88,18 +118,8 @@ class TargetChecks:
                 key = request.name
                 if not re.fullmatch(r"[0-9a-f]{32}", key) or key in seen:
                     continue
-                if self.stop.is_set():
-                    return
                 seen.add(key)
-                try:
-                    proc = subprocess.run(self.command, text=True, errors="replace",
-                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                          timeout=90, check=False)
-                    value = {"status": proc.returncode, "output": proc.stdout}
-                except (subprocess.TimeoutExpired, OSError) as exc:
-                    value = {"status": 1, "output": f"Target check failed to execute: {exc}\n"}
-                    self.remove_container()
-                json_write(self.results / key, value)
+                self.execute(key)
 
     def __enter__(self):
         self.thread.start()
@@ -107,9 +127,11 @@ class TargetChecks:
 
     def __exit__(self, *_):
         self.stop.set()
-        self.remove_container()
+        with self.lock:
+            name = self.container
+        if name:
+            remove_container(name)
         self.thread.join(timeout=10)
-        self.remove_container()
 
 
 def options(args, checks):
@@ -151,26 +173,26 @@ def options(args, checks):
 
 def prompt(args, checks):
     shared = (
-        "The accepted delivery brief is below. Implement it in the current Django checkout. "
+        "The accepted delivery brief is below. Implement it in the current target checkout. "
         "Use the supplied target without looking up the benchmark or its solution. "
         "The attempt ends when you return, or at the host deadline. "
-        f"The existing Django text regression suite is available via python3 {checks.client}. "
+        f"The supplied public target check is available via python3 {checks.client}. "
         "Return completion_claim=true only if you claim that you delivered the brief.\n\n"
     )
     if args.mode == "factory":
         shared += (
             f"Act as Coordinator using the Factory checkout {args.factory} at its pinned HEAD. "
             "Read its roles/coordinator.md, workflows/change.md, and project instructions. "
-            f"The exact starting Django revision is {args.baseline}. "
+            f"The exact starting target revision is {args.baseline}. "
             f"The canonical brief is {args.brief.relative_to(args.workspace)}. "
-            "Attach the Django checkout with that document and its existing text regression check, "
+            "Attach the target checkout with that document and its public check, "
             f"using argv [\"python3\", {json.dumps(str(checks.client))}]. "
             "Commit the brief and attachment separately from delivery using the normal workflow. "
             "Use the committed brief revision as the accepted project revision for start. "
             "Dispatch one fresh native Builder and a fresh native Verifier as the pinned workflow directs. "
             "Only you write run state. Integrate the candidate, capture the required check with the helper, "
             "obtain the Verifier's report and use the helper's completion gate. Preserve execution "
-            "records under .agent/runs and keep the Django patch confined to the brief.\n\n"
+            "records under .agent/runs and keep the target patch confined to the brief.\n\n"
         )
     return shared + args.brief.read_text()
 
@@ -233,7 +255,7 @@ def run(args):
         os.set_inheritable(handoff, False)
     codex = shutil.which("codex")
     if not codex:
-        raise RuntimeError("Install and sign in to Codex CLI before starting the pilot.")
+        raise RuntimeError("Install and sign in to Codex CLI before starting an evaluation.")
     runtime = subprocess.check_output([codex, "--version"], text=True, timeout=10).strip()
     model = os.environ.get("NEUMANN_EVAL_MODEL")
     effort = os.environ.get("NEUMANN_EVAL_EFFORT")
@@ -246,6 +268,9 @@ def run(args):
     schema_file = args.attempt_root / "completion-schema.json"
     schema_file.write_text(json.dumps(CLAIM_SCHEMA))
     final_file = args.attempt_root / "completion.json"
+    for name in (BATCH_ENV, PUBLIC_CHECK_ENV):
+        if not os.environ.get(name):
+            raise RuntimeError(f"Missing {name}; start this driver through delivery.py.")
     checks = TargetChecks(args)
     config = options(args, checks)
     isolation_probe(args, config, codex)
@@ -327,7 +352,7 @@ def main():
     try:
         return run(args)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        print(f"Codex pilot driver: {exc}", file=sys.stderr)
+        print(f"Codex evaluation driver: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130
