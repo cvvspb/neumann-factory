@@ -1,5 +1,23 @@
 # Factory issue tracker
 
+## Roadmap
+
+The minimal OpenSpec evaluation pilot (`evaluate-accepted-delivery`)
+is in delivery and is the **only active priority**.
+
+1. **Build a minimal evaluation.** Run one accepted task with the Factory and
+   standalone Codex. Save both submissions and make them regradable with one
+   independent grader.
+2. **Establish a representative task set.** Choose a small set of tasks and
+   grading criteria before running the comparison. Give both approaches the
+   same brief, starting revision, tools and time limit. Compare correct
+   deliveries without human intervention, and report wins, ties, losses, time
+   and cost.
+3. **Rerun with the model held constant.** Use NF-3 to select the same model
+   and, where supported, reasoning settings for standalone Codex and each
+   Factory role used in the evaluation. Record the settings and rerun the same
+   task set.
+
 ## Open issues
 
 Add a checkbox with the next `NF-` number and a short description of the problem.
