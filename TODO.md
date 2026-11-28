@@ -6,17 +6,10 @@ Add a checkbox with the next `NF-` number and a short description of the problem
 If an issue becomes an OpenSpec change, add its change ID here and track delivery
 in that change's `tasks.md`. Tick the box when the issue is resolved.
 
-- [ ] **NF-1 — Trim repeated interview instructions in the Designer role.**
-  The rule about grouping independent questions appears in both the role and
-  its base skill. The role also tells the Designer twice to look up project
-  facts. Preserve the early-draft rule once the problem and one success
-  example are clear. Tracked with NF-2 in [route-designer-lookups](openspec/changes/route-designer-lookups/proposal.md).
-  [Designer role](roles/designer.md) · [Grilling skill](skills/grilling/SKILL.md)
+## Resolved issues
 
-- [ ] **NF-2 — Decide who looks up project facts during a Designer interview.**
-  The Factory asks the Designer to investigate in the current chat. The
-  grilling skill delegates the lookup to a fresh subagent and continues with
-  independent questions. See [route-designer-lookups](openspec/changes/route-designer-lookups/proposal.md).
+- [x] **NF-1 — Trim repeated interview instructions in the Designer role.** The grilling skill owns interview rounds. The Designer owns early drafting, acceptance and handoff.
+- [x] **NF-2 — Decide who looks up project facts during a Designer interview.** The Designer inspects known decisive sources directly and delegates cross-path investigation when the host supports it. [Accepted change and verification record](openspec/changes/archive/2026-11-28-route-designer-lookups/tasks.md)
 
 ## Deferred work
 
@@ -31,6 +24,7 @@ These are triggers for reconsideration, not a roadmap to implement after v0.2.
 | Observer calibration / false positives / framing comparisons | The advisory observer is useful enough to consider broader authority. One demonstration is not calibration. |
 | Automatic prompt/playbook optimisation | Recurring failure classes and representative independent evaluations exist. |
 | Choose the model for each factory role | Shape this after the tracing boundary is agreed. A user should be able to switch the Builder's model while keeping the Verifier's choice and both roles' responsibilities intact. |
+| Standing Researcher role | A second role needs delegated project research, or repeated failures show the need for standing worker instructions. |
 | Provider adapters or model routing | A second actual runtime is needed after the first route works. |
 | Embeddings, context scoring, memory retrieval | Direct references cannot resolve a concrete retrieval failure. |
 | Automatic context resets | Measurements on the chosen workload show a benefit over explicit checkpoints. |
