@@ -68,6 +68,10 @@ and describe the problem as you would to a colleague.
 > the invoice table, the CSV still includes paid invoices. Look at how export
 > works today and help me pin down what the file should contain.
 
+For independent accepted changes in one project, use
+[parallel runs in separate Git worktrees](docs/OPERATING_GUIDE.md#run-independent-changes-in-parallel).
+Each feature's Coordinator checks and lands its own change on the shared local
+branch, then preserves the run record and removes its worktree.
 
 ## Compare deliveries
 

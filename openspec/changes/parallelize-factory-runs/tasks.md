@@ -1,7 +1,7 @@
 ## 1. Document the workflow
 
-- [ ] 1.1 Document worktree creation, resume and the external path option.
-- [ ] 1.2 Document per-feature integration ownership, serialized updates,
+- [x] 1.1 Document worktree creation, resume and the external path option.
+- [x] 1.2 Document per-feature integration ownership, serialized updates,
   conflict handling, required checks, evidence retention and cleanup.
 
 ## 2. Run the self-hosted pilot

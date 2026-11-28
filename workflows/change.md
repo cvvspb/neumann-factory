@@ -22,6 +22,9 @@ mandatory, block the dependent step and continue independent work.
    with document references and named argument-array checks with finite timeouts.
    Commit the attachment separately from unrelated work. Use a clean fixture when
    unrelated work prevents an honest committed candidate.
+   For [parallel runs](../docs/OPERATING_GUIDE.md#run-independent-changes-in-parallel),
+   each feature Coordinator starts and resumes its run in its own worktree and
+   feature branch from a recorded base containing its accepted inputs.
 2. `start` a run with the primary `--change`, assignment, exclusions and next
    action. Supply the accepted project commit via `--accepted-revision` and each
    additional binding path via `--binding-file`. The helper checks the selected
@@ -54,11 +57,18 @@ mandatory, block the dependent step and continue independent work.
    assignment requires an explicit recorded reason to reset the budget. Observer
    advice never resets it. Repair, reconcile, recheck and obtain a new verifier.
 7. `complete` validates candidate, inputs, required checks, output/report hashes
-   and the verifier verdict. Stop after acceptance. If blocked, save evidence,
+   and the verifier verdict. If blocked, save evidence,
    blocker and next action. `checkpoint --phase cancelled` records cancellation;
    reconcile any surviving worker before replacement work. Keep an OpenSpec
    change active across bounded runs and sync/archive only after verification of
    the whole accepted change.
+8. For a parallel run, the feature Coordinator prepares and checks a committed
+   combination with the shared target tip, then holds the repository-local
+   target lock only for the final tip check and fast-forward. If the tip moved,
+   release the lock, rebuild from the new tip and rerun the required checks.
+   Record integration and preserve run evidence before removing that feature's
+   worktree. Follow the [landing and cleanup recipe](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
+   Stop after the applicable delivery steps.
 
 At any pause, checkpoint completed work and next action. A fresh coordinator reads
 its pinned role, `resume`, handoff, applicable instructions and canonical
