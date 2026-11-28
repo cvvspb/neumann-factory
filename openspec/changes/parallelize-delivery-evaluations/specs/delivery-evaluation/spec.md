@@ -70,6 +70,20 @@ after an interrupted cleanup.
 - **WHEN** an operator requests recovery for a batch with an active runner
 - **THEN** the operation leaves the batch's workers, containers and scratch intact
 
+### Requirement: Self-contained offline case execution
+
+Each case SHALL pin a Docker image and platform and supply the inputs required
+to run without separate services. The runner SHALL use that environment with
+container networking disabled for setup, public solver checks, calibration and
+grading.
+
+#### Scenario: Cases use different prepared offline environments
+
+- **GIVEN** cases with different pinned images and locally prepared sources and dependencies
+- **WHEN** a batch prepares and evaluates those cases
+- **THEN** each case uses its pinned image and platform for setup, public solver checks, calibration and grading
+- **AND** those phases complete with container networking disabled
+
 ### Requirement: Independent case registration and batch evidence
 
 A case SHALL supply versioned target pins, public checks and private grading

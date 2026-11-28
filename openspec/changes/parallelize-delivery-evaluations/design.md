@@ -49,6 +49,15 @@ the runner cannot confirm that its containers are gone and its workers have
 stopped, retain scratch and report what remains. Clean up only resources
 owned by the requested batch.
 
+## Run case phases offline
+
+Prepare the pinned image and target source before starting a batch. Run
+setup, public solver checks, calibration and grading in network-disabled
+containers from the case's image. Dependencies must be available inside
+that environment or in locally prepared case inputs. Separate service
+containers and live APIs are deferred. The installed solver runtime runs
+on the host and can still contact its model service.
+
 ## Keep case details out of the shared tools
 
 The registered case supplies the target repository and exact revision, image

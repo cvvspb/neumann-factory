@@ -1,7 +1,7 @@
 ## 1. Register and grade cases
 
 - [ ] 1.1 Extract the pilot into a registered case with pinned inputs, public checks, a private grading recipe and calibration expectations. Keep target-specific logic in the case directory.
-- [ ] 1.2 Verify that the pilot calibrates and its saved submissions can be regraded. Exercise the same runner and common grader with a non-Django fixture that uses a different target, check command and criteria.
+- [ ] 1.2 Verify that the pilot calibrates and its saved submissions can be regraded. Exercise the same runner and common grader with a non-Django fixture that uses a different target, check command and criteria. Verify that case setup, public checks, calibration and grading run in the pinned images with networking disabled.
 
 ## 2. Run and report a batch
 

@@ -49,6 +49,11 @@ therefore run on the same case, or the slots can serve different cases.
 `--jobs N` will override the configurable default for one run, and `--jobs 1`
 will run sequentially.
 
+Prepare each case's pinned image and source before running the batch. Setup,
+public checks, calibration and grading run offline inside the case's image.
+Cases that need a separate service container or a live API are future work.
+The host's Codex CLI still connects to its model service.
+
 For the first runs on the 16 GB development laptop, use the existing 4 GiB
 Colima memory allocation. Docker reports about 82 MB for the pinned local
 Django image. Cases with more dependencies can use substantially larger

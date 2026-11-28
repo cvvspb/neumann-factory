@@ -27,5 +27,6 @@ run independent attempts concurrently and register cases from different projects
 
 The change covers the local evaluation tools, case format, documentation and
 tests. Migrate the existing pilot and demonstrate the case interface with a
-fixture from a different target project. Selecting new scored cases is separate
-from delivering the runner.
+fixture from a different target project. The first delivery covers cases that
+run offline in their pinned Docker images. Separate service containers, live
+service dependencies and selecting new scored cases are follow-up work.
