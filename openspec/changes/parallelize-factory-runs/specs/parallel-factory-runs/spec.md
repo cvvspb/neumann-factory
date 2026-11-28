@@ -15,26 +15,41 @@ The workflow SHALL allow an explicitly selected external worktree path.
   own checkout path while the other is active
 - **AND** each run's commits, run state and check evidence are independent
 
-### Requirement: One Coordinator owns integration and cleanup
+### Requirement: Each feature Coordinator owns integration and cleanup
 
-The workflow SHALL name one of the participating Coordinators as the
-integration owner for the shared target branch before the runs start.
-That Coordinator SHALL integrate one verified change at a time and require
-passing checks on the combined commit before advancing the target branch.
+Each feature Coordinator SHALL integrate its own verified change and clean
+up its own worktree. The workflow SHALL serialize updates to the shared
+target branch. A Coordinator SHALL advance it only to a combined commit
+with passing required checks based on the current target tip.
+
+#### Scenario: Two Coordinators prepare to update the same branch
+
+- **WHEN** two Coordinators check separate integration candidates against
+  the same target tip and one advances the branch
+- **THEN** the other Coordinator leaves that update in place, combines its
+  change with the new tip and reruns the required checks before advancing it
+
+#### Scenario: Combining a change causes a conflict
+
+- **WHEN** a Coordinator's change conflicts with the current target branch
+- **THEN** that Coordinator owns the resolution and reruns the required
+  checks on the resolved candidate before advancing the branch
+- **AND** if the resolution would change either accepted feature's behavior,
+  the Coordinator leaves the branch untouched and asks the user to decide
 
 #### Scenario: A change is integrated successfully
 
 - **WHEN** the target branch contains the verified change, the run is
   complete, its workers have stopped and its worktree is clean
-- **THEN** the integration Coordinator records the integrated commit,
+- **THEN** that feature's Coordinator records the integrated commit,
   preserves the run record outside the worktree and removes the worktree
   using Git
 
 #### Scenario: Integration or cleanup is blocked
 
-- **WHEN** integration conflicts, a required check fails, a cleanup
+- **WHEN** a conflict remains unresolved, a required check fails, a cleanup
   prerequisite is missing or Git refuses removal
-- **THEN** the integration Coordinator retains the affected worktree and
+- **THEN** that feature's Coordinator retains the affected worktree and
   reports the blocker
 
 ### Requirement: Demonstrate parallel delivery on the Factory itself
@@ -46,6 +61,6 @@ to Neumann Factory and real Coordinator, Builder and Verifier sessions.
 
 - **WHEN** the two pilot runs overlap and complete on their respective branches
 - **THEN** the pilot record identifies the overlapping runs, their verified
-  branch commits and evidence, and the designated integration Coordinator
+  branch commits and evidence, and the Coordinator responsible for each
 - **AND** it records the integrated commits, the required check results and
   the cleanup outcome for both worktrees
