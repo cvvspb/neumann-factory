@@ -227,6 +227,10 @@ def isolation_probe(args, codex_options, codex):
 
 
 def run(args):
+    handoff = os.environ.pop("NEUMANN_EVAL_HANDOFF_FD", None)
+    if handoff is not None:
+        handoff = int(handoff)
+        os.set_inheritable(handoff, False)
     codex = shutil.which("codex")
     if not codex:
         raise RuntimeError("Install and sign in to Codex CLI before starting the pilot.")
@@ -263,12 +267,16 @@ def run(args):
         cmd += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
     env = os.environ.copy()
     env.pop("CODEX_THREAD_ID", None)
+    brief = prompt(args, checks)
     with checks, subprocess.Popen(
         [*cmd, "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         errors="replace", env=env,
     ) as proc:
-        proc.stdin.write(prompt(args, checks))
+        proc.stdin.write(brief)
         proc.stdin.close()
+        if handoff is not None:
+            os.write(handoff, time.monotonic_ns().to_bytes(8, "big"))
+            os.close(handoff)
         for line in proc.stdout:
             print(line, end="", flush=True)
             try:

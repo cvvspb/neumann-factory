@@ -112,6 +112,17 @@ Regrading checks both and invokes Docker with no model call. Codex CLI usage
 comes from the outer session's reported counters. Independent worker totals,
 billing and exact model identity stay unknown when the runtime omits them.
 
+The bundled driver starts the 1,800-second solve window when it finishes sending
+the brief to the Codex CLI on standard input. Its executable version check,
+isolation probe and other preparation run before the window. The runner allows
+up to 180 seconds for this handoff. A missing acknowledgment leaves the attempt
+unstarted with a setup error. In `attempt.json`, `process.elapsed_seconds` is
+the time from handoff through driver exit or timeout, and
+`process.dispatch_elapsed_seconds` includes driver setup. The comparison shows
+the handoff-based elapsed time. For a custom trusted driver, receiving the
+brief path at dispatch starts the clock, so both times measure from dispatch.
+`process.elapsed_origin` records the applicable starting point.
+
 If case setup fails, the command exits with status 2 and records the error in
 the new evidence directory before any solver or grader starts. Compare writes
 `comparison.json` and `comparison.md` with an ungraded outcome and no attempts.

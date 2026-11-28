@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -225,6 +226,71 @@ class DeliveryTests(unittest.TestCase):
             submission.write_bytes(b"modified patch")
             with self.assertRaisesRegex(delivery.EvaluationError, "recorded SHA-256"):
                 delivery.regrade(case, self.root, submission)
+
+    def test_bundled_driver_starts_solve_budget_after_delivering_brief(self):
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        codex = bin_dir / "codex"
+        codex.write_text(f"#!{sys.executable}\n" + """\
+import os
+from pathlib import Path
+import sys
+import time
+
+assert "NEUMANN_EVAL_HANDOFF_FD" not in os.environ
+if sys.argv[1:] == ["--version"]:
+    time.sleep(0.75)
+    print("fixture Codex")
+elif sys.argv[1] == "sandbox":
+    print("fixture preflight")
+else:
+    assert sys.stdin.read().endswith("fixture accepted brief\\n")
+    print("fixture received brief", flush=True)
+    if os.environ["FIXTURE_SOLVER"] == "timeout":
+        time.sleep(10)
+    final = Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+    final.write_text('{"completion_claim": true}')
+""")
+        docker = bin_dir / "docker"
+        docker.write_text("#!/bin/sh\nexit 0\n")
+        for executable in (codex, docker):
+            executable.chmod(0o700)
+        brief = self.root / "brief.md"
+        brief.write_text("fixture accepted brief\n")
+        budget = 0.6
+        for mode in ("return", "timeout", "setup-timeout"):
+            with self.subTest(mode=mode):
+                folder = self.root / mode
+                folder.mkdir()
+                argv = [str(delivery.STOCK_DRIVER), "--mode", "standalone",
+                        "--attempt-root", str(folder), "--workspace", str(self.repo),
+                        "--brief", str(brief), "--result", str(folder / "result.json"),
+                        "--baseline", self.pin, "--platform", "fixture", "--image", "fixture"]
+                with (
+                    patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                                            "FIXTURE_SOLVER": mode}),
+                    patch.object(delivery, "SETUP_SECONDS", 0.1 if mode == "setup-timeout" else 5),
+                ):
+                    result = delivery.capture(argv, folder, "driver", budget, cwd=self.repo,
+                                              brief_handoff=True)
+                stdout = (folder / "driver.stdout").read_text()
+                stderr = (folder / "driver.stderr").read_text()
+                if mode == "setup-timeout":
+                    self.assertIsNone(result["elapsed_seconds"])
+                    self.assertFalse(result["timed_out"])
+                    self.assertIn("before handing off", result["error"])
+                    self.assertNotIn("fixture received brief", stdout)
+                    continue
+                self.assertIsNone(result["error"], stderr)
+                self.assertIn("fixture preflight\nfixture received brief", stdout)
+                self.assertGreater(result["dispatch_elapsed_seconds"] - result["elapsed_seconds"],
+                                   budget)
+                self.assertEqual(result["timed_out"], mode == "timeout")
+                if mode == "timeout":
+                    self.assertGreaterEqual(result["elapsed_seconds"], budget)
+                else:
+                    self.assertEqual(result["exit_code"], 0, stderr)
+                    self.assertLess(result["elapsed_seconds"], budget)
 
     def test_timeout_terminates_the_driver_process_group(self):
         sentinel = self.root / "late"

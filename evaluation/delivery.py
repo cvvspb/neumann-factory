@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Host runner for the accepted SWE-bench Lite Django delivery pilot."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -23,6 +25,8 @@ BRIEF = "docs/EVALUATION_BRIEF.md"
 ATTEMPT_SECONDS = 1800
 SETUP_SECONDS = 180
 GRADE_SECONDS = 180
+STOCK_DRIVER = Path(__file__).resolve().with_name("codex_solver.py")
+HANDOFF_FD_ENV = "NEUMANN_EVAL_HANDOFF_FD"
 FACTORY_FILES = ("neumann-factory", "AGENTS.md", "workflows/change.md") + tuple(
     "roles/" + role + ".md"
     for role in ("designer", "coordinator", "builder", "verifier", "observer")
@@ -190,26 +194,51 @@ def stop_group(pid):
         pass
 
 
-def capture(argv, folder, basename, timeout, cwd=None):
+def wait_for_handoff(fd, dispatched):
+    deadline = dispatched + SETUP_SECONDS
+    readable, _, _ = select.select([fd], [], [], max(0, deadline - time.monotonic()))
+    require(readable, "Bundled Codex driver timed out before handing off the brief.")
+    timestamp = os.read(fd, 9)
+    require(timestamp, "Bundled Codex driver exited without acknowledging the brief handoff.")
+    started = int.from_bytes(timestamp, "big") / 1_000_000_000
+    require(len(timestamp) == 8 and dispatched <= started <= min(deadline, time.monotonic()),
+            "Bundled Codex driver sent an invalid brief handoff timestamp.")
+    return started
+
+
+def capture(argv, folder, basename, timeout, cwd=None, *, brief_handoff=False):
     """Record process evidence outside any path supplied to the driver."""
     stdout = folder / (basename + ".stdout")
     stderr = folder / (basename + ".stderr")
-    started = time.monotonic()
     status = {"exit_code": None, "timed_out": False, "error": None}
-    with stdout.open("wb") as out, stderr.open("wb") as err:
+    with stdout.open("wb") as out, stderr.open("wb") as err, ExitStack() as handoff:
+        dispatched = time.monotonic()
+        started = None if brief_handoff else dispatched
         try:
+            launch = {}
+            if brief_handoff:
+                read_fd, write_fd = os.pipe()
+                handoff.callback(os.close, read_fd)
+                writer = handoff.enter_context(os.fdopen(write_fd, "wb"))
+                launch = {"pass_fds": (write_fd,), "env": os.environ | {HANDOFF_FD_ENV: str(write_fd)}}
             worker = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL,
-                                      stdout=out, stderr=err, start_new_session=True)
+                                      stdout=out, stderr=err, start_new_session=True, **launch)
             try:
-                status["exit_code"] = worker.wait(timeout=max(0, timeout - (time.monotonic() - started)))
+                if brief_handoff:
+                    writer.close()
+                    started = wait_for_handoff(read_fd, dispatched)
+                status["exit_code"] = worker.wait(timeout=max(0, started + timeout - time.monotonic()))
             except subprocess.TimeoutExpired:
                 status["timed_out"] = True
             finally:
                 stop_group(worker.pid)
                 worker.wait()
-        except OSError as exc:
+        except (OSError, EvaluationError) as exc:
             status["error"] = str(exc)
-    status["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    ended = time.monotonic()
+    status["elapsed_seconds"] = None if started is None else round(ended - started, 3)
+    if brief_handoff:
+        status["dispatch_elapsed_seconds"] = round(ended - dispatched, 3)
     return status
 
 
@@ -505,12 +534,18 @@ def attempt(case, folder, driver, mode, factory_repo=None, commit=None):
             with tempfile.TemporaryDirectory(prefix="capture-", dir=folder) as private:
                 trusted_git = Path(private) / ".git"
                 shutil.copytree(workspace / ".git", trusted_git)
-                process = capture(args, folder, "driver", ATTEMPT_SECONDS, cwd=workspace)
+                brief_handoff = driver.resolve() == STOCK_DRIVER
+                process = capture(args, folder, "driver", ATTEMPT_SECONDS, cwd=workspace,
+                                  brief_handoff=brief_handoff)
+                process.setdefault("dispatch_elapsed_seconds", process["elapsed_seconds"])
+                process["elapsed_origin"] = "brief_handoff" if brief_handoff else "driver_dispatch"
                 outcome["process"] = process
                 metadata, error = read_driver_result(result_path)
                 outcome["driver"] = metadata
                 if error:
                     outcome["errors"].append(error)
+                if brief_handoff:
+                    require(process["elapsed_seconds"] is not None, process["error"])
                 for key in ("completion_claim", "rescue"):
                     value = metadata.get(key)
                     if type(value) is bool:
