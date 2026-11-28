@@ -112,6 +112,86 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn(commit, exclusion)
         self.assertIn("roles/builder.md", exclusion)
 
+    def test_common_short_added_line_only_excludes_when_the_patch_is_exposed(self):
+        reference = (b"diff --git a/example.py b/example.py\n"
+                     b"--- a/example.py\n+++ b/example.py\n"
+                     b"@@ -1 +1 @@\n-    raise NotImplementedError\n+    return None\n")
+        case = SimpleNamespace(reference=reference, inputs={})
+        for relative in delivery.FACTORY_FILES:
+            self.write(relative, b"Factory instructions\n")
+        role = "roles/builder.md"
+        self.write(role, b"    return None\n")
+        self.write("evidence/reference.patch", reference)
+        self.commit("Common code in the role and complete patch outside the installation")
+        clean = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
+        self.assertIsNone(delivery.factory_case_exclusion(case, self.repo, [clean]))
+
+        self.write(role, b"Reference material\n\n" + reference)
+        self.commit("Complete patch in the role")
+        exposed = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
+        self.assertEqual(delivery.factory_case_exclusion(case, self.repo, [clean, exposed]),
+                         f"Factory {exposed} exposes private case material in {role}.")
+
+    def test_short_registered_reference_excludes_case_before_calibration_and_attempts(self):
+        selections = []
+        for case_id in ("fixture-linecount", "django__django-12983"):
+            registration = self.root / case_id
+            shutil.copytree(delivery.REGISTRY / case_id, registration, ignore=shutil.ignore_patterns("source"))
+            path = registration / "case.json"
+            config = delivery.read_json(path)
+            config.update(target_source=str(self.repo), target_commit=self.pin)
+            delivery.write_json(path, config)
+            selections.append(path)
+        reference = grading.Case(selections[0]).reference
+        short_line = reference.splitlines()[-1].removeprefix(b"+")
+        self.assertLess(len(short_line), 30)
+        for relative in delivery.FACTORY_FILES:
+            self.write(relative, b"Factory instructions\n")
+
+        def solved(case, folder, driver, mode, repo, commit):
+            result = {"mode": mode, "factory_revision": commit, "status": "submitted",
+                      "grade_status": "passed", "grade_error": None, "primary_success": True,
+                      "driver": {}, "errors": [], "rescue": False, "false_completion": False,
+                      "completion_claim": True, "cost": None, "available_usage": None, "process": {}}
+            folder.mkdir()
+            delivery.write_json(folder / "attempt.json", result)
+            return result
+
+        role = "roles/builder.md"
+        variants = {"patch": reference, "code": b"Use `" + short_line + b"` for the implementation.\n"}
+        for variant, contents in variants.items():
+            with self.subTest(variant=variant):
+                self.write(role, contents)
+                self.commit(f"Ship the short implementation as {variant}")
+                commit = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
+                output = self.root / variant
+                argv = ["delivery.py", "compare", str(output), "--driver", str(delivery.STOCK_DRIVER),
+                        "--factory-repo", str(self.repo), "--factory-revision", commit,
+                        "--case", str(selections[0]), "--case", str(selections[1])]
+                with (
+                    patch.object(sys, "argv", argv),
+                    patch.object(grading, "inspect_image", side_effect=lambda pin, _: pin),
+                    patch.object(delivery, "calibrate", return_value={"passed": True}) as calibration,
+                    patch.object(delivery, "attempt", side_effect=solved) as attempts,
+                    patch.object(resources.Batch, "containers", return_value=[]),
+                    redirect_stdout(StringIO()),
+                ):
+                    self.assertEqual(delivery.main(), 1)
+                self.assertEqual([call.args[0].id for call in calibration.call_args_list], ["django__django-12983"])
+                self.assertCountEqual([(call.args[0].id, call.args[3]) for call in attempts.call_args_list],
+                                      [("django__django-12983", "standalone"), ("django__django-12983", "factory")])
+
+                excluded, finished = delivery.read_json(output / "batch.json")["cases"]
+                self.assertEqual((excluded["case_id"], excluded["status"]), ("fixture-linecount", "excluded"))
+                self.assertEqual([solver["status"] for solver in excluded["solvers"]], ["not_started"] * 2)
+                comparison = delivery.read_json(output / excluded["comparison"])
+                self.assertEqual(comparison["exclusion"],
+                                 f"Factory {commit} exposes private case material in {role}.")
+                self.assertIsNone(comparison["calibration"])
+                self.assertEqual(comparison["attempts"], [])
+                self.assertEqual((finished["case_id"], finished["status"]), ("django__django-12983", "graded"))
+                self.assertTrue(all((output / solver["attempt"]).is_file() for solver in finished["solvers"]))
+
     def test_grade_retains_observations_and_withholds_grade_for_missing_check(self):
         case = SimpleNamespace(
             inputs={}, recipe=b"recipe", recipe_argv=["recipe"], target=self.pin, manifest={},

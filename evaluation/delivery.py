@@ -7,6 +7,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -98,20 +99,35 @@ def factory_install(repo, commit, destination):
     (destination / ".git/HEAD").write_text(commit + "\n")
 
 
+def added_patch_lines(patch):
+    for line in patch.splitlines():
+        if line.startswith(b"+") and not line.startswith(b"+++"):
+            yield line[1:].strip()
+
+
 def factory_case_exclusion(case, repo, commits):
     # Look for the implementation and held-out examples in the files the
     # installer actually exposes. Unrelated blobs are never exported.
+    reference = case.reference.rstrip(b"\r\n")
+    long_fragment_bytes = 30
     fragments = tuple(
-        line[1:].strip()
-        for patch in (case.reference, *case.inputs.values())
-        for line in patch.splitlines()
-        if line.startswith(b"+") and not line.startswith(b"+++")
-        and len(line[1:].strip()) >= 30
+        line for patch in (reference, *case.inputs.values())
+        for line in added_patch_lines(patch) if len(line) >= long_fragment_bytes
+    )
+    # A short reference line needs distinct tokens and punctuation to provide
+    # evidence on its own. Match it literally, outside longer identifiers.
+    short_fragments = tuple(
+        re.compile(rb"(?<!\w)" + re.escape(line) + rb"(?!\w)")
+        for line in added_patch_lines(reference)
+        if len(line) < long_fragment_bytes and len(set(re.findall(rb"\w+", line))) >= 3
+        and re.search(rb"[^\w\s]", line)
     )
     for commit in commits:
         for relative in FACTORY_FILES:
             data = git(repo, "show", f"{commit}:{relative}")
-            if any(fragment in data for fragment in fragments):
+            if ((reference and reference in data)
+                    or any(fragment in data for fragment in fragments)
+                    or any(fragment.search(data) for fragment in short_fragments)):
                 return f"Factory {commit} exposes private case material in {relative}."
     return None
 
