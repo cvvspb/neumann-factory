@@ -117,6 +117,20 @@ evidence. For self-hosting, point `FACTORY` to a separate stable checkout of
 Neumann Factory at the run's pinned framework revision. Keep it at that revision
 for the run even as the target and feature branches advance.
 
+### Preflight for a new project
+
+Before the first parallel run, use a disposable detached worktree at the current
+target tip to check the setup once.
+
+- [ ] **Placement.** Confirm Git and the project's tools ignore the default
+  `.worktrees/` directory, or choose an external worktree path.
+- [ ] **Checks.** Set up dependencies from scratch and run the exact required
+  checks for a combined candidate.
+- [ ] **Landing and cleanup.** Have both Coordinators acquire and release the
+  same repository-local target lock in turn. Copy a sample run record to the
+  evidence archive, compare it with the original, then remove the disposable
+  worktree with plain `git worktree remove`.
+
 ### Land and clean up your feature
 
 Each feature Coordinator lands its own verified change and handles its own
