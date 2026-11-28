@@ -67,3 +67,10 @@ and describe the problem as you would to a colleague.
 > Use the Designer role from Neumann Factory at [Factory path]. When I filter
 > the invoice table, the CSV still includes paid invoices. Look at how export
 > works today and help me pin down what the file should contain.
+
+
+## Compare deliveries
+
+The [evaluation pilot](evaluation/README.md) compares standalone Codex with a
+selected Factory revision on the same accepted Django change. It saves each
+submission and grades it independently in Docker.
