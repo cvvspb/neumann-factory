@@ -1,0 +1,4 @@
+FROM python:3.8.20-slim-bookworm@sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir asgiref==3.3.4 pytz==2021.3 sqlparse==0.4.4
+ENV PYTHONDONTWRITEBYTECODE=1
