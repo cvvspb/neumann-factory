@@ -51,9 +51,9 @@ will run sequentially.
 
 For the first runs on the 16 GB development laptop, use the existing 4 GiB
 Colima memory allocation. Docker reports about 82 MB for the pinned local
-Django image, so about 100 MB is a reasonable image-size estimate for similarly
-small cases. Each case pins the image its dependencies require. Image size is
-a storage figure. The Colima allocation controls runtime memory.
+Django image. Cases with more dependencies can use substantially larger
+images. Each case pins the image its dependencies require. Image size is a
+storage figure. The Colima allocation controls runtime memory.
 
 Batch scratch will live in `evaluation/results/<batch-id>/.scratch/`. The
 runner will label its Docker containers by batch, stop any remaining workers
@@ -101,12 +101,20 @@ docker build --platform "$(case_field platform)" - < evaluation/Dockerfile.djang
 
 ## Compare and regrade
 
+The **driver** is the executable passed to `--driver`. The evaluation runner
+gives it the fresh checkout, accepted brief and solver mode. The bundled
+[Codex driver](codex_solver.py) launches Codex CLI in that checkout, makes the
+public check available and reports attempt details such as session ID, usage
+and the agent's completion claim. After a successful driver exit, the
+evaluation runner freezes the workspace changes as a patch and sends the patch
+to the independent grader.
+
 Check the default Codex login and select the requested model and effort for the
 two outer sessions when known. The driver uses an isolated configuration for
 tools and auth from the installed CLI. Both modes use the fixed offline test
 command in the pinned Python environment. The CLI's local editing tools work on
-the prepared target checkout. Only the host runner can contact Docker. The
-Factory mode also gets the selected helper, workflow and role definitions from
+the prepared target checkout. Docker access stays with the host runner and
+driver. The Factory mode also gets the selected helper, workflow and role definitions from
 the requested revision, in a shallow installation. Review those exposed files
 before selecting a revision for scoring. The runner excludes a comparison when
 it finds a known reference or held-out test fragment in those files. The Factory
@@ -165,13 +173,16 @@ containing the submission and records the observed values from two interior
 separator examples. Calibration requires the unmodified pin to fail the edge
 stripping check and the known delivery to pass every check.
 
-### Record human rescue with a trusted driver
+### Record human rescue
 
 The supplied Codex driver is noninteractive and records `rescue: false`. If the
-evaluation allows human intervention, pass a trusted executable to `--driver`.
-Have the driver write a JSON object to the `--result` path supplied by the
-runner. The driver owns this file and records `"rescue": true` when a person
-steers or repairs the delivery after the attempt starts. It records
+evaluation allows human intervention, use a custom driver that can observe it.
+A custom driver runs on the host. The runner relies on it to keep solver access
+isolated and report intervention accurately.
+
+The driver writes a JSON object to the `--result` path supplied by the runner.
+It owns this file and records `"rescue": true` when a person steers the solver
+or repairs the delivery after the attempt starts. It records
 `"rescue": false` when it knows the attempt was unassisted and omits the field
 when rescue is unknown. Keep this evidence under the driver's control, outside
 the solver workspace. An assisted submission can pass every independent check
