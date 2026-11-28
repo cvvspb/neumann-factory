@@ -5,8 +5,8 @@
 
 ## 2. Run and report a batch
 
-- [ ] 2.1 Add the configurable parallel default and explicit job limit override. Apply the same limit to calibration and attempts, and preserve per-attempt isolation, timing, failure evidence and cleanup on interruption.
-- [ ] 2.2 Add the ordered batch summary and document how to register a case, tune the default and override the limit for one run.
+- [ ] 2.1 Add the configurable two-job default and explicit override. Apply one limit to calibration and attempts, and preserve per-attempt isolation, timing and failure evidence.
+- [ ] 2.2 Add the ordered batch summary and document how to register a case, tune or override the job limit, find saved evidence and recover an abandoned batch.
 - [ ] 2.3 Verify the configured default, serial override, overlapping attempts across cases and solvers, and isolation from failed calibration and interrupted work in fixtures.
-- [ ] 2.4 Compare serial and overlapping runs at different job limits. Record Docker allocation, peak memory, batch wall time and grading outcomes, then choose the initial default.
-- [ ] 2.5 Run an overlapping standalone and Factory comparison on the registered pilot with the configured default. Record actual sessions and grading evidence separately from fixture checks.
+- [ ] 2.4 Implement batch-owned scratch, container cleanup on exit and targeted recovery. Verify normal exit, failed and timed-out work, interruption, and a stopped batch with leftovers. Check that recovery preserves evidence and refuses to clean a running batch.
+- [ ] 2.5 Run an overlapping standalone and Factory comparison on the registered pilot at the two-job default. Record actual sessions, Docker allocation and grading evidence separately from fixture checks.

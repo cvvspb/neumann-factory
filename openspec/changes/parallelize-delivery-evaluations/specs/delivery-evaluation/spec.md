@@ -3,8 +3,8 @@
 ### Requirement: Bounded parallel comparison across cases
 
 The evaluation runner SHALL compare the same solvers across selected cases.
-Calibration and attempts SHALL share a configurable limit that defaults to
-parallel execution. A positive `--jobs` value SHALL override that limit for
+Calibration and attempts SHALL share one configurable limit with a shipped
+default of two jobs. A positive `--jobs` value SHALL override that limit for
 one invocation. The batch report SHALL record the effective limit and whether
 it came from configuration or an override.
 
@@ -16,10 +16,10 @@ it came from configuration or an override.
 
 #### Scenario: Ready attempts overlap across cases and solvers by default
 
-- **GIVEN** two calibrated cases, two selected solvers and a configured default of three jobs
-- **WHEN** the operator selects both cases without a jobs override and the first three attempts remain active
-- **THEN** both solvers can run on the first case while a solver runs on the second case
-- **AND** the fourth waits until a slot is free, even if another attempt on its case is still active
+- **GIVEN** two calibrated cases, two selected solvers and the shipped two-job default
+- **WHEN** one of two attempts on the first case finishes while the other is still active
+- **THEN** an attempt from the second case can take the free slot
+- **AND** at most two attempts are active
 - **AND** each attempt has its own checkout, writable resources and evidence
 - **AND** waiting and independent grading do not count against an attempt's solve budget
 
@@ -43,6 +43,32 @@ it came from configuration or an override.
 - **WHEN** the operator interrupts a batch with queued, active and completed attempts
 - **THEN** queued attempts do not launch and the runner stops its active processes and containers
 - **AND** completed attempt evidence is preserved and unfinished attempts cannot qualify as successful
+
+### Requirement: Batch-owned temporary resources
+
+The runner SHALL keep each batch's temporary host files in a batch-specific
+scratch directory and identify the Docker containers it creates for that
+batch. It SHALL clean up those resources on exit while preserving saved
+evidence. A stopped batch SHALL support repeatable recovery of resources left
+after an interrupted cleanup.
+
+#### Scenario: A batch exits after grading or failure
+
+- **WHEN** the batch finishes or exits after an error, timeout or catchable interruption
+- **THEN** the runner stops remaining workers and removes its containers and scratch
+- **AND** the batch report, captured evidence, pinned images and prepared sources are retained
+
+#### Scenario: A stopped batch has leftovers after a forced kill
+
+- **GIVEN** a stopped batch with leftover scratch or containers and a separate active batch
+- **WHEN** the operator requests cleanup of the stopped batch
+- **THEN** cleanup targets only resources owned by that batch and preserves both batches' evidence
+- **AND** if resource removal cannot be confirmed, cleanup reports what remains for a later retry
+
+#### Scenario: Recovery is requested for an active batch
+
+- **WHEN** an operator requests recovery for a batch with an active runner
+- **THEN** the operation leaves the batch's workers, containers and scratch intact
 
 ### Requirement: Independent case registration and batch evidence
 

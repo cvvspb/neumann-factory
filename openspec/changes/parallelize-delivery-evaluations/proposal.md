@@ -8,11 +8,13 @@ run independent attempts concurrently and register cases from different projects
 ## What Changes
 
 - Compare the selected solvers across multiple registered cases in parallel by
-  default. Make the default job limit configurable and allow an explicit
+  default. Start with a configurable limit of two jobs and allow an explicit
   `--jobs` override, including `--jobs 1` for sequential runs.
 - Let a case supply its own target, solver checks and independent grading recipe.
   Keep dispatch and the common grader usable across target projects.
 - Keep per-case comparison evidence and add a batch summary linking to it.
+- Give temporary resources batch ownership, clean them up on exit, and
+  provide targeted recovery for an abandoned batch.
 
 ## Capabilities
 

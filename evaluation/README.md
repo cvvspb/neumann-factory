@@ -1,16 +1,67 @@
 # Accepted delivery evaluation
 
-The host runner evaluates the Django slugify change from SWE-bench Lite
-(`django__django-12983`). It gives standalone Codex and one selected Factory
-revision one attempt each. Both receive the same brief, Django tree and Docker
-test environment. The runner calibrates the grader before offering the case,
-then saves the frozen patches, checks and comparison under an operator-selected
-evidence directory. The Factory revision selects the workflow and roles. The
-target is always Django commit `3bc4240d979812bd11365ede04c028ea13fdc8c6`.
-[Accepted design](../openspec/changes/archive/2026-11-28-evaluate-accepted-delivery/design.md) ·
-[Evaluation requirements](../openspec/specs/delivery-evaluation/spec.md) ·
+An evaluation compares how solvers deliver the same accepted change. The
+current runner executes one case and its solvers sequentially. The case shipped
+with the pilot is the Django slugify change from SWE-bench Lite.
 [Registered case](cases/django__django-12983/case.json) ·
-[SWE-bench Lite case](https://huggingface.co/datasets/SWE-bench/SWE-bench_Lite/viewer/default/test?row=45)
+[Evaluation requirements](../openspec/specs/delivery-evaluation/spec.md)
+
+## How an evaluation works
+
+1. Pick a case and the solvers to compare. The case pins the brief, starting
+   revision and Docker image. A selected Factory revision supplies the workflow
+   and roles.
+2. The runner checks that the private grading material is outside solver
+   access and calibrates the grader. The untouched target must fail the expected
+   check, and the reference fix must pass.
+3. Each solver gets its own fresh checkout, the same brief and public checks,
+   and up to 30 minutes to solve. Codex runs on the host. Docker provides the
+   pinned environment for setup, public checks and grading.
+4. The runner freezes the submitted patch, grades it in a fresh environment,
+   and saves the evidence. Primary success means passing all required checks
+   without human rescue. The report also shows elapsed time, usage and any
+   available cost.
+
+## Where the data lives
+
+| Data | Location | Retention |
+| --- | --- | --- |
+| Case definitions, briefs and grading inputs | `evaluation/cases/<case-id>/` | Versioned in Git |
+| Prepared target source | `evaluation/cases/<case-id>/source/` | Ignored by Git and reused across runs |
+| Pinned images | Local Docker daemon storage, inside the Docker VM when using Colima | Reused for future runs and regrades |
+| Solver checkouts, driver scratch and grader staging | Temporary directories within the run directory in the current pilot | Removed during normal teardown |
+| Setup, test and grading containers | Local Docker daemon storage | Temporary containers created by the host runner or its driver |
+| Saved submissions, reports and logs | `evaluation/results/<run-id>/` | Kept locally and ignored by Git |
+| Calibration, regrade and fixture output | `evaluation/results/checks/` | Kept locally and ignored by Git |
+
+Start with `comparison.md` for the results. The solver subdirectories contain
+`attempt.json`, grading evidence and the frozen `submission.patch`. The runner
+copies the Factory attempt's `.agent/runs/` records into its evidence. If the
+runner cannot freeze a submitted patch, it can retain the checkout as
+`uncaptured-workspace/` and note it in `attempt.json`.
+
+## Parallel batch defaults and cleanup
+
+The parallel runner described in the [accepted batch design](../openspec/changes/parallelize-delivery-evaluations/design.md)
+will start with **two jobs** across all selected cases and solvers. A slot can
+hold case calibration or one solver attempt through grading. Both solvers can
+therefore run on the same case, or the slots can serve different cases.
+`--jobs N` will override the configurable default for one run, and `--jobs 1`
+will run sequentially.
+
+For the first runs on the 16 GB development laptop, use the existing 4 GiB
+Colima memory allocation. Docker reports about 82 MB for the pinned local
+Django image, so about 100 MB is a reasonable image-size estimate for similarly
+small cases. Each case pins the image its dependencies require. Image size is
+a storage figure. The Colima allocation controls runtime memory.
+
+Batch scratch will live in `evaluation/results/<batch-id>/.scratch/`. The
+runner will label its Docker containers by batch, stop any remaining workers
+on exit, remove the batch's containers and then remove scratch. The reports
+and frozen submissions will stay in the batch directory. If a forced kill,
+reboot or Docker outage leaves temporary resources behind, the batch's cleanup
+operation will let the operator retry once the batch has stopped. Pinned
+images and prepared sources remain available for the next run.
 
 ## Prepare the case
 
@@ -78,18 +129,12 @@ python3 evaluation/delivery.py regrade "$CASE/case.json" "$RESULTS/checks/$RUN_I
   "$RUN/standalone/submission.patch"
 ```
 
-Each live eval has a new directory in ignored `evaluation/results/`. Its
-top-level `comparison.json` is the machine-readable record, and `comparison.md`
-shows primary outcomes, elapsed time, usage and available cost. Use the case
-manifest and the recorded timing basis when comparing runs. Keep calibration,
-regrade and fixture output under `evaluation/results/checks/`. Backfilled live
-runs keep their original comparison JSON and evidence archive in each run directory.
+The machine-readable equivalent of `comparison.md` is `comparison.json`.
+Use the case manifest and the recorded timing basis when comparing runs.
+Backfilled live runs keep their original comparison JSON and evidence archive.
 
-Factory workflow state stays in `.agent/runs/` in its own checkout. The
-evaluation runner copies the Factory attempt's records into its evidence.
-
-Open `attempt.json` for the requested
-and observed runtime details and the completion claim. `grade.json` maps the
+Open `attempt.json` for the requested and observed runtime details and the
+completion claim. `grade.json` maps the
 required outcomes to results with observations in `grader.stdout` and
 `grader.stderr`. An environment error leaves grading ungraded. Each
 `submission.patch` has a SHA-256 and case manifest in `submission.json`.
