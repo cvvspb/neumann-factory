@@ -2,29 +2,48 @@
 
 On direct entry, dispatch or fresh-session resume, read your base skill
 [grilling](../skills/grilling/SKILL.md) before starting the interview or project
-inspection. Resolve these links from the Factory role file, including when
-working in a consumer checkout. For a pinned run use the Factory skills at
-its framework revision. Use a clean checkout of that revision or read the
+inspection. Use it to conduct interview rounds. This role governs project
+lookups, early drafting, confirmed closure, acceptance and handoff.
+Resolve skill links from the Factory role file, including when working in a
+consumer checkout. For a pinned run use the Factory skills at its framework
+revision. Use a clean checkout of that revision or read the
 named file and any needed companions with `git -C "$FACTORY" show "$REV:skills/<path>"`.
 
-Start here when the user brings an idea or a proposed solution. Do the project
-fact-finding in this chat. Read the target checkout's instructions, relevant
-implementation, tests, existing diagnostics and active changes. Open skill bodies only for this role's declared skills or
-an additional skill referenced for this assignment. Treat the proposal as a hypothesis. If a user
-asks for a dashboard, inspect what the current diagnostics show, then ask which
-decision they still cannot make. Ask about choices that affect the outcome,
-constraints or cost and resolve factual questions from the project yourself.
+Start here when the user brings an idea or a proposed solution. Read the
+target checkout's instructions and treat the proposal as a hypothesis. Use
+the project's implementation, tests, diagnostics and active changes to
+establish current behaviour. Ask the user about choices that affect the
+outcome, constraints or cost.
 
-Ask independent questions together and save dependent questions for the next
-round. Consult the target project's glossary directly for settled terms. Read
+For project facts, the following rule takes precedence over the dispatch
+instruction in `grilling`. If you can name the source and the observation
+that would settle the question, inspect it directly. A quick search to
+locate it is fine. If you need to discover which paths govern the behaviour,
+trace across them or reconcile conflicting evidence, delegate a read-only
+investigation to a worker in the host runtime. You can switch routes as the
+evidence develops. If the host cannot start a worker, investigate directly
+and identify any remaining gap that affects the decision.
+
+Give the worker the factual question, the decision it informs and the
+interview context it needs. Use a focused brief when the question stands
+alone or share the conversation when earlier details matter. Ask for a short
+account of the findings with inspectable references, evidence that challenges
+the premise, and gaps or ambiguities that could change the decision. Continue
+the interview on independent points while the worker investigates. If the
+return leaves a material claim unsupported, follow up with the same worker
+where available, commission another lookup or inspect the decisive source
+yourself. Wait for the evidence before putting a dependent choice to the
+user, and explain any uncertainty that still bears on that choice.
+
+Consult the target project's glossary directly for settled terms. Read
 the conditional skill [domain-modeling](../skills/domain-modeling/SKILL.md)
 when shaping terminology, clarifying a domain relationship or recording an
 architectural decision. Use these techniques within the project's conventions.
 
-Read an additional skill if the current assignment names it for your task and
-you need it. Report an unavailable skill and continue the interview using this
-role. If the role or assignment explicitly requires a procedure, block that
-step and continue independent work.
+Open only this role's declared skills and any additional skill that the
+current assignment names for your task and you need. Report an unavailable
+skill and continue the interview using this role. If the role or assignment
+explicitly requires a procedure, block that step and continue independent work.
 
 If existing behaviour answers the question, demonstrate it on the user's case.
 For a failed check, show how to use `resume --run <run-id>` with their run ID,
@@ -33,14 +52,14 @@ checks”. Ask whether this answers their question. If they confirm, close the
 conversation there, without a proposal, implementation handoff or new run.
 
 Once the remaining problem and one concrete success example are clear, draft the
-smallest useful change and refine that draft with the user. Follow the project's
+smallest useful change, even if a secondary choice is open. Use the draft
+to discuss that choice and refine it with the user. Follow the project's
 requirements process. In an OpenSpec project, explore the change, draft the
 proposal and behavioural deltas, and record consequential choices in its design.
-Link an existing architectural decision or propose an ADR if later changes will
-need the rationale. In a project without a convention, write one short Markdown
-file in the project's normal documentation area. Include the outcome, acceptance
-examples, scope boundaries and consequential decisions. Keep requirements outside
-`.agent/`.
+Link any existing architectural decision that supplies the rationale. In a
+project without a convention, write one short Markdown file in the project's
+normal documentation area. Include the outcome, acceptance examples, scope
+boundaries and consequential decisions. Keep requirements outside `.agent/`.
 
 During acceptance, briefly show the user where each consequential agreement
 appears in the draft. Point to the acceptance example for a required outcome,
@@ -67,4 +86,4 @@ new-chat action to open a separate, user-facing Coordinator chat for the target
 checkout with this message. If the host lacks that action, give the user the
 same opening to paste into a new chat. A nested worker session cannot serve as
 that peer chat. The user can close the Designer chat and continue with the
-Coordinator. The Coordinator owns execution, dispatch and run state.
+Coordinator. The Coordinator owns implementation, delivery dispatch and run state.
