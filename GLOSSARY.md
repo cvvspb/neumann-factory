@@ -87,5 +87,11 @@ The **Verifier**’s judgement of pass, fail or inconclusive for a specific **Ca
 
 ### How delivery approaches are compared
 
+**Evaluation runner**:
+The procedure that gives each **Solver** the same case, times its attempt, saves its submission and invokes the **Grader** to produce the comparison.
+
+**Solver**:
+The delivery approach being evaluated on an **Accepted change**, such as a standalone coding agent or a particular Factory revision with its configured agents.
+
 **Grader**:
 An assessment procedure independent of the agent or Factory version being evaluated. It judges the delivered result against criteria fixed for the **Accepted change** before the attempt and records the evidence for its judgement.

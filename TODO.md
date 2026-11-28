@@ -28,6 +28,7 @@ These are triggers for reconsideration, not a roadmap to implement after v0.2.
 | Continuous observer or automatic actions | Advisory findings are demonstrably accurate and allowed actions can be bounded. |
 | Observer calibration / false positives / framing comparisons | The advisory observer is useful enough to consider broader authority. One demonstration is not calibration. |
 | Automatic prompt/playbook optimisation | Recurring failure classes and representative independent evaluations exist. |
+| Code quality in delivery evaluations | Revisit after the first correctness comparison, using two passing submissions to identify a quality difference worth measuring. |
 | Standing Researcher role | A second role needs delegated project research, or repeated failures show the need for standing worker instructions. |
 | Provider adapters or model routing | A second actual runtime is needed after the first route works. |
 | Embeddings, context scoring, memory retrieval | Direct references cannot resolve a concrete retrieval failure. |
