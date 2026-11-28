@@ -48,6 +48,7 @@ CRITERIA = {
     "preserve_existing_text_behavior": list(REGRESSIONS),
 }
 INITIALIZE = """git config --global --add safe.directory /target-source
+git config --global --add safe.directory /target-source/.git
 prepare() {
     git init -q "$1"
     git -C "$1" fetch -q --depth=1 --no-tags --no-write-fetch-head file:///target-source "$2"
@@ -274,11 +275,7 @@ def docker(case, folder, basename, script, mounts, timeout, *args, as_host_user=
 
 def prepare(case, workspace, folder):
     workspace.mkdir()
-    script = (
-        "git config --global --add safe.directory /target-source/.git\n"
-        + INITIALIZE + 'prepare /workspace "$1"'
-    )
-    result = docker(case, folder, "prepare", script,
+    result = docker(case, folder, "prepare", INITIALIZE + 'prepare /workspace "$1"',
                     bind(workspace, "/workspace", readonly=False), SETUP_SECONDS,
                     TARGET, as_host_user=True)
     write_json(folder / "prepare.json", result)
