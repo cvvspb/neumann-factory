@@ -15,9 +15,10 @@ permanent observer or automatic policy updates. Record justified future work in
 `TODO.md` with a trigger.
 
 Preserve unrelated work. Never move project requirements into `.agent/`.
-Execution records belong in ignored `.agent/runs/`. Only the coordinator writes
-run state; agents return isolated reports. Reports are claims, captured commands
-are evidence. Do not weaken acceptance to get a pass.
+Factory workflow records belong in ignored `.agent/runs/`. Only the coordinator
+writes run state, and agents return isolated reports. Keep evaluation results in
+ignored `evaluation/results/`. Reports are claims. Captured commands are evidence.
+Do not weaken acceptance to get a pass.
 
 Run `python3 -m unittest discover -s tests -v` for helper changes. Use temporary
 Git repositories. Document actual sessions separately from fixture checks.

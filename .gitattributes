@@ -1,0 +1,3 @@
+# Preserve benchmark bytes, including patch context and upstream whitespace.
+evaluation/cases/**/*.patch -text whitespace=-blank-at-eol
+evaluation/cases/**/accepted-brief.md -text whitespace=-blank-at-eol

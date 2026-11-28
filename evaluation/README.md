@@ -9,73 +9,43 @@ evidence directory. The Factory revision selects the workflow and roles. The
 target is always Django commit `3bc4240d979812bd11365ede04c028ea13fdc8c6`.
 [Accepted design](../openspec/changes/archive/2026-11-28-evaluate-accepted-delivery/design.md) ·
 [Evaluation requirements](../openspec/specs/delivery-evaluation/spec.md) ·
+[Registered case](cases/django__django-12983/case.json) ·
 [SWE-bench Lite case](https://huggingface.co/datasets/SWE-bench/SWE-bench_Lite/viewer/default/test?row=45)
 
 ## Prepare the case
 
-Run from a terminal with Python 3.10+, Git, Docker access and an installed,
-signed-in Codex CLI. The supplied driver uses the Codex permission profile and
-was exercised with macOS Seatbelt and Colima. Keep the case inputs and output
-under a host directory the Docker daemon can bind mount. On Colima that can be
-the repository's ignored run directory under your home directory.
+The [case registry](cases/) has one versioned directory per case. The Django
+manifest records its provenance, source revision, platform and image ID. Its
+directory also holds the exact brief, held-out test patch and reference patch.
+The runner checks the pinned patch hashes and gives each solver the brief and a
+fresh target checkout.
+
+Run from the repository root with Python 3.10+, Git, Docker and an installed,
+signed-in Codex CLI. The bundled driver was exercised with macOS Seatbelt and
+Colima. Docker needs access to the host path containing the checkout. Prepare
+the ignored source directory once if you do not have it yet.
 
 ```sh
+CASE="$PWD/evaluation/cases/django__django-12983"
+case_field() {
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' \
+    "$CASE/case.json" "$1"
+}
 docker info --format '{{.ServerVersion}} {{.OSType}} {{.Architecture}}'
-ROOT="$PWD/.agent/runs/delivery-evaluation-pilot"
-PLATFORM=linux/arm64
-mkdir -p "$ROOT/case/source"
-git -C "$ROOT/case/source" init
-git -C "$ROOT/case/source" fetch --depth=1 https://github.com/django/django.git \
-  3bc4240d979812bd11365ede04c028ea13fdc8c6
-git -C "$ROOT/case/source" checkout --detach FETCH_HEAD
-docker build --platform "$PLATFORM" --iidfile "$ROOT/case/image-id" \
-  -f evaluation/Dockerfile.django evaluation
+mkdir -p "$CASE/source"
+git -C "$CASE/source" init
+git -C "$CASE/source" fetch --depth=1 "$(case_field target_repository)" "$(case_field target_commit)"
+git -C "$CASE/source" checkout --detach FETCH_HEAD
+docker image inspect "$(case_field image)" --format '{{.Id}} {{.Os}}/{{.Architecture}}'
 ```
 
-Use `linux/amd64` when it is the chosen Docker platform. Keep the recorded image
-ID for repeat comparisons and regrades. A rebuilt image with a different ID
-defines a different environment. The image build context contains only Factory
-evaluation files. Django and its test and reference patches are supplied later.
-
-Download the dataset row into the operator-only case directory. Extract the
-issue into `accepted-brief.md` and include the accepted interior behaviour.
-Preserve the exact dataset patch bytes. The runner verifies the two patch
-hashes.
+Use the original image ID for repeat comparisons and regrades. A rebuild with a
+different ID defines a different environment and needs a separate case manifest.
+The [Dockerfile](Dockerfile.django) sets up Python, Git and dependencies. Build
+from standard input to keep the build context empty.
 
 ```sh
-curl --fail --silent --show-error --get \
-  'https://datasets-server.huggingface.co/rows' \
-  --data-urlencode 'dataset=SWE-bench/SWE-bench_Lite' \
-  --data-urlencode 'config=default' --data-urlencode 'split=test' \
-  --data-urlencode 'offset=45' --data-urlencode 'length=1' \
-  --output "$ROOT/case/dataset-row.json"
-IMAGE=$(docker image inspect "$(cat "$ROOT/case/image-id")" --format '{{.Id}}')
-python3 - "$ROOT/case" "$IMAGE" "$PLATFORM" <<'PY'
-import json
-from pathlib import Path
-import sys
-
-case, image, platform = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-row = json.loads((case / "dataset-row.json").read_bytes())["rows"][0]["row"]
-if (row["instance_id"], row["base_commit"]) != (
-    "django__django-12983", "3bc4240d979812bd11365ede04c028ea13fdc8c6"
-):
-    raise SystemExit("Locate the pinned case by instance ID in SWE-bench Lite.")
-brief = row["problem_statement"].split("\u200bPR", 1)[0].strip()
-(case / "accepted-brief.md").write_text(
-    "# Django slugify\n\n" + brief + "\n\n"
-    "Leading and trailing dashes and underscores should be stripped. "
-    "Preserve the existing behavior of separators inside a slug.\n",
-    encoding="utf-8",
-)
-(case / "held-out.patch").write_bytes(row["test_patch"].encode())
-(case / "reference.patch").write_bytes(row["patch"].encode())
-(case / "case.json").write_text(json.dumps({
-    "target_source": "source", "brief": "accepted-brief.md",
-    "test_patch": "held-out.patch", "reference_patch": "reference.patch",
-    "image": image, "platform": platform,
-}, indent=2) + "\n")
-PY
+docker build --platform "$(case_field platform)" - < evaluation/Dockerfile.django
 ```
 
 ## Compare and regrade
@@ -95,16 +65,30 @@ disabled.
 ```sh
 codex login status
 export NEUMANN_EVAL_MODEL=gpt-6.2-sol NEUMANN_EVAL_EFFORT=high
+CASE="$PWD/evaluation/cases/django__django-12983"
+RESULTS="$PWD/evaluation/results"
 FACTORY_REV=$(git rev-parse HEAD)
-python3 evaluation/delivery.py compare "$ROOT/case/case.json" "$ROOT/live" \
+RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)"
+RUN="$RESULTS/$RUN_ID"
+mkdir -p "$RESULTS/checks"
+python3 evaluation/delivery.py compare "$CASE/case.json" "$RUN" \
   --driver evaluation/codex_solver.py --factory-repo "$PWD" \
   --factory-revision "$FACTORY_REV"
-python3 evaluation/delivery.py regrade "$ROOT/case/case.json" "$ROOT/regrade" \
-  "$ROOT/live/standalone/submission.patch"
+python3 evaluation/delivery.py regrade "$CASE/case.json" "$RESULTS/checks/$RUN_ID-regrade" \
+  "$RUN/standalone/submission.patch"
 ```
 
-The evidence directory must be new. `comparison.md` gives primary outcomes,
-elapsed time, usage and available cost. Open `attempt.json` for the requested
+Each live eval has a new directory in ignored `evaluation/results/`. Its
+top-level `comparison.json` is the machine-readable record, and `comparison.md`
+shows primary outcomes, elapsed time, usage and available cost. Use the case
+manifest and the recorded timing basis when comparing runs. Keep calibration,
+regrade and fixture output under `evaluation/results/checks/`. Backfilled live
+runs keep their original comparison JSON and evidence archive in each run directory.
+
+Factory workflow state stays in `.agent/runs/` in its own checkout. The
+evaluation runner copies the Factory attempt's records into its evidence.
+
+Open `attempt.json` for the requested
 and observed runtime details and the completion claim. `grade.json` maps the
 required outcomes to results with observations in `grader.stdout` and
 `grader.stderr`. An environment error leaves grading ungraded. Each
@@ -155,7 +139,7 @@ A comparison of two Factory revisions uses the same case and grader. Select two
 distinct revisions from the same Factory Git repository.
 
 ```sh
-python3 evaluation/delivery.py compare "$ROOT/case/case.json" "$ROOT/factory-pair" \
+python3 evaluation/delivery.py compare "$CASE/case.json" "$RESULTS/$RUN_ID-factory-pair" \
   --driver evaluation/codex_solver.py --factory-repo "$PWD" --factory-only \
   --factory-revision REVISION_A --factory-revision REVISION_B
 ```

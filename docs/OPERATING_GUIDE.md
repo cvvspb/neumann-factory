@@ -2,7 +2,7 @@
 
 `neumann-factory` coordinates local software changes across projects. Project requirements, decisions and lessons stay
 in their authoritative documents; `.agent/project.json` only references them.
-Execution records live in each checkout's ignored `.agent/runs/` directory.
+Factory workflow records live in each checkout's ignored `.agent/runs/` directory.
 
 Requires Python 3.10+, Git, and macOS or Linux (POSIX file locks/process groups).
 The Python helper uses the standard library. Use an installed agent runtime to

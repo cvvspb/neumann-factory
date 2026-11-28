@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 /.agent/runs/
 /node_modules/
+/evaluation/cases/*/source/
+/evaluation/results/

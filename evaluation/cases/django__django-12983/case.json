@@ -1,0 +1,16 @@
+{
+  "case": "django__django-12983",
+  "title": "Strip edge separators from Django slugs",
+  "provenance": {
+    "dataset": "SWE-bench Lite",
+    "split": "test"
+  },
+  "target_repository": "https://github.com/django/django.git",
+  "target_commit": "3bc4240d979812bd11365ede04c028ea13fdc8c6",
+  "target_source": "source",
+  "brief": "accepted-brief.md",
+  "test_patch": "held-out.patch",
+  "reference_patch": "reference.patch",
+  "image": "sha256:08310b676e7466f24cb2589a099e13b98e476601095fbf00f5ffaf0201be9677",
+  "platform": "linux/arm64"
+}
