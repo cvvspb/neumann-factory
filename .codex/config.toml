@@ -1,0 +1,7 @@
+default_permissions = "factory-git"
+
+[permissions.factory-git]
+extends = ":workspace"
+
+[permissions.factory-git.filesystem]
+"~/Projects/neumann-factory/.git" = "write"

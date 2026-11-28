@@ -84,3 +84,8 @@ A passing **Captured check** that still counts towards completion. Its recorded 
 
 **Verifier verdict**:
 The **Verifier**’s judgement of pass, fail or inconclusive for a specific **Candidate** and its **Accepted inputs**. Completion requires a pass with no blocking omissions, and the latest result for every **Required check** must be cited and count as **Eligible evidence**.
+
+### How delivery approaches are compared
+
+**Grader**:
+An assessment procedure independent of the agent or Factory version being evaluated. It judges the delivered result against criteria fixed for the **Accepted change** before the attempt and records the evidence for its judgement.
