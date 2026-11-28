@@ -2,8 +2,7 @@
 
 ## Roadmap
 
-The minimal OpenSpec evaluation pilot (`evaluate-accepted-delivery`)
-is in delivery and is the **only active priority**.
+The [minimal OpenSpec evaluation pilot](openspec/changes/archive/2026-11-28-evaluate-accepted-delivery/tasks.md) is complete.
 
 1. **Build a minimal evaluation.** Run one accepted task with the Factory and
    standalone Codex. Save both submissions and make them regradable with one

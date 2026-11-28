@@ -4,7 +4,7 @@
   "framework_ref": "9fe8700835877ed0792ddcccb17b3c0d964b74ce",
   "documents": {
     "requirements": [
-      "openspec/changes/evaluate-accepted-delivery/specs/delivery-evaluation/spec.md"
+      "openspec/specs/delivery-evaluation/spec.md"
     ],
     "architecture": [
       "docs/OPERATING_GUIDE.md"
@@ -36,7 +36,9 @@
         "pnpm",
         "spec",
         "validate",
-        "evaluate-accepted-delivery",
+        "delivery-evaluation",
+        "--type",
+        "spec",
         "--strict"
       ],
       "cwd": ".",

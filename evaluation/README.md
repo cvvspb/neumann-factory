@@ -7,7 +7,8 @@ test environment. The runner calibrates the grader before offering the case,
 then saves the frozen patches, checks and comparison under an operator-selected
 evidence directory. The Factory revision selects the workflow and roles. The
 target is always Django commit `3bc4240d979812bd11365ede04c028ea13fdc8c6`.
-[Accepted design](../openspec/changes/evaluate-accepted-delivery/design.md) ·
+[Accepted design](../openspec/changes/archive/2026-11-28-evaluate-accepted-delivery/design.md) ·
+[Evaluation requirements](../openspec/specs/delivery-evaluation/spec.md) ·
 [SWE-bench Lite case](https://huggingface.co/datasets/SWE-bench/SWE-bench_Lite/viewer/default/test?row=45)
 
 ## Prepare the case
