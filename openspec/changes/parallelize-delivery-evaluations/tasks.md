@@ -5,8 +5,8 @@
 
 ## 2. Run and report a batch
 
-- [ ] 2.1 Add automatic Docker-memory sizing and the explicit job limit override. Bound Docker work, including calibration, and preserve per-attempt isolation, timing, failure evidence and cleanup on interruption.
-- [ ] 2.2 Add the ordered batch summary and document how to register a case, inspect the effective limit and set an override.
-- [ ] 2.3 Verify the automatic limit, serial override, overlapping attempts across cases and solvers, and isolation from failed calibration and interrupted work in fixtures.
-- [ ] 2.4 Measure Docker memory peaks in setup, public checks and grading, both serially and under overlap. Record the VM allocation and grading outcomes. Use the observations to set the initial reservation and headroom.
-- [ ] 2.5 Run an overlapping standalone and Factory comparison on the registered pilot with the measured defaults. Record actual sessions and grading evidence separately from fixture checks.
+- [ ] 2.1 Add the configurable parallel default and explicit job limit override. Apply the same limit to calibration and attempts, and preserve per-attempt isolation, timing, failure evidence and cleanup on interruption.
+- [ ] 2.2 Add the ordered batch summary and document how to register a case, tune the default and override the limit for one run.
+- [ ] 2.3 Verify the configured default, serial override, overlapping attempts across cases and solvers, and isolation from failed calibration and interrupted work in fixtures.
+- [ ] 2.4 Compare serial and overlapping runs at different job limits. Record Docker allocation, peak memory, batch wall time and grading outcomes, then choose the initial default.
+- [ ] 2.5 Run an overlapping standalone and Factory comparison on the registered pilot with the configured default. Record actual sessions and grading evidence separately from fixture checks.

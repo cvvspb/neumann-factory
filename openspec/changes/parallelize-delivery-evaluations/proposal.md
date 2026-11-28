@@ -8,9 +8,8 @@ run independent attempts concurrently and register cases from different projects
 ## What Changes
 
 - Compare the selected solvers across multiple registered cases in parallel by
-  default. Size the default from Docker memory, measured headroom and the
-  largest selected case reservation. Allow `--jobs 1` for sequential runs and
-  higher explicit limits.
+  default. Make the default job limit configurable and allow an explicit
+  `--jobs` override, including `--jobs 1` for sequential runs.
 - Let a case supply its own target, solver checks and independent grading recipe.
   Keep dispatch and the common grader usable across target projects.
 - Keep per-case comparison evidence and add a batch summary linking to it.

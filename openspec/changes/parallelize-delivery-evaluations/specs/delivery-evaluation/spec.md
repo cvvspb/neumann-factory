@@ -2,22 +2,21 @@
 
 ### Requirement: Bounded parallel comparison across cases
 
-The evaluation runner SHALL compare the same solvers across selected cases,
-defaulting to parallel execution when work and Docker capacity allow. It SHALL
-size the shared calibration and attempt limit from Docker memory, measured
-headroom and the largest eligible case reservation. It SHALL accept a positive
-`--jobs` override and record the effective limit and its basis.
+The evaluation runner SHALL compare the same solvers across selected cases.
+Calibration and attempts SHALL share a configurable limit that defaults to
+parallel execution. A positive `--jobs` value SHALL override that limit for
+one invocation. The batch report SHALL record the effective limit and whether
+it came from configuration or an override.
 
-#### Scenario: Different cases reserve different amounts of memory
+#### Scenario: The operator tunes the default for a different workload
 
-- **GIVEN** six GiB of Docker memory, two GiB of headroom established during validation, and selected cases that reserve one and two GiB
-- **WHEN** the operator selects both cases without a jobs override
-- **THEN** the runner uses the two GiB reservation to set a limit of two
-- **AND** the batch report records the Docker memory, headroom and reservation used
+- **GIVEN** the operator updates the configured default for a changed set of cases
+- **WHEN** a batch starts without a jobs override
+- **THEN** it uses the new configured limit
 
 #### Scenario: Ready attempts overlap across cases and solvers by default
 
-- **GIVEN** two calibrated cases, two selected solvers and an automatic limit of three based on Docker memory and the case reservations
+- **GIVEN** two calibrated cases, two selected solvers and a configured default of three jobs
 - **WHEN** the operator selects both cases without a jobs override and the first three attempts remain active
 - **THEN** both solvers can run on the first case while a solver runs on the second case
 - **AND** the fourth waits until a slot is free, even if another attempt on its case is still active
