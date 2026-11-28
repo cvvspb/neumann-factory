@@ -91,6 +91,9 @@ class EvaluationError(Exception):
     pass
 
 
+EVALUATION_FAILURES = (OSError, EvaluationError, ValueError, subprocess.TimeoutExpired)
+
+
 def require(condition, message):
     if not condition:
         raise EvaluationError(message)
@@ -560,8 +563,15 @@ def comparison_summary(result):
     lines = [
         "# Django delivery comparison", "",
         f"Target revision `{TARGET}`", "",
-        f"Docker environment `{result['case']['image_id']}` ({result['case']['platform']})", "",
     ]
+    if result.get("status") == "ungraded":
+        return "\n".join(lines + [
+            f"Evaluation error: {human(result['error'])}", "",
+            "The delivery outcome is ungraded. No solver attempts started.", "",
+        ])
+    lines.extend([
+        f"Docker environment `{result['case']['image_id']}` ({result['case']['platform']})", "",
+    ])
     if result.get("exclusion"):
         return "\n".join(lines + [f"Case excluded. {result['exclusion']}", ""])
     if not result["calibration"]["passed"]:
@@ -621,6 +631,25 @@ def regrade(case, folder, path):
     return grade(case, patch, folder)
 
 
+def write_setup_error(command, folder, error):
+    result = {
+        "case": None, "status": "ungraded", "error": str(error),
+        "criteria": dict.fromkeys(CRITERIA, "ungraded"),
+    }
+    if command == "compare":
+        result["attempts"] = []
+        write_json(folder / "comparison.json", result)
+        (folder / "comparison.md").write_text(comparison_summary(result))
+    elif command == "calibrate":
+        write_json(folder / "calibration.json", result | {
+            "passed": False, "baseline": "ungraded", "reference": "ungraded",
+        })
+    else:
+        write_json(folder / "grade.json", result | {
+            "checks": read_checks(""), "process": None, "submission_sha256": None,
+        })
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -639,7 +668,11 @@ def main():
     try:
         folder = args.output.resolve()
         folder.mkdir(mode=0o700)
-        case = Case(args.case.resolve())
+        try:
+            case = Case(args.case.resolve())
+        except EVALUATION_FAILURES as exc:
+            write_setup_error(args.command, folder, exc)
+            raise
         if args.command == "calibrate":
             passed = calibrate(case, folder)["passed"]
         elif args.command == "compare":
@@ -647,7 +680,7 @@ def main():
                              args.factory_revision, args.factory_only)
         else:
             passed = regrade(case, folder, args.submission.resolve())["status"] != "ungraded"
-    except (OSError, EvaluationError, ValueError, subprocess.TimeoutExpired) as exc:
+    except EVALUATION_FAILURES as exc:
         print(f"Evaluation error: {exc}", file=sys.stderr)
         return 2
     print(folder)

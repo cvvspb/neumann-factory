@@ -112,11 +112,32 @@ Regrading checks both and invokes Docker with no model call. Codex CLI usage
 comes from the outer session's reported counters. Independent worker totals,
 billing and exact model identity stay unknown when the runtime omits them.
 
+If case setup fails, the command exits with status 2 and records the error in
+the new evidence directory before any solver or grader starts. Compare writes
+`comparison.json` and `comparison.md` with an ungraded outcome and no attempts.
+Calibrate writes `calibration.json` and regrade writes `grade.json`, each with
+all criteria marked ungraded.
+
 The grader runs the official patched slugify test and 15 existing regression
 tests from a fresh Django checkout. It imports Django from a separate checkout
 containing the submission and records the observed values from two interior
 separator examples. Calibration requires the unmodified pin to fail the edge
 stripping check and the known delivery to pass every check.
+
+### Record human rescue with a trusted driver
+
+The supplied Codex driver is noninteractive and records `rescue: false`. If the
+evaluation allows human intervention, pass a trusted executable to `--driver`.
+Have the driver write a JSON object to the `--result` path supplied by the
+runner. The driver owns this file and records `"rescue": true` when a person
+steers or repairs the delivery after the attempt starts. It records
+`"rescue": false` when it knows the attempt was unassisted and omits the field
+when rescue is unknown. Keep this evidence under the driver's control, outside
+the solver workspace. An assisted submission can pass every independent check
+and has `primary_success: false`. A separate assisted-delivery fixture exercised
+that outcome without a model session.
+
+### Compare two Factory revisions
 
 A comparison of two Factory revisions uses the same case and grader. Select two
 distinct revisions from the same Factory Git repository.

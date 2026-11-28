@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 from pathlib import Path
 import shutil
@@ -150,6 +152,66 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(set(result["criteria"].values()), {"ungraded"})
         self.assertEqual(result["process"]["error"], "Docker unavailable")
         self.assertTrue((self.root / "docker-error/grade.json").is_file())
+
+    def test_cli_saves_ungraded_evidence_when_pinned_image_inspection_fails(self):
+        case_path = self.root / "case.json"
+        self.write("brief.md", b"accepted brief", self.root)
+        self.write("test.patch", b"official tests", self.root)
+        self.write("reference.patch", b"known fix", self.root)
+        image = "sha256:" + "a" * 64
+        delivery.write_json(case_path, {
+            "target_source": "target", "brief": "brief.md", "test_patch": "test.patch",
+            "reference_patch": "reference.patch", "image": image, "platform": "linux/arm64",
+        })
+        run = subprocess.run
+
+        def run_with_missing_image(argv, **kwargs):
+            if argv == ["docker", "image", "inspect", image]:
+                return subprocess.CompletedProcess(argv, 1, b"", b"fixture image unavailable\n")
+            return run(argv, **kwargs)
+
+        commands = {
+            "compare": ("comparison.json", ["--driver", "unused-driver", "--factory-repo",
+                                            str(self.repo), "--factory-revision", self.pin]),
+            "calibrate": ("calibration.json", []),
+            "regrade": ("grade.json", [str(self.root / "unused-submission.patch")]),
+        }
+        error = "Cannot inspect pinned Docker image: fixture image unavailable"
+        with (
+            patch.object(delivery, "TARGET", self.pin),
+            patch.object(delivery, "OFFICIAL_TEST_SHA256", delivery.sha256(b"official tests")),
+            patch.object(delivery, "REFERENCE_SHA256", delivery.sha256(b"known fix")),
+            patch.object(subprocess, "run", side_effect=run_with_missing_image),
+        ):
+            for command, (artifact, options) in commands.items():
+                with self.subTest(command=command):
+                    output = self.root / command
+                    argv = ["delivery.py", command, str(case_path), str(output), *options]
+                    with patch.object(sys, "argv", argv), redirect_stderr(StringIO()) as stderr:
+                        self.assertEqual(delivery.main(), 2)
+                    self.assertEqual(stderr.getvalue(), f"Evaluation error: {error}\n")
+                    result = delivery.read_json(output / artifact)
+                    self.assertEqual(result["error"], error)
+                    self.assertEqual(result["status"], "ungraded")
+                    self.assertEqual(result["criteria"], dict.fromkeys(delivery.CRITERIA, "ungraded"))
+                    filenames = {entry.name for entry in output.iterdir()}
+                    if command == "compare":
+                        self.assertEqual(result["attempts"], [])
+                        summary = (output / "comparison.md").read_text()
+                        self.assertIn(error, summary)
+                        self.assertIn("ungraded", summary)
+                        self.assertEqual(filenames, {artifact, "comparison.md"})
+                    else:
+                        self.assertEqual(filenames, {artifact})
+
+                    for name in filenames:
+                        (output / name).write_bytes(b"retained evidence\n")
+                    with patch.object(sys, "argv", argv), redirect_stderr(StringIO()) as stderr:
+                        self.assertEqual(delivery.main(), 2)
+                    self.assertIn(str(output), stderr.getvalue())
+                    self.assertEqual({entry.name for entry in output.iterdir()}, filenames)
+                    for name in filenames:
+                        self.assertEqual((output / name).read_bytes(), b"retained evidence\n")
 
     def test_regrade_checks_manifest_and_frozen_digest_before_grading(self):
         case = SimpleNamespace(manifest={"case": "fixture", "image_id": "pinned-image"})
