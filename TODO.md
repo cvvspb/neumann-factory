@@ -6,6 +6,11 @@ Add a checkbox with the next `NF-` number and a short description of the problem
 If an issue becomes an OpenSpec change, add its change ID here and track delivery
 in that change's `tasks.md`. Tick the box when the issue is resolved.
 
+- [ ] **NF-3 — Choose the model for each Factory role.** Each role has a default
+  model. For a given run, the user can override any role’s model independently.
+  For example, they can select a different Builder model and use the default
+  Verifier model.
+
 ## Resolved issues
 
 - [x] **NF-1 — Trim repeated interview instructions in the Designer role.** The grilling skill owns interview rounds. The Designer owns early drafting, acceptance and handoff.
@@ -23,7 +28,6 @@ These are triggers for reconsideration, not a roadmap to implement after v0.2.
 | Continuous observer or automatic actions | Advisory findings are demonstrably accurate and allowed actions can be bounded. |
 | Observer calibration / false positives / framing comparisons | The advisory observer is useful enough to consider broader authority. One demonstration is not calibration. |
 | Automatic prompt/playbook optimisation | Recurring failure classes and representative independent evaluations exist. |
-| Choose the model for each factory role | Shape this after the tracing boundary is agreed. A user should be able to switch the Builder's model while keeping the Verifier's choice and both roles' responsibilities intact. |
 | Standing Researcher role | A second role needs delegated project research, or repeated failures show the need for standing worker instructions. |
 | Provider adapters or model routing | A second actual runtime is needed after the first route works. |
 | Embeddings, context scoring, memory retrieval | Direct references cannot resolve a concrete retrieval failure. |
