@@ -10,13 +10,13 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
   The rule about grouping independent questions appears in both the role and
   its base skill. The role also tells the Designer twice to look up project
   facts. Preserve the early-draft rule once the problem and one success
-  example are clear. NF-2 tracks who performs the lookup.
+  example are clear. Tracked with NF-2 in [route-designer-lookups](openspec/changes/route-designer-lookups/proposal.md).
   [Designer role](roles/designer.md) · [Grilling skill](skills/grilling/SKILL.md)
 
 - [ ] **NF-2 — Decide who looks up project facts during a Designer interview.**
   The Factory asks the Designer to investigate in the current chat. The
   grilling skill delegates the lookup to a fresh subagent and continues with
-  independent questions. Decide which approach the Designer should use.
+  independent questions. See [route-designer-lookups](openspec/changes/route-designer-lookups/proposal.md).
 
 ## Deferred work
 
