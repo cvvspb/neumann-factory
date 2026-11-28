@@ -78,6 +78,191 @@ The [completed local demonstration](DEMONSTRATION.md) records the actual
 fresh builder, observer, coordinator-resume and verifier sessions, acceptance
 result and remaining real-project attachment step.
 
+## Run independent changes in parallel
+
+Assign a Coordinator, run ID and unique change slug to each accepted change. From
+the target project's primary checkout, use Git history to select an explicit base
+commit containing the accepted inputs and the project attachment. Record the base
+commit, accepted project commit, shared target branch, feature branch and
+worktree path. The base can be newer than acceptance if the selected files still
+match their accepted revision.
+
+For any target project, add the exact root-anchored `/.worktrees/` line to
+`.gitignore` in its primary checkout before creating a default worktree. Preserve
+other ignore rules and commit the intended setup. In this example, set `PRIMARY`
+to the absolute primary checkout root, `BASE_COMMIT` to the full recorded base
+commit ID and `CHANGE_SLUG` to a single lowercase slug using letters, digits
+and hyphens.
+
+```sh
+(
+  set -eu
+  cd "$PRIMARY"
+  grep -Fxq '/.worktrees/' .gitignore
+  git check-ignore -q -- ".worktrees/$CHANGE_SLUG/"
+  git worktree add -b "codex/$CHANGE_SLUG" \
+    "$PRIMARY/.worktrees/$CHANGE_SLUG" "$BASE_COMMIT"
+)
+```
+
+When project tooling cannot exclude `.worktrees/`, choose an unused absolute
+`WORKTREE_PATH` outside the primary checkout. From the primary checkout use
+`git -C "$PRIMARY" worktree add -b "codex/$CHANGE_SLUG" "$WORKTREE_PATH" "$BASE_COMMIT"`.
+Record the chosen path once and use it throughout the run.
+
+Set `PROJECT` to the feature worktree. Build, check, verify and
+[pause and resume](#pause-resume-and-repair) there with the same run ID. Each
+worktree has its own ignored `.agent/runs/`, with separate assignments and
+evidence. For self-hosting, point `FACTORY` to a separate stable checkout of
+Neumann Factory at the run's pinned framework revision. Keep it at that revision
+for the run even as the target and feature branches advance.
+
+### Land and clean up your feature
+
+Each feature Coordinator lands its own verified change and handles its own
+cleanup. Use the shared local target branch and its Git history to see which
+changes have landed. The example below uses `TARGET_REF=refs/heads/main`. All
+Coordinators updating a shared target branch use the same repository-local
+lock protocol for that branch.
+
+1. Finish verification on the feature branch. From a separate detached worktree
+   based on the recorded target tip, combine that tip with the exact verified
+   feature commit. Record `FEATURE_COMMIT`, `EXPECTED_TIP`, the resulting full
+   `CANDIDATE` commit ID and the required project checks. This example uses a
+   merge to create the combined commit. Copy the printed worktree path and
+   commit IDs into the integration record in the feature run.
+
+   ```sh
+   (
+     set -eu
+     EXPECTED_TIP=$(git -C "$PRIMARY" rev-parse --verify "$TARGET_REF^{commit}")
+     candidate_worktree=$(mktemp -d "${TMPDIR:-/tmp}/neumann-candidate.XXXXXX")
+     printf 'Candidate worktree: %s\nExpected tip: %s\n' \
+       "$candidate_worktree" "$EXPECTED_TIP"
+     git -C "$PRIMARY" worktree add --detach "$candidate_worktree" "$EXPECTED_TIP"
+     git -C "$candidate_worktree" merge --no-edit "$FEATURE_COMMIT"
+     git -C "$candidate_worktree" rev-parse --verify HEAD
+   )
+   ```
+
+   The landing Coordinator owns any conflict and resolves it within both
+   accepted scopes. If resolution would change either feature's accepted
+   behaviour, leave the target untouched, retain the worktree and ask the
+   user to decide. If a resolution changes the verified feature result within
+   scope, capture new feature checks and a fresh verdict before landing. Use
+   a linked bounded run if the original run is already complete and retain
+   both records.
+
+2. Run every required project check in the detached checkout on the clean,
+   committed combined candidate. Candidate preparation and checks can run
+   in parallel across features. Capture the commands, outcomes, output and
+   commit/clean status before and after the checks under the feature run's
+   `.agent/runs/<run-id>/artifacts/`. Keep the original feature verification
+   and each combined attempt's evidence. Stop on a failing check and keep
+   the worktree.
+
+3. After the checks pass, set `CANDIDATE` and `EXPECTED_TIP` to the recorded
+   full commit IDs and `RUN` to the feature run ID. Keep the primary checkout
+   clean and on the target branch. The following subshell uses atomic
+   `mkdir` to claim a per-branch lock under the Git common directory. For
+   `refs/heads/main` the lock is `neumann-factory/refs/heads/main.lock` under
+   that directory.
+
+   ```sh
+   sh -s -- "$PRIMARY" "$TARGET_REF" "$EXPECTED_TIP" "$CANDIDATE" "$RUN" <<'SH'
+     set -eu
+     cd "$1"
+     target_ref=$2
+     expected_tip=$3
+     candidate=$4
+     run=$5
+     git check-ref-format "$target_ref"
+     common_dir=$(git rev-parse --git-common-dir)
+     lock="$common_dir/neumann-factory/$target_ref.lock"
+     mkdir -p "${lock%/*}"
+     checked_commit=$(git rev-parse --verify "$candidate^{commit}")
+     test "$checked_commit" = "$candidate"
+     git merge-base --is-ancestor "$expected_tip" "$candidate"
+
+     if ! mkdir "$lock"; then
+       printf 'Could not acquire %s. Inspect the lock before retrying.\n' "$lock" >&2
+       exit 1
+     fi
+     release_lock() {
+       rm -f "$lock/owner"
+       rmdir "$lock"
+     }
+     trap release_lock 0
+     trap 'exit 129' HUP
+     trap 'exit 130' INT
+     trap 'exit 143' TERM
+     printf 'run=%s\npid=%s\n' "$run" "$$" > "$lock/owner"
+
+     test "$(git symbolic-ref --quiet HEAD)" = "$target_ref"
+     actual_tip=$(git rev-parse --verify "$target_ref^{commit}")
+     if [ "$actual_tip" != "$expected_tip" ]; then
+       printf 'Target moved to %s. Rebuild and recheck.\n' "$actual_tip" >&2
+       exit 1
+     fi
+     status=$(git status --porcelain=v1 --untracked-files=all)
+     test -z "$status"
+     git merge --ff-only "$candidate"
+   SH
+   ```
+
+   The first Coordinator to claim the lock with a passing candidate on the
+   current tip can advance the branch. Hold the lock only for the checkout and
+   tip checks and update. When the tip has moved, the recipe releases the lock
+   without updating the target. Build from the new tip and rerun every required
+   check outside the lock before retrying. If the lock is held, inspect its
+   owner and retry after release. A crash or hard kill can leave the lock in
+   place. Inspect the owner record and confirm with the participating
+   Coordinators that the updater and any Git subprocess have stopped. Check the
+   target and checkout for a partially completed update before recovering the
+   stale lock. Once confirmed, remove its `owner` file if present and remove the
+   empty lock directory with `rmdir`.
+
+4. Before removing the feature worktree, confirm the run is complete, its
+   workers and checks have stopped, the feature worktree is clean, and the
+   target history contains the verified change. Record the target commit that
+   contains the change, the checked combined candidate, and the check results
+   and verifier verdict in the run artifacts. If the project uses a squash or
+   rebase, do it when preparing the candidate before checking it. Record the
+   resulting integrated commit and its relationship to the verified feature
+   commit. For the fast-forward recipe, the integrated commit is the exact
+   candidate passed to `git merge --ff-only`.
+
+5. Set `PROJECT_ID` from the project attachment and `RUN` to the verified
+   feature run ID. Set `INTEGRATED_COMMIT` to the recorded target commit.
+   The archive lives outside the worktree. Copy the full run there and
+   confirm its contents before removal. If a copy is already there, this
+   recipe compares it with the current run before proceeding.
+
+   ```sh
+   (
+     set -eu
+     status=$(git -C "$PROJECT" status --porcelain=v1 --untracked-files=all)
+     test -z "$status"
+     git -C "$PRIMARY" merge-base --is-ancestor "$INTEGRATED_COMMIT" "$TARGET_REF"
+     source="$PROJECT/.agent/runs/$RUN"
+     archive="$HOME/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN"
+     test -f "$source/run.json"
+     mkdir -p "${archive%/*}"
+     if [ ! -e "$archive" ] && [ ! -L "$archive" ]; then
+       cp -Rp "$source" "$archive"
+     fi
+     test -d "$archive" && test ! -L "$archive" || exit 1
+     diff -qr "$source" "$archive"
+     git -C "$PRIMARY" worktree remove "$PROJECT"
+   )
+   ```
+
+   If integration is blocked, cleanup prerequisites are missing, the archive
+   cannot be confirmed, or Git refuses removal, keep the affected worktree and
+   report the reason. Keep logs from each attempt. Once its evidence is saved
+   and the detached candidate worktree is no longer needed, remove that
+   checkout with plain `git worktree remove` as well.
+
 ## Run a bounded change
 
 An assignment is an execution brief, not a new specification. State the outcome,
