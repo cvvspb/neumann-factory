@@ -2,14 +2,15 @@
 
 Use the project-local CLI for substantive changes to the factory. From the
 factory root with Node 24 and pnpm 11.19.0, install the pinned development tools
-and inspect the active change.
+and set `change` to an active change in your checkout.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm spec --version
 pnpm spec list
-pnpm spec status --change add-designer-handoff
-pnpm spec validate add-designer-handoff --strict
+change=your-active-change
+pnpm spec status --change "$change"
+pnpm spec validate "$change" --strict
 ```
 
 The initial setup used `pnpm spec init . --tools none --no-animation`.
