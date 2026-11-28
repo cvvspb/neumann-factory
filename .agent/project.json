@@ -1,11 +1,9 @@
 {
   "format_version": 1,
   "project_id": "neumann-factory",
-  "framework_ref": "9fe8700835877ed0792ddcccb17b3c0d964b74ce",
+  "framework_ref": "3b1701d904077ec75adf8fce581db9ddbc0755ff",
   "documents": {
-    "requirements": [
-      "openspec/specs/delivery-evaluation/spec.md"
-    ],
+    "requirements": [],
     "architecture": [
       "docs/OPERATING_GUIDE.md"
     ],
@@ -36,17 +34,28 @@
         "pnpm",
         "spec",
         "validate",
-        "delivery-evaluation",
-        "--type",
-        "spec",
+        "--all",
         "--strict"
       ],
       "cwd": ".",
       "timeout_seconds": 120
+    },
+    {
+      "id": "git-diff",
+      "argv": [
+        "git",
+        "show",
+        "--format=",
+        "--check",
+        "--diff-merges=first-parent",
+        "HEAD"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 30
     }
   ],
   "execution_scope": {
-    "allowed": "Accepted evaluation pilot, its checks and operator instructions.",
+    "allowed": "Accepted local parallel Factory workflow, including its two accepted pilot assignments, required checks, serial integration and evidence retention.",
     "escalate": "Consequential decisions outside accepted scope."
   },
   "repair_limit": 2

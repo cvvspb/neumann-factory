@@ -5,3 +5,4 @@ __pycache__/
 /node_modules/
 /evaluation/cases/*/source/
 /evaluation/results/
+/.worktrees/
