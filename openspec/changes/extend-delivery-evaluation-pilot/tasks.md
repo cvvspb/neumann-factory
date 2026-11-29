@@ -6,8 +6,8 @@
 ## 2. Admit and freeze
 
 - [ ] 2.1 Run the slugify smoke and probe the runtime export, omitted Git blobs, private paths and public-check environment for standalone, Coordinator and native workers. Demonstrate the session inventory, applied model and effort, and whole-attempt accounting on the pinned runtime version.
-- [ ] 2.2 Run reference and empty-patch admission for all candidates on the intended runtime. Retain named results, setup and grading durations, and rejection records. Replace defective cases under the accepted-input process before freezing.
-- [ ] 2.3 Freeze all six eligible cases. Verify that missing admission, asset drift or an excluded case blocks scored dispatch before either solver starts, while ordinary case comparisons still work.
+- [x] 2.2 Run reference and empty-patch admission for all candidates on the intended runtime. Retain named results, setup and grading durations, and rejection records. Replace defective cases under the accepted-input process before freezing.
+- [x] 2.3 Freeze all six eligible cases. Verify that missing admission, asset drift or an excluded case blocks scored dispatch before either solver starts, while ordinary case comparisons still work.
 
 ## 3. Compare and report
 
@@ -25,3 +25,13 @@ local admission evidence. The user agreed to the unchanged Pro V2 Ansible
 sysctl case as the replacement if it passes admission. The sysctl reference
 passed all nine required checks. The empty replay ran all nine, with four
 expected failures and five preserved passes. The manifest now pins that case.
+
+### Live preflight
+
+All six admitted cases froze with the evaluated Factory revision
+`feb140447a8b803834d407a19192d5e5adfb17a1`. The runtime probe observed
+`gpt-6.2-sol` at high effort across the standalone session, Coordinator, two
+Builders, Verifier and Observer, with whole-attempt usage. The saved runtime
+receipt failed because the collector could not verify the installed Codex
+tool's structured shell results and process-poll links. The round is gated
+pending a passing runtime receipt.
