@@ -15,6 +15,9 @@ at acceptance.
 - The Designer hands over the same worktree, accepted commit and exact binding
   paths. The Coordinator takes over edits, starts the run in that worktree
   and owns implementation integration and cleanup.
+- A Coordinator starting directly from accepted specs reuses a supplied
+  feature worktree. Otherwise, the Coordinator creates one before starting
+  the run from a committed target revision that contains the accepted files.
 
 ## Capabilities
 

@@ -75,14 +75,36 @@ delivery integration and cleanup.
 ### Requirement: Independent Coordinator entry
 The factory SHALL support starting execution from a self-contained, accepted change in a fresh Coordinator chat. Design discussion history SHALL be optional.
 
+For a Git target project, a Coordinator who starts directly from accepted
+specs SHALL use the supplied dedicated feature worktree when one is available.
+Otherwise, before starting the run, the Coordinator SHALL create a dedicated
+feature worktree from a recorded committed revision of the intended target
+branch that contains the accepted spec versions. The Coordinator SHALL start
+the run in that worktree using the accepted project revision and exact binding
+paths, preserving the primary checkout's branch and local work.
+
 #### Scenario: The user asks the Designer to start implementation in a new chat
 - **WHEN** the user accepts a change and requests implementation in a new Coordinator chat
 - **THEN** on a host supporting peer-chat creation, the Designer opens that chat for the existing feature worktree with the bounded outcome, accepted project revision and binding paths
 - **AND** the user follows execution directly with the Coordinator, which owns the run even after the Designer chat closes
 
 #### Scenario: The user already has a spec
-- **WHEN** a user brings an actionable, accepted change directly to a fresh Coordinator
-- **THEN** the Coordinator can begin the bounded run without a Designer session or interview transcript
+
+- **WHEN** a user brings an actionable, accepted change and its dedicated
+  feature worktree directly to a fresh Coordinator
+- **THEN** the Coordinator verifies the accepted inputs and starts the run in
+  that checkout without a Designer session or interview transcript
+
+#### Scenario: The user brings an accepted spec on the target branch
+
+- **WHEN** a user brings an actionable, accepted change directly to a fresh
+  Coordinator without a dedicated feature worktree
+- **THEN** the Coordinator records a committed revision of the intended target
+  branch containing the accepted spec versions, and creates a dedicated
+  feature worktree at that base before starting the run
+- **AND** the Coordinator starts the run in that checkout with the accepted
+  project revision and exact binding paths, preserving the primary checkout's
+  branch and local work
 
 #### Scenario: An alternative appears during delivery
 - **WHEN** the accepted change explicitly requires a dashboard and the Coordinator discovers a cheaper CLI alternative while the dashboard remains feasible at modest cost

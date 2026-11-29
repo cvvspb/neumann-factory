@@ -39,3 +39,19 @@ The Coordinator checks the selected files against the accepted project revision
 through the existing `start` interface. Resolve a missing or mismatched
 binding file before run startup. The Coordinator takes over edits and follows
 the existing landing and cleanup procedure after successful delivery.
+
+## Direct Coordinator entry
+
+A Coordinator can start with an actionable accepted spec and exact accepted
+paths without a Designer session. Reuse an existing dedicated feature worktree
+when one is supplied. Otherwise, record a base commit on the intended target
+branch that contains the accepted versions of those files, and use the
+project's existing worktree recipe to create a dedicated feature worktree
+before running `start`. The target tip can serve as the base when it contains
+the accepted versions. Preserve the primary checkout's branch and local work.
+
+Run `start` from the supplied or newly created feature worktree with the
+accepted project revision and exact binding paths. The accepted revision
+identifies the agreement and can be earlier than the worktree's base. Resolve
+discrepancies before startup if no suitable target revision or matching
+checkout is available.
