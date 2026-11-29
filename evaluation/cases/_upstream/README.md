@@ -2,7 +2,7 @@
 
 The scored case registrations bind the bytes used in replay. Briefs, gold
 patches, test lists and grading bundles come from the task revisions in the
-accepted [fixture manifest](../../../openspec/changes/extend-delivery-evaluation-pilot/fixtures.json).
+accepted [fixture manifest](../../../openspec/changes/archive/2026-11-29-extend-delivery-evaluation-pilot/fixtures.json).
 Each registration stores the raw registry manifest so the image manifest
 digest and OCI config digest can be checked offline. Docker can expose
 either digest as its local image ID, depending on its image store.

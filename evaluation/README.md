@@ -6,7 +6,7 @@ its own target, offline environment, public check and independent grading recipe
 The [slugify case](cases/django__django-12983/case.json) is an unscored
 smoke check from SWE-bench Lite. The [line-count case](cases/fixture-linecount/case.json)
 is a synthetic integration fixture. The active OpenSpec
-[fixture manifest](../openspec/changes/extend-delivery-evaluation-pilot/fixtures.json)
+[fixture manifest](../openspec/changes/archive/2026-11-29-extend-delivery-evaluation-pilot/fixtures.json)
 pins the public Django and Ansible candidates for the six-case scored pilot.
 
 ## Prepare the environments
