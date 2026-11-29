@@ -39,12 +39,13 @@ target branch with those exact spec versions and creates a dedicated feature
 worktree before `start`. The accepted revision can precede the base. The primary
 checkout's branch and local work stay intact. [Change workflow](../workflows/change.md)
 
-The Designer merges accepted specs to `main` only on explicit request. Check
-that the combined candidate contains only the agreed spec changes relative to
-the current target tip. Strictly validate the active change with the local CLI.
+The Designer lands accepted specs on `main` only on explicit request. Check
+that the candidate contains only the agreed spec changes relative to the
+current target tip. Strictly validate the active change with the local CLI.
 Run the configured project checks on the clean, committed candidate, including
-`pnpm spec validate --all --strict`. Use the shared branch lock and tip check
-and report the landing revision or blocker while retaining the feature worktree.
+`pnpm spec validate --all --strict`. Use the shared branch lock, tip check and
+linear-history guard. Report the landing revision or blocker and retain the
+feature worktree.
 [Spec-only merge procedure](OPERATING_GUIDE.md#merge-accepted-specs-on-request)
 
 Keep the change active while its bounded runs are being verified. When the whole

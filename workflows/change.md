@@ -89,9 +89,11 @@ mandatory, block the dependent step and continue independent work.
    change active across bounded runs and sync/archive only after verification of
    the whole accepted change.
 8. For a feature worktree, the Coordinator prepares and checks a committed
-   combination with the shared target tip, then holds the repository-local
-   target lock only for the final tip check and fast-forward. If the tip moved,
-   release the lock, rebuild from the new tip and rerun the required checks.
+   candidate based on the shared target tip. On Neumann Factory's `main`,
+   prepare it by rebasing in a detached worktree. On that branch, both roles
+   use the shared lock to check the tip and reject new merge commits before
+   fast-forwarding to the checked candidate. If the tip moved, release the
+   lock, rebuild from the new tip and rerun the required checks.
    Record integration and preserve run evidence before removing that feature's
    worktree. Follow the [landing and cleanup recipe](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
    Stop after the applicable delivery steps.

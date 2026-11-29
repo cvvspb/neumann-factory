@@ -9,6 +9,11 @@ and [the operating guide](docs/OPERATING_GUIDE.md) before a substantial change.
 Contributor setup and strict validation commands are in `docs/OPENSPEC.md`.
 Consumer projects use their own conventions.
 
+For any landing on this repository's `main`, including a manual update, use
+the [shared landing procedure](docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
+Fast-forward to the exact checked candidate from the current tip, with zero
+merge commits in the newly introduced history.
+
 Keep the helper in one Python standard-library file. Use the installed runtime
 for agents and tools. Do not introduce a scheduler, database, provider layer,
 permanent observer or automatic policy updates. Record justified future work in

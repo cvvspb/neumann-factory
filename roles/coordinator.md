@@ -102,4 +102,5 @@ limitations and deferred work. An OpenSpec change can span bounded runs. Verify
 against its active files, then follow the project's sync and archive procedure
 once the whole change is accepted. For a feature worktree, follow the
 [landing and cleanup procedure](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature)
-after successful delivery.
+after successful delivery. For Neumann Factory's `main`, rebase a detached
+candidate, check it and use the shared linear fast-forward procedure.

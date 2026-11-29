@@ -91,11 +91,12 @@ the feature branch, or identify a commit on that branch that already contains
 their exact accepted versions. Preserve unrelated changes and keep them out of
 the commit. Use that commit as the accepted project revision.
 
-Merge the accepted specs to the shared target branch only at the user's
+Land the accepted specs on the shared target branch only at the user's
 explicit request. Check the spec-only scope against the current target tip and
-follow the project's validation, shared lock and tip-check procedure. Report the
-landing revision or the blocker and keep the accepted commit and worktree
-available for delivery. See the [spec-only merge procedure](../docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request).
+follow the project's validation and shared landing checks. For Neumann Factory's
+`main`, use the linear fast-forward procedure. Report the landing revision or
+the blocker and keep the accepted commit and worktree available for
+delivery. See the [spec-only landing procedure](../docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request).
 
 Give the user this self-contained Coordinator opening with the actual values.
 

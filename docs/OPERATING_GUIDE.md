@@ -254,20 +254,25 @@ Record the chosen path once and use it through drafting and delivery.
 
 ## Merge accepted specs on request
 
-The Designer merges to the shared target branch only at the user's explicit
-request. For Neumann Factory the target is `main`. Start with the accepted
-feature commit and the agreed spec paths. Use steps 1 through 3 of the
-[feature landing recipe](#land-and-clean-up-your-feature) to prepare a committed
-candidate in a separate detached worktree from the current target tip, validate
-it and update the target.
+The Designer lands specs on the shared target branch only at the user's
+explicit request. For Neumann Factory the target is `main`. Record the current
+`EXPECTED_TIP` as in step 1 of the
+[feature landing recipe](#land-and-clean-up-your-feature). Use the accepted
+revision as `FEATURE_COMMIT` and the recorded design base as `BASE_COMMIT`.
 
-Use the accepted commit as `FEATURE_COMMIT` if the history it introduces is
-limited to the agreed specs. If the history includes other work, prepare a
-separate commit on the detached target tip. Generate a binary diff from the
-recorded design base to the accepted revision limited to the agreed spec paths,
-then apply it with `git apply --index --3way` in the detached worktree. Resolve
-overlaps only when both the target's work and the accepted spec versions can be
-preserved. Keep the original feature branch and acceptance commit available.
+If the agreed spec paths already match the accepted revision on the target,
+use `EXPECTED_TIP` in a detached worktree as the candidate and report that the
+specs were already present. Otherwise, inspect the commits in
+`EXPECTED_TIP..FEATURE_COMMIT`.
+Use the detached rebase recipe when that range contains only linear commits
+whose changes are limited to the agreed spec paths. If it contains other work
+or a merge commit, prepare a separate commit in a detached worktree at
+`EXPECTED_TIP`. Generate a binary diff from the recorded design base to the
+accepted revision, limited to agreed paths that still differ from the accepted
+versions. Apply it with `git apply --index --3way` and commit the staged changes.
+Resolve overlaps only when both the target's work and the accepted spec
+versions can be preserved. Keep the original feature branch and acceptance
+commit available.
 
 Before validation, inspect the candidate diff against `EXPECTED_TIP`, for
 example with `git diff --name-status --no-renames "$EXPECTED_TIP" "$CANDIDATE"`.
@@ -277,10 +282,10 @@ project's required checks on the clean, committed candidate and retain their
 results. For Neumann Factory,
 follow the [contributor validation commands](OPENSPEC.md).
 
-Use the same per-branch lock, target checkout checks, tip check and `--ff-only`
-update. Use the change ID as `UPDATE_ID` when there is no run ID. If the target
-tip moves, rebuild and recheck the spec-only candidate on the new tip before
-retrying. If you cannot confirm scope, validation or a safe update, report the
+Use steps 2 and 3 of the feature landing recipe for validation and the same
+per-branch lock, linear-history check, tip check and fast-forward update. Use
+the change ID as `UPDATE_ID` when there is no run ID. If the target tip moves,
+rebuild and recheck the spec-only candidate on the new tip before retrying. If you cannot confirm scope, validation or a safe update, report the
 blocker and retain the accepted commit and feature worktree. On success, report
 the target landing revision and include it in the handoff. Remove the detached
 candidate after preserving its evidence when it is no longer needed. In both
@@ -320,28 +325,44 @@ target tip to check the setup once.
 
 Each feature Coordinator lands its own verified change and handles its own
 cleanup. Use the shared local target branch and its Git history to see which
-changes have landed. The example below uses `TARGET_REF=refs/heads/main`.
-Designers and Coordinators updating a shared target branch use the same
-repository-local lock protocol for that branch.
+changes have landed. Use this linear landing recipe for Neumann Factory's
+`main` (`TARGET_REF=refs/heads/main`). Consumer projects use their own
+conventions. Designers, Coordinators and manual updaters of Neumann Factory's
+`main` use the same repository-local branch lock and landing checks.
 
-1. For delivery, finish verification on the feature branch and set
-   `FEATURE_COMMIT` to the exact verified feature commit. For a spec-only merge,
-   follow the [spec-only candidate preparation](#merge-accepted-specs-on-request).
-   From a separate detached worktree based on the current target tip, prepare
-   the candidate. Record the
-   worktree path, `FEATURE_COMMIT`, `EXPECTED_TIP`, the resulting full `CANDIDATE`
-   commit ID and the required project checks. This example uses a merge to create
-   the combined commit.
+1. For delivery, finish verification on the feature branch. Set
+   `FEATURE_COMMIT` to the exact verified feature commit and `BASE_COMMIT` to
+   the recorded feature worktree base. For a Designer landing, follow the
+   [spec-only candidate preparation](#merge-accepted-specs-on-request).
+   Record the current target tip before inspecting or preparing the candidate.
+
+   ```sh
+   EXPECTED_TIP=$(git -C "$PRIMARY" rev-parse --verify "$TARGET_REF^{commit}")
+   ```
+
+   Rebase the feature in a detached worktree so the original branch stays at
+   the verified commit. If the base cannot be confirmed or the incoming range
+   includes a merge commit, retain the feature worktree and report the blocker.
+   Changes made during a merge can be lost when its commits are replayed.
 
    ```sh
    (
      set -eu
-     EXPECTED_TIP=$(git -C "$PRIMARY" rev-parse --verify "$TARGET_REF^{commit}")
+     git -C "$PRIMARY" merge-base --is-ancestor "$BASE_COMMIT" "$FEATURE_COMMIT"
+     git -C "$PRIMARY" merge-base --is-ancestor "$BASE_COMMIT" "$EXPECTED_TIP"
+     incoming_merge=$(git -C "$PRIMARY" rev-list --max-count=1 --merges \
+       "$EXPECTED_TIP..$FEATURE_COMMIT")
+     if [ -n "$incoming_merge" ]; then
+       printf 'Feature introduces merge commit %s. Review before rebasing.\n' \
+         "$incoming_merge" >&2
+       exit 1
+     fi
      candidate_worktree=$(mktemp -d "${TMPDIR:-/tmp}/neumann-candidate.XXXXXX")
      printf 'Candidate worktree: %s\nExpected tip: %s\n' \
        "$candidate_worktree" "$EXPECTED_TIP"
-     git -C "$PRIMARY" worktree add --detach "$candidate_worktree" "$EXPECTED_TIP"
-     git -C "$candidate_worktree" merge --no-edit "$FEATURE_COMMIT"
+     git -C "$PRIMARY" worktree add --detach "$candidate_worktree" "$FEATURE_COMMIT"
+     git -C "$candidate_worktree" -c rebase.updateRefs=false rebase \
+       --no-fork-point --no-rebase-merges "$EXPECTED_TIP"
      git -C "$candidate_worktree" rev-parse --verify HEAD
    )
    ```
@@ -352,20 +373,26 @@ repository-local lock protocol for that branch.
    user to decide. If a resolution changes the verified feature result within
    scope, capture new feature checks and a fresh verdict before landing. Use
    a linked bounded run if the original run is already complete and retain
-   both records. The Designer reports a spec merge conflict that would change
-   the accepted files as a blocker.
+   both records. The Designer reports a conflict that would change the
+   accepted spec versions as a blocker. Resolve rebase conflicts in the
+   detached worktree. After a successful rebase, record the worktree path,
+   `BASE_COMMIT`, `FEATURE_COMMIT`, `EXPECTED_TIP`, the full `CANDIDATE`
+   commit ID and the required project checks.
 
-2. Run every required project check in the detached checkout on the clean,
-   committed combined candidate. Candidate preparation and checks can run
-   in parallel across features. Capture commands, outcomes, output and the
-   commit and clean status before and after the checks. For delivery, keep the
+2. Inspect the candidate against `EXPECTED_TIP` to confirm the proposed changes
+   are within scope and the verified feature or accepted spec versions are
+   present, including any changes already on the target. Run every required
+   project check in the detached checkout on the clean, committed candidate.
+   Candidate preparation and checks can run in parallel across features.
+   Capture commands, outcomes, output, commit and clean status before and
+   after the checks. For delivery, keep the
    integration record, original feature verification and each combined
    attempt's evidence under `.agent/runs/<run-id>/artifacts/` in the feature
    worktree. For a pre-run spec merge, the Designer retains the results for the
    user and handoff. Stop on a failing check and keep the feature worktree.
 
 3. After the checks pass, set `CANDIDATE` and `EXPECTED_TIP` to the recorded
-   full commit IDs and `UPDATE_ID` to the feature run ID or spec change ID. Keep
+   full commit IDs and `UPDATE_ID` to the run ID or change ID. Keep
    the primary checkout clean and on the target branch. The subshell uses atomic
    `mkdir` to claim a per-branch lock under the Git common directory. For
    `refs/heads/main` the lock is `neumann-factory/refs/heads/main.lock` under
@@ -409,15 +436,22 @@ repository-local lock protocol for that branch.
      fi
      status=$(git status --porcelain=v1 --untracked-files=all)
      test -z "$status"
+     incoming_merge=$(git rev-list --max-count=1 --merges "$expected_tip..$candidate")
+     if [ -n "$incoming_merge" ]; then
+       printf 'Candidate introduces merge commit %s. Rebuild and recheck.\n' \
+         "$incoming_merge" >&2
+       exit 1
+     fi
      git merge --ff-only "$candidate"
    SH
    ```
 
    The first updater to claim the lock with a passing candidate on the
-   current tip can advance the branch. Hold the lock only for the checkout and
-   tip checks and update. When the tip has moved, the recipe releases the lock
-   without updating the target. Build from the new tip and rerun every required
-   check outside the lock before retrying. If the lock is held, inspect its
+   current tip can advance the branch. Hold the lock only for the landing
+   checks and update. The merge check covers the commits added by this update.
+   When the tip has moved, the recipe releases the lock without updating the
+   target. Build from the new tip and rerun every required check outside the
+   lock before retrying. If the lock is held, inspect its
    owner and retry after release. A crash or hard kill can leave the lock in
    place. Inspect the owner record and confirm with the participating
    Designers and Coordinators that the updater and any Git subprocess have
@@ -428,12 +462,9 @@ repository-local lock protocol for that branch.
 4. For delivery cleanup, confirm the run is complete, its
    workers and checks have stopped, the feature worktree is clean, and the
    target history contains the verified change. Record the target commit that
-   contains the change, the checked combined candidate, and the check results
-   and verifier verdict in the run artifacts. If the project uses a squash or
-   rebase, do it when preparing the candidate before checking it. Record the
-   resulting integrated commit and its relationship to the verified feature
-   commit. For the fast-forward recipe, the integrated commit is the exact
-   candidate passed to `git merge --ff-only`.
+   contains the change, the checked candidate, and the check results and
+   verifier verdict in the run artifacts. Record how the exact candidate passed
+   to `git merge --ff-only` relates to the original verified feature commit.
 
 5. Set `PROJECT_ID` from the project attachment and `RUN` to the verified
    feature run ID. Set `INTEGRATED_COMMIT` to the recorded target commit.
