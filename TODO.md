@@ -35,6 +35,13 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
   The same adapter currently behaves differently when selected by name or
   executable path. [OpenSpec change: adopt-opentelemetry-tracing](openspec/changes/adopt-opentelemetry-tracing/proposal.md).
 
+- [ ] **NF-5 — Hand off the Designer's worktree to the Coordinator.** When
+  a draft needs isolation from other work, have the Designer create a
+  feature worktree from the intended target branch. At acceptance, commit the
+  agreed files and hand over the clean checkout, accepted revision and exact
+  spec paths. The Coordinator takes over edits, starts the run in that same
+  worktree and owns integration and cleanup.
+
 ## Resolved issues
 
 - [x] **NF-1 — Trim repeated interview instructions in the Designer role.** The grilling skill owns interview rounds. The Designer owns early drafting, acceptance and handoff.
