@@ -21,9 +21,17 @@ if os.environ.get("FACTORY_NATIVE_PLUGIN"):
 if os.environ.get("FACTORY_REQUIRE_SAFE_MODE"):
     assert "--safe-mode" in sys.argv and "--plugin-dir" not in sys.argv
     assert os.environ.get("TRACE_TO_LANGSMITH") == "false"
-model = os.environ.get("FACTORY_OBSERVED_MODEL", "claude-fixture")
+def option(field):
+    return sys.argv[sys.argv.index(field) + 1] if field in sys.argv else None
+
+for field in ("model", "effort"):
+    expected = os.environ.get(f"FACTORY_EXPECTED_{field.upper()}")
+    if expected is not None:
+        assert sys.argv.count("--" + field) == 1 and option("--" + field) == expected
+model = os.environ.get("FACTORY_OBSERVED_MODEL", option("--model") or "claude-fixture")
+effort = os.environ.get("FACTORY_OBSERVED_EFFORT")
 print(json.dumps({"type": "system", "subtype": "init", "session_id": session,
-                  **({"model": model} if model else {})}))
+                  **({"model": model} if model else {}), **({"reasoning_effort": effort} if effort else {})}))
 def activity(event_type, content, **fields):
     envelope = {"type": event_type, "session_id": session,
                 "timestamp": datetime.now(timezone.utc).isoformat(), **fields}

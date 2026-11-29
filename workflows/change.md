@@ -30,11 +30,16 @@ mandatory, block the dependent step and continue independent work.
    additional binding path via `--binding-file`. The helper checks the selected
    files before creating the run. Keep delivery checklists outside this selection.
    Existing single-file starts also work. All configured checks are mandatory
-   unless a narrower set has a recorded scope-based reason.
+   unless a narrower set has a recorded scope-based reason. Resolve settings
+   before opening a fresh Coordinator and send the launch selection and same
+   overrides to `start`. Compare an already-open Coordinator with the resolved
+   choice first. See [role settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
 3. Immediately before a host dispatch, run `checkpoint --phase building` for the
    current assignment. On success, launch a fresh builder using the pinned role
-   snapshot and assignment. Record its return as a claim. Only the coordinator
-   writes run state. Preserve identifiable session metadata; otherwise unknown.
+   snapshot, assignment and saved role settings. Record its return as a claim.
+   Only the coordinator writes run state. Record available runtime observations
+   separately from the launch settings. A runtime-reported mismatch blocks
+   that session's result.
 4. Follow [the Coordinator role](../roles/coordinator.md) for delivery decisions.
    Raise non-urgent alternatives at handoff. If acceptance falls outside scope or
    waiting would cause substantial avoidable rework, pause the dependent work,
@@ -46,8 +51,9 @@ mandatory, block the dependent step and continue independent work.
    new `--accepted-revision` on that reconciliation. Diagnose any
    unfinished check and confirm its process has stopped before acknowledging it.
 5. `checkpoint --phase verifying`, run all required `check` commands, and give a
-   fresh verifier its pinned role, review task, candidate and authoritative
-   inputs. Save the Verifier's JSON through `checkpoint --report-kind verifier --report ...`.
+   fresh verifier its pinned role, saved launch settings, review task, candidate
+   and authoritative inputs. Save the Verifier's JSON through
+   `checkpoint --report-kind verifier --report ...` with its session evidence.
 6. On failure/inconclusive evidence, `checkpoint --repair` starts a repair cycle.
    Default budget: two per assignment and four per run including revised
    assignments. The run ceiling cannot be reset; reaching it needs a human scope

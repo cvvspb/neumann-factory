@@ -61,8 +61,9 @@ You'll need local Git checkouts of Neumann Factory and your project, Python
 sessions. The [operating guide](docs/OPERATING_GUIDE.md#attach-a-project) shows
 how to attach your project and name its documents and checks.
 
-Open your agent in your project. Substitute the path to your Factory checkout
-and describe the problem as you would to a colleague.
+Resolve the Designer's launch settings and open that agent in your project.
+Substitute the path to your Factory checkout and describe the problem as you
+would to a colleague. [Choose role settings before launch](docs/OPERATING_GUIDE.md#choose-role-settings-before-launch)
 
 > Use the Designer role from Neumann Factory at [Factory path]. When I filter
 > the invoice table, the CSV still includes paid invoices. Look at how export

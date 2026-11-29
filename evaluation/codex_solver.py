@@ -47,6 +47,7 @@ CLAIM_SCHEMA = {
     "required": ["completion_claim", "summary"],
     "additionalProperties": False,
 }
+ROLE_OVERRIDES_ENV = "NEUMANN_EVAL_ROLE_OVERRIDES_FILE"
 
 
 def json_write(path, value):
@@ -171,7 +172,48 @@ def options(args, checks):
     ]
 
 
-def prompt(args, checks):
+def factory_launch(args, checks, model, effort):
+    """Resolve the selected Factory revision before opening the Codex Coordinator."""
+    helper = [sys.executable, str(args.factory / "neumann-factory"), "--project", str(args.workspace)]
+    help_text = subprocess.check_output([*helper, "--help"], text=True, timeout=10)
+    user_overrides = os.environ.get(ROLE_OVERRIDES_ENV)
+    if not re.search(r"\brole-settings\b", help_text):
+        if user_overrides:
+            raise RuntimeError(f"{ROLE_OVERRIDES_ENV} requires a Factory revision with role settings.")
+        return None
+    overrides_path = checks.root / "role-overrides.json"
+    overrides = json.loads(Path(user_overrides).read_bytes()) if user_overrides else {"roles": {}}
+    if not isinstance(overrides, dict) or overrides.keys() != {"roles"} or not isinstance(overrides["roles"], dict):
+        raise ValueError(f"{ROLE_OVERRIDES_ENV} must contain a roles object.")
+    coordinator = overrides["roles"].get("coordinator", {})
+    if not isinstance(coordinator, dict):
+        raise ValueError(f"{ROLE_OVERRIDES_ENV}: roles.coordinator must be an object.")
+    for field, value in (("model", model), ("effort", effort)):
+        if value:
+            if field in coordinator and coordinator[field] != value:
+                raise ValueError(f"Coordinator {field} differs between {ROLE_OVERRIDES_ENV} and NEUMANN_EVAL_{field.upper()}.")
+            coordinator[field] = value
+    if coordinator:
+        overrides["roles"]["coordinator"] = coordinator
+    json_write(overrides_path, overrides)
+    selection_path = checks.root / "role-selection.json"
+    result = subprocess.run(
+        [*helper, "role-settings", "--role", "coordinator", "--overrides", str(overrides_path)],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    if result.returncode:
+        raise RuntimeError("Could not resolve Factory role settings: " + result.stderr.strip())
+    data = json.loads(result.stdout)
+    for role in ("coordinator", "builder", "verifier", "observer"):
+        runtime = data["role_settings"][role]["runtime"]
+        if runtime != "codex":
+            raise RuntimeError(f"The isolated Codex evaluation driver cannot launch {role} in {runtime}. "
+                               f"Use {ROLE_OVERRIDES_ENV} to supply a Codex selection for that role.")
+    json_write(selection_path, data)
+    return data, overrides_path, selection_path
+
+
+def prompt(args, checks, launch=None):
     shared = (
         "The accepted delivery brief is below. Implement it in the current target checkout. "
         "Use the supplied target without looking up the benchmark or its solution. "
@@ -189,6 +231,17 @@ def prompt(args, checks):
             f"using argv [\"python3\", {json.dumps(str(checks.client))}]. "
             "Commit the brief and attachment separately from delivery using the normal workflow. "
             "Use the committed brief revision as the accepted project revision for start. "
+        )
+        if launch:
+            _, overrides, selection = launch
+            shared += (
+                "The driver opened this Coordinator with the resolved native launch settings. "
+                f"Pass --role-overrides {json.dumps(str(overrides))} "
+                f"--coordinator-selection {json.dumps(str(selection))} --runtime codex to start. "
+                "Record your runtime's session ID and any observed settings when available. "
+                "Use the saved selections for native workers in the current sandbox. "
+            )
+        shared += (
             "Dispatch one fresh native Builder and a fresh native Verifier as the pinned workflow directs. "
             "Only you write run state. Integrate the candidate, capture the required check with the helper, "
             "obtain the Verifier's report and use the helper's completion gate. Preserve execution "
@@ -272,6 +325,11 @@ def run(args):
         if not os.environ.get(name):
             raise RuntimeError(f"Missing {name}; start this driver through delivery.py.")
     checks = TargetChecks(args)
+    launch = factory_launch(args, checks, model, effort) if args.factory else None
+    if launch:
+        selection = launch[0]["role_settings"]["coordinator"]
+        metadata.update(requested_model=selection["model"], requested_effort=selection["effort"])
+        json_write(args.result, metadata)
     config = options(args, checks)
     isolation_probe(args, config, codex)
     if args.preflight:
@@ -286,13 +344,17 @@ def run(args):
         "--output-schema", str(schema_file), "--output-last-message", str(final_file),
         *config,
     ]
-    if model:
-        cmd += ["--model", model]
-    if effort:
-        cmd += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
+    if launch:
+        cmd.extend(launch[0]["argv"])
+    else:
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
     env = os.environ.copy()
     env.pop("CODEX_THREAD_ID", None)
-    brief = prompt(args, checks)
+    env.pop(ROLE_OVERRIDES_ENV, None)
+    brief = prompt(args, checks, launch)
     with checks, subprocess.Popen(
         [*cmd, "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         errors="replace", env=env,
@@ -315,6 +377,16 @@ def run(args):
                 updated.update(usage=event.get("usage"), usage_scope="Codex CLI outer session")
             if isinstance(event.get("model"), str):
                 updated["observed_model"] = event["model"]
+            if launch and isinstance(event.get("reasoning_effort"), str):
+                updated["observed_effort"] = event["reasoning_effort"]
+            if launch:
+                mismatches = metadata.get("settings_mismatch", {})
+                for field in ("model", "effort"):
+                    value = updated.get(f"observed_{field}")
+                    if value and value != "unknown" and value != metadata[f"requested_{field}"]:
+                        mismatches[field] = value
+                if mismatches:
+                    updated["settings_mismatch"] = mismatches
             if updated:
                 metadata.update(updated)
                 json_write(args.result, metadata)
@@ -328,6 +400,12 @@ def run(args):
             metadata["completion_claim"] = claim["completion_claim"]
             metadata["summary"] = claim.get("summary")
             json_write(args.result, metadata)
+    if mismatches := metadata.get("settings_mismatch"):
+        changes = ", ".join(f"{field}: requested {metadata[f'requested_{field}']}, observed {value}"
+                            for field, value in mismatches.items())
+        print("Codex evaluation driver: Coordinator reported a settings mismatch (" + changes + ").",
+              file=sys.stderr)
+        return status or 2
     return status
 
 

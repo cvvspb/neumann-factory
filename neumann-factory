@@ -17,6 +17,15 @@ import tempfile
 import uuid
 
 VERSION = "0.2"
+ROLE_DEFAULTS = {
+    role: {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
+    for role in ("designer", "coordinator", "builder", "observer")
+}
+ROLE_DEFAULTS["verifier"] = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
+ROLE_FIELDS = ("runtime", "model", "effort")
+RUNTIMES = {"codex", "claude-code"}
+MODEL_ALIASES = {"default", "best", "opus", "sonnet", "haiku", "opusplan"}
+ROLE_DEFAULTS_KEY = "neumannFactory.roleDefaultsFile"
 DEFINITIONS = ["neumann-factory", "AGENTS.md", "workflows/change.md"] + [
     "roles/" + role + ".md" for role in ("designer", "coordinator", "builder", "verifier", "observer")
 ]
@@ -96,6 +105,131 @@ def atomic(path, data):
 
 def read_json(path):
     return json.loads(path.read_bytes())
+
+
+def role_entries(entries, source, require_runtime=False):
+    require(isinstance(entries, dict), f"{source}.roles must be an object.")
+    for role, entry in entries.items():
+        require(role in ROLE_DEFAULTS, f"{source}.roles: unknown role {role!r}.")
+        name = f"{source}.roles.{role}"
+        require(isinstance(entry, dict) and entry, f"{name} must be a nonempty object.")
+        require(entry.keys() <= set(ROLE_FIELDS), f"{name} supports runtime, model and effort.")
+        require(not require_runtime or "runtime" in entry, f"{name}.runtime is required.")
+        if "runtime" in entry:
+            require(isinstance(entry["runtime"], str) and entry["runtime"] in RUNTIMES,
+                    f"{name}.runtime must be codex or claude-code.")
+        if "model" in entry:
+            require(isinstance(entry["model"], str)
+                    and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", entry["model"])
+                    and entry["model"].lower() not in MODEL_ALIASES | {"unknown"},
+                    f"{name}.model must be a concrete model ID.")
+        if "effort" in entry:
+            require(isinstance(entry["effort"], str)
+                    and re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", entry["effort"])
+                    and entry["effort"] not in {"default", "unknown"},
+                    f"{name}.effort must be an explicit reasoning effort.")
+    return entries
+
+
+def settings_json(path, label):
+    try:
+        return read_json(path)
+    except (OSError, ValueError) as error:
+        raise Refused(f"Cannot load {label} from {path}: {error}") from error
+
+
+def role_file(path, label, require_runtime=False):
+    data = settings_json(path, label)
+    require(isinstance(data, dict) and data.keys() == {"roles"},
+            f"{label} must contain a roles object: {path}")
+    return role_entries(data["roles"], f"{label} ({path})", require_runtime)
+
+
+def installation_roles(framework):
+    setting = git(framework, "config", "--local", "--null", "--get-all", ROLE_DEFAULTS_KEY, ok=False)
+    if setting.returncode == 1 and not setting.stderr:
+        return {}
+    require(setting.returncode == 0 and setting.stdout.count(b"\0") == 1,
+            f"Set exactly one {ROLE_DEFAULTS_KEY} in the Factory checkout {framework}.")
+    path = Path(os.fsdecode(setting.stdout.rstrip(b"\0")))
+    require(path.is_absolute(), f"{ROLE_DEFAULTS_KEY} must name an absolute JSON path: {path}")
+    return role_file(path, ROLE_DEFAULTS_KEY, require_runtime=True)
+
+
+def resolve_roles(project, installation, caller):
+    result = {}
+    for role, shipped in ROLE_DEFAULTS.items():
+        override = caller.get(role, {})
+        defaults = [
+            ("project", project.get(role, {})),
+            ("installation", installation.get(role, {})),
+            ("shipped", shipped),
+        ]
+        default_runtime = next(entry["runtime"] for _, entry in defaults if "runtime" in entry)
+        runtime = override.get("runtime", default_runtime)
+        require(runtime == default_runtime or "model" in override,
+                f"{role}: a caller runtime switch to {runtime} requires a concrete model ID.")
+        layers = [("caller", override), *((source, entry) for source, entry in defaults
+                                          if entry.get("runtime") == runtime)]
+        chosen, sources = {}, {}
+        for field in ROLE_FIELDS:
+            for source, entry in layers:
+                if field in entry:
+                    chosen[field], sources[field] = entry[field], source
+                    break
+            require(field in chosen, f"{role}: supply an explicit {field} for runtime {runtime} before launch.")
+        result[role] = {**chosen, "sources": sources}
+    return result
+
+
+def requested(selection):
+    return {field: selection[field] for field in ROLE_FIELDS}
+
+
+def runtime_arguments(selection):
+    model, effort = selection["model"], selection["effort"]
+    if selection["runtime"] == "codex":
+        return ["--model", model, "-c", f"model_reasoning_effort={json.dumps(effort)}"]
+    return ["--model", model, "--effort", effort]
+
+
+def observed(args):
+    return {field: getattr(args, field) or "unknown" for field in ROLE_FIELDS}
+
+
+def setting_mismatches(selection, observations):
+    return [f"{field}: requested {selection[field]}, observed {observations[field]}"
+            for field in ROLE_FIELDS if observations[field] not in {"unknown", selection[field]}]
+
+
+def verify_open_coordinator(selection, observations):
+    differences = [f"{field}: requested {selection[field]}, observed {observations[field]}"
+                   for field in ROLE_FIELDS if observations[field] != selection[field]]
+    require(not differences, "Open Coordinator settings differ or are unknown (" + "; ".join(differences) +
+            "). Confirm the app's complete settings for a new run or open a fresh Coordinator "
+            "with the requested settings. A resumed run uses its saved selection.")
+
+
+def role_lookup(args, root, framework):
+    if args.run:
+        require(args.overrides is None, "A saved run keeps its role choices; overrides require a new run.")
+        _, state = load_run(root, args.run)
+        selections = state.get("role_settings")
+        revision = state["framework_revision"]
+    else:
+        path = local(root, ".agent/project.json")
+        config = config_valid(root, settings_json(path, "project configuration")) if path.exists() else {}
+        revision = config.get("framework_ref") or accepted_commit(framework, "HEAD")
+        pinned_helper(framework, revision)
+        caller = role_file(args.overrides, "caller overrides") if args.overrides else {}
+        selections = resolve_roles(config.get("roles", {}), installation_roles(framework), caller)
+    if args.coordinator_open and selections:
+        verify_open_coordinator(selections["coordinator"], observed(args))
+    result = {"framework_revision": revision, "role_settings": selections}
+    if args.role and selections:
+        result["role"] = args.role
+        result["argv"] = runtime_arguments(selections[args.role])
+    return result
 
 
 def tracing_plugin(root, run, legacy_request=False):
@@ -188,6 +322,7 @@ def config_valid(root, config):
             "execution_scope must define allowed work and escalation rules or references.")
     limit = config.get("repair_limit", 2)
     require(type(limit) is int and 0 <= limit <= MAX_RUN_REPAIRS, "repair_limit must be 0–4.")
+    role_entries(config.get("roles", {}), ".agent/project.json", require_runtime=True)
     return config
 
 
@@ -289,12 +424,21 @@ def change_inputs(root, agreement):
     return entries
 
 
+def pinned_helper(framework, ref):
+    require(re.fullmatch(r"[0-9a-f]{40,64}", ref), "Pin framework_ref to a full commit using init.")
+    git(framework, "rev-parse", "--verify", ref + "^{commit}")
+    data = git(framework, "show", ref + ":neumann-factory").stdout
+    require(Path(__file__).read_bytes() == data,
+            "Helper differs from pinned revision. Use that committed helper checkout, or commit "
+            "the intended framework change and explicitly update the project pin.")
+    return data
+
+
 def inputs(root, framework, agreement):
     raw = local(root, ".agent/project.json").read_bytes()
     config = config_valid(root, json.loads(raw))
     ref = config["framework_ref"]
-    require(re.fullmatch(r"[0-9a-f]{40,64}", ref), "Pin framework_ref to a full commit using init.")
-    git(framework, "rev-parse", "--verify", ref + "^{commit}")
+    helper = pinned_helper(framework, ref)
     entries = [("configuration", ".agent/project.json", raw)]
     paths = {p for group in config["documents"].values() for p in group}
     if local(root, "AGENTS.md").exists():
@@ -303,12 +447,8 @@ def inputs(root, framework, agreement):
         entries.append(("document", path, local(root, path).read_bytes()))
     entries.extend(change_inputs(root, agreement))
     for path in DEFINITIONS:
-        data = git(framework, "show", ref + ":" + path).stdout
+        data = helper if path == "neumann-factory" else git(framework, "show", ref + ":" + path).stdout
         entries.append(("framework", path, data))
-        if path == "neumann-factory":
-            require(Path(__file__).read_bytes() == data,
-                    "Helper differs from pinned revision. Use that committed helper checkout, or commit "
-                    "the intended framework change and explicitly update the project pin.")
     manifest = sorted([role, path, digest(data)] for role, path, data in entries)
     fingerprint = digest(encoded({"framework_revision": ref, "files": manifest}))
     return config, entries, fingerprint
@@ -336,6 +476,88 @@ def intact(run, artifact):
 
 def history(state, event, reason):
     state["history"].append({"at": now(), "event": event, "reason": reason})
+
+
+def role_session(state, role, session_id, observations, **evidence):
+    selection = state.get("role_settings", {}).get(role)
+    metadata = {"role": role, "session_id": session_id, "at": now(), **evidence}
+    if selection is None:
+        return {**metadata, "runtime": observations["runtime"], "model": observations["model"]}
+    assignment = state["assignments"][-1]
+    return {**metadata, "assignment_id": assignment["id"], "attempt": assignment["attempt"],
+            "requested": requested(selection), "observed": observations,
+            "mismatches": setting_mismatches(selection, observations)}
+
+
+def latest_role_session(state, role):
+    assignment = state["assignments"][-1]
+    return next((s for s in reversed(state["sessions"]) if s["role"] == role and
+                 (role == "coordinator" or (s.get("assignment_id"), s.get("attempt")) ==
+                  (assignment["id"], assignment["attempt"]))), None)
+
+
+def session_problem(run, state, session):
+    if session is None:
+        return None
+    role, session_id = session["role"], session["session_id"]
+    related = [session]
+    if session_id != "unknown":
+        related = [item for item in state["sessions"] if item["role"] == role and item["session_id"] == session_id]
+    for item in related:
+        if item.get("mismatches"):
+            return f"{role} session {session_id} reported a settings mismatch: " + "; ".join(item["mismatches"])
+        if item.get("launch_failure"):
+            return f"{role} session {session_id} failed with settings {item['requested']}: {item['launch_failure']}"
+        if item.get("capture") and not intact(run, item["capture"]):
+            return f"{role} session {session_id} capture was altered or removed."
+    return None
+
+
+def require_coordinator_settings(run, state):
+    problem = session_problem(run, state, latest_role_session(state, "coordinator"))
+    if problem:
+        raise Refused(problem + " Record a fresh Coordinator using the saved settings.")
+
+
+def import_session(run, state, args):
+    path = args.session_capture
+    if path:
+        require(not args.session_role and not args.launch_failure and args.session_id == "unknown" and
+                all(value == "unknown" for value in observed(args).values()),
+                "A captured session supplies its own role, session ID and observations.")
+        require(path.absolute().is_relative_to(run), "Capture must be in this run's artifacts.")
+        relative = str(path.absolute().relative_to(run))
+        raw = local(run, relative).read_bytes()
+        capture = json.loads(raw)
+        session_id = slug(capture["claude_session_id"])
+        require(relative == f"artifacts/claude-{session_id}/invocation.json",
+                "Use a Claude invocation.json from this run's artifacts.")
+        assignment = state["assignments"][-1]
+        require(capture["run_id"] == state["run_id"] and capture["project_root"] == state["checkout_root"]
+                and capture["assignment_id"] == assignment["id"] and capture["attempt"] == assignment["attempt"]
+                and capture["assignment_sha256"] == assignment["sha256"] and capture.get("finished_at"),
+                "Capture must be finished and belong to the current run, assignment and attempt.")
+        role = capture["worker_role"]
+        selection = state.get("role_settings", {}).get(role)
+        require(selection is not None and selection["runtime"] == "claude-code"
+                and capture.get("requested") == requested(selection),
+                f"{role}: capture does not apply the saved Claude Code selection.")
+        values = capture["observed"]
+        require(isinstance(values, dict) and values.keys() == set(ROLE_FIELDS) and
+                all(isinstance(value, str) and value for value in values.values()),
+                f"{role}: capture has invalid observations.")
+        evidence = {"capture": {"path": relative, "sha256": digest(raw)}}
+        if capture["exit_status"] != 0:
+            failure = capture.get("launch_error") or (
+                "interrupted" if capture.get("interrupted") else f"exit status {capture['exit_status']}"
+            )
+            evidence["launch_failure"] = failure + ". See " + str(Path(relative).with_name("stderr.log"))
+        return role_session(state, role, session_id, values, **evidence)
+    if args.session_role:
+        evidence = {"launch_failure": args.launch_failure} if args.launch_failure and state.get("role_settings") else {}
+        return role_session(state, args.session_role, args.session_id, observed(args), **evidence)
+    require(not args.launch_failure, "--launch-failure requires --session-role.")
+    return None
 
 
 def handoff(run, state, mismatches=()):
@@ -369,6 +591,14 @@ def handoff(run, state, mismatches=()):
             rows.append("- " + required + ": missing")
     rows += ["", "## Reports / claims", ""]
     rows += [f'- {r["kind"]}: {r["path"]} (sha256 {r["sha256"]})' for r in state["reports"]]
+    if state.get("role_settings"):
+        rows += ["", "## Saved role settings", ""]
+        for role, settings in state["role_settings"].items():
+            values = ", ".join(f"{field} {settings[field]} ({settings['sources'][field]})" for field in ROLE_FIELDS)
+            rows.append(f"- {role}: {values}")
+            problem = session_problem(run, state, latest_role_session(state, role))
+            if problem:
+                rows.append(f"  - {problem}")
     rows += ["", "## Accepted input snapshots", ""]
     rows += [f'- {x["role"]}: {x["source"]} → {x["path"]}' for x in state["inputs"]]
     rows += ["", "## Recent history / completed work", ""]
@@ -459,6 +689,36 @@ def start(args, root, framework):
         agreement.update(change=paths[0], binding_files=paths[1:],
                          accepted_revision=accepted_commit(root, args.accepted_revision))
     config, entries, fingerprint = inputs(root, framework, agreement)
+    caller = role_file(args.role_overrides, "caller overrides") if args.role_overrides else {}
+    installation = installation_roles(framework)
+    values = observed(args)
+    confirmed = None
+    require(not args.coordinator_confirmed or args.coordinator_open,
+            "--coordinator-confirmed applies only to an already-open Coordinator.")
+    if args.coordinator_confirmed:
+        confirmation = role_file(args.coordinator_confirmed, "user-confirmed Coordinator settings",
+                                 require_runtime=True)
+        require(confirmation.keys() == {"coordinator"} and confirmation["coordinator"].keys() == set(ROLE_FIELDS),
+                "Confirm the complete runtime, model and effort for the Coordinator alone.")
+        confirmed = confirmation["coordinator"]
+        differences = setting_mismatches(confirmed, values)
+        require(not differences, "User-confirmed settings conflict with runtime observations (" +
+                "; ".join(differences) + "). Open a fresh Coordinator with the intended settings.")
+        caller = {**caller, "coordinator": confirmed}
+    selections = resolve_roles(config.get("roles", {}), installation, caller)
+    if args.coordinator_open and confirmed is None:
+        verify_open_coordinator(selections["coordinator"], values)
+    if args.coordinator_selection:
+        preflight = settings_json(args.coordinator_selection, "Coordinator pre-launch selection")
+        require(isinstance(preflight, dict) and preflight.get("framework_revision") == config["framework_ref"]
+                and preflight.get("role") == "coordinator"
+                and preflight.get("argv") == runtime_arguments(selections["coordinator"])
+                and isinstance(preflight.get("role_settings"), dict)
+                and preflight["role_settings"].keys() == selections.keys()
+                and all(isinstance(entry, dict) and all(entry.get(field) == selections[role][field]
+                          for field in ROLE_FIELDS) for role, entry in preflight["role_settings"].items()),
+                "Role settings or Factory revision changed since pre-launch resolution. Resolve again "
+                "with role-settings --role coordinator and open a fresh Coordinator before starting.")
     required = select_checks(config, args.required, args.reason)
     require(Path(args.assignment).read_bytes().strip(), "Empty assignment.")
     current = candidate(root)
@@ -473,12 +733,21 @@ def start(args, root, framework):
              "required_check_reason": args.reason or "All configured checks are mandatory.",
              "starting_commit": current["commit"], "candidate": current, "phase": "ready",
              "assignments": [assignment_file(run, args.assignment, 1)], "sessions": [],
+             "role_settings": selections,
              "repair_limit": config.get("repair_limit", 2), "run_repairs": 0,
              "blockers": [], "next_action": args.next, "checks": [], "reports": [],
              "active_verifier": None, "history": []}
+    problem = None
+    if args.coordinator_open or args.coordinator_selection:
+        evidence = {"user_confirmed": confirmed} if confirmed else {}
+        session = role_session(state, "coordinator", args.session_id, values, **evidence)
+        state["sessions"].append(session)
+        problem = session_problem(run, state, session)
     save(run, state, "start", args.reason or "Bounded assignment accepted from " + args.change)
     result = {"run_id": run_id, "handoff": str(run / "handoff.md"), "accepted_input_fingerprint": fingerprint}
     result.update(observe_run(root, run, state, "run_started"))
+    if problem:
+        result.update(exit_code=2, session_problem=problem)
     return result
 
 
@@ -491,6 +760,8 @@ def invalidate(state, reason):
 
 def checkpoint(args, root, framework, run, state):
     require(state["phase"] not in TERMINAL, "Terminal run; use resume to inspect or start a new bounded run.")
+    if args.phase != "cancelled" and args.session_role != "coordinator":
+        require_coordinator_settings(run, state)
     require(not (args.repair and args.new_assignment), "Repair and new assignment are separate checkpoints.")
     require(args.required is None or args.reconcile, "Changing required checks needs --reconcile.")
     require(args.accepted_revision is None or args.reconcile, "Updating the accepted revision needs --reconcile.")
@@ -563,14 +834,24 @@ def checkpoint(args, root, framework, run, state):
         state["blockers"] = []
     if args.next:
         state["next_action"] = args.next
-    if args.session_role:
-        state["sessions"].append({"role": args.session_role, "session_id": args.session_id,
-                                  "runtime": args.runtime, "model": args.model, "at": now()})
+    session = import_session(run, state, args)
+    problem = None
+    if session:
+        state["sessions"].append(session)
+        problem = session_problem(run, state, session)
+        if session["role"] == "verifier" and state.get("role_settings"):
+            state["active_verifier"] = None
     if args.report or args.report_kind:
         require(args.report and args.report_kind, "Supply both --report and --report-kind.")
-        record_report(args, run, state)
+        require(session is None or session["role"] == args.report_kind, "Session and report must have the same role.")
+        problem = problem or session_problem(run, state, latest_role_session(state, args.report_kind))
+        if not problem:
+            record_report(args, run, state)
     save(run, state, "checkpoint", args.reason)
-    return {"phase": state["phase"], "next_action": state["next_action"], "run_id": state["run_id"]}
+    result = {"phase": state["phase"], "next_action": state["next_action"], "run_id": state["run_id"]}
+    if problem:
+        result.update(exit_code=2, session_problem=problem)
+    return result
 
 
 def resume(root, framework, run, state):
@@ -578,6 +859,7 @@ def resume(root, framework, run, state):
     next_action = handoff(run, state, problems)
     return {"run_id": state["run_id"], "phase": state["phase"], "change": state["change"],
             "candidate": candidate(root), "mismatches": problems,
+            "role_settings": state.get("role_settings"),
             "unfinished_check_ids": [c["id"] for c in state["checks"] if c["outcome"] == "running"],
             "blockers": state["blockers"], "next_action": next_action, "handoff": str(run / "handoff.md")}
 
@@ -612,8 +894,12 @@ def record_report(args, run, state):
     folder = "artifacts" if kind == "builder" else "reviews"
     path = folder + "/" + identity + (".json" if kind == "verifier" else ".txt")
     atomic(local(run, path), data)
-    state["reports"].append({"id": identity, "kind": kind, "path": path, "sha256": digest(data),
-                             "at": now(), "classification": "agent report; not a tool-captured check"})
+    metadata = {"id": identity, "kind": kind, "path": path, "sha256": digest(data),
+                "at": now(), "classification": "agent report; not a tool-captured check"}
+    session = latest_role_session(state, kind)
+    if session is not None and state.get("role_settings"):
+        metadata["session_index"] = next(i for i, entry in enumerate(state["sessions"]) if entry is session)
+    state["reports"].append(metadata)
     if kind == "verifier":
         state["active_verifier"] = identity
 
@@ -632,6 +918,7 @@ def stop_group(process):
 
 
 def check(args, root, framework, run, state):
+    require_coordinator_settings(run, state)
     require(state["phase"] in {"building", "verifying"}, "Checks require building or verifying phase.")
     problems = mismatches(root, framework, run, state)
     require(not problems, "; ".join(problems) + " Use checkpoint --reconcile.")
@@ -698,12 +985,16 @@ def check(args, root, framework, run, state):
 def gate(root, framework, run, state):
     problems = mismatches(root, framework, run, state)
     require(not problems, "; ".join(problems))
+    require_coordinator_settings(run, state)
     require(not candidate(root)["status"], "dirty_unrelated_tree: completion needs a clean committed candidate. "
             "Preserve these paths and deliberately commit authorized work or start a new run in a clean checkout:\n" +
             candidate(root)["status"])
     require(not any(c["outcome"] == "running" for c in state["checks"]), "Unfinished checks cannot complete.")
     require(state["active_verifier"], "Missing current verifier report.")
     metadata = next(r for r in state["reports"] if r["id"] == state["active_verifier"])
+    if "session_index" in metadata:
+        problem = session_problem(run, state, state["sessions"][metadata["session_index"]])
+        require(not problem, problem)
     require(intact(run, metadata), "Verifier report hash mismatch.")
     report = read_json(local(run, metadata["path"]))
     verifier_shape(report)
@@ -757,6 +1048,11 @@ def parser():
     init = sub.add_parser("init", help="Attach references and exact ignore rule without overwriting.")
     init.add_argument("--config")
     init.add_argument("--ref", help="Resolve and pin this framework commit instead of the template value.")
+    lookup = sub.add_parser("role-settings", help="Resolve settings before launch or read saved settings for a run.")
+    lookup.add_argument("--role", choices=sorted(ROLE_DEFAULTS), help="Include this role's native CLI arguments.")
+    lookup.add_argument("--overrides", type=Path, help="Caller role overrides JSON.")
+    lookup.add_argument("--run", help="Use the resolved selections saved for this run.")
+    lookup.add_argument("--coordinator-open", action="store_true", help="Compare observations with the Coordinator selection.")
     begin = sub.add_parser("start")
     begin.add_argument("--run")
     begin.add_argument("--change", required=True)
@@ -769,6 +1065,13 @@ def parser():
     begin.add_argument("--next", required=True)
     begin.add_argument("--required")
     begin.add_argument("--reason")
+    begin.add_argument("--role-overrides", type=Path, help="Caller role overrides JSON.")
+    open_mode = begin.add_mutually_exclusive_group()
+    open_mode.add_argument("--coordinator-selection", type=Path, metavar="FILE",
+                           help="Role settings JSON used to open a fresh Coordinator.")
+    open_mode.add_argument("--coordinator-open", action="store_true", help="Validate an already-open Coordinator.")
+    begin.add_argument("--coordinator-confirmed", type=Path, metavar="FILE",
+                       help="User-confirmed settings JSON for the already-open Coordinator alone.")
     cp = sub.add_parser("checkpoint")
     cp.add_argument("--run", required=True)
     cp.add_argument("--reason", required=True)
@@ -783,10 +1086,9 @@ def parser():
     cp.add_argument("--required")
     cp.add_argument("--repair", action="store_true")
     cp.add_argument("--new-assignment")
-    cp.add_argument("--session-role", choices=["builder", "verifier", "observer", "coordinator"])
-    cp.add_argument("--session-id", default="unknown")
-    cp.add_argument("--runtime", default="unknown")
-    cp.add_argument("--model", default="unknown")
+    cp.add_argument("--session-role", choices=sorted(ROLE_DEFAULTS))
+    cp.add_argument("--session-capture", type=Path, metavar="FILE", help="Import a completed Claude invocation.json.")
+    cp.add_argument("--launch-failure", help="Record a native launcher rejection for the selected session role.")
     cp.add_argument("--report-kind", choices=["builder", "verifier", "observer"])
     cp.add_argument("--report")
     command = sub.add_parser("check")
@@ -794,6 +1096,11 @@ def parser():
     command.add_argument("--id", required=True)
     sub.add_parser("resume").add_argument("--run", required=True)
     sub.add_parser("complete").add_argument("--run", required=True)
+    for command in (lookup, begin, cp):
+        if command is not lookup:
+            command.add_argument("--session-id", default="unknown")
+        for field in ROLE_FIELDS:
+            command.add_argument("--" + field, default="unknown", help=f"Runtime-observed {field}, if available.")
     return p
 
 
@@ -803,6 +1110,8 @@ def main():
         root, framework = checkout(args.project), checkout(args.framework)
         if args.command == "init":
             result = initialize(args, root, framework)
+        elif args.command == "role-settings":
+            result = role_lookup(args, root, framework)
         else:
             with coordinator(root):
                 if args.command == "start":
