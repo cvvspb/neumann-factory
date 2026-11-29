@@ -29,12 +29,13 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
   The same adapter currently behaves differently when selected by name or
   executable path. [OpenSpec change: adopt-opentelemetry-tracing](openspec/changes/adopt-opentelemetry-tracing/proposal.md).
 
-- [ ] **NF-5 — Hand off the Designer's worktree to the Coordinator.** When
-  a draft needs isolation from other work, have the Designer create a
-  feature worktree from the intended target branch. At acceptance, commit the
-  agreed files and hand over the clean checkout, accepted revision and exact
-  spec paths. The Coordinator takes over edits, starts the run in that same
-  worktree and owns integration and cleanup.
+- [ ] **NF-5 — Hand off the Designer's worktree to the Coordinator.** Create
+  a feature worktree from the intended target branch before the first spec
+  write. The Designer commits the accepted specs in that worktree and merges
+  them into the shared target branch only at the user's request. The
+  Coordinator takes over the same worktree with the accepted revision and
+  exact spec paths, starts the run and owns delivery integration and cleanup.
+  [OpenSpec draft: hand-off-designer-worktree](openspec/changes/hand-off-designer-worktree/proposal.md).
 
 ## Resolved issues
 
