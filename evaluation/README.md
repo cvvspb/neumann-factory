@@ -84,7 +84,11 @@ Create a settings file containing the exact `codex --version` output in
 `runtime`, the concrete `model`, the `effort`, and a `rate_basis` description.
 For an available pinned token rate, add a `rates` object with `currency`,
 `input_per_million`, `cached_input_per_million` and `output_per_million`.
-Usage and cost coverage reflect the records actually available.
+Usage and cost coverage reflect the records actually available. On a Factory
+revision with role settings, the bundled driver passes the frozen Codex
+selection to the Coordinator, Builder, Verifier and Observer. Native agent
+definitions and the private runtime evidence still apply. Explicit caller
+overrides for those roles must agree with the frozen settings.
 
 ```sh
 python3 evaluation/delivery.py freeze "$RESULTS/checks/scored-freeze" \
@@ -133,6 +137,16 @@ own gates pass. Use `--jobs N` to change the limit for one batch or
 ```sh
 codex login status
 export NEUMANN_EVAL_MODEL=gpt-6.2-sol NEUMANN_EVAL_EFFORT=high
+export NEUMANN_EVAL_ROLE_OVERRIDES_FILE="$(mktemp)"
+cat > "$NEUMANN_EVAL_ROLE_OVERRIDES_FILE" <<'JSON'
+{
+  "roles": {
+    "builder": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+    "verifier": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+    "observer": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
+  }
+}
+JSON
 RESULTS="$PWD/evaluation/results"
 mkdir -p "$RESULTS/checks"
 FACTORY_REV=$(git rev-parse HEAD)
@@ -141,6 +155,16 @@ python3 evaluation/delivery.py compare "$BATCH" --case django__django-12983 \
   --driver evaluation/codex_solver.py --factory-repo "$PWD" \
   --factory-revision "$FACTORY_REV"
 ```
+
+For a Factory revision with role settings, the bundled driver resolves them
+before starting the Coordinator and passes the same overrides and selection
+to the new run. `NEUMANN_EVAL_MODEL` and `NEUMANN_EVAL_EFFORT` set the
+standalone selection and can also set the Factory Coordinator fields.
+`NEUMANN_EVAL_ROLE_OVERRIDES_FILE` accepts any supported role overrides, with
+the bundled driver's existing sandbox limited to Codex delivery roles. Set
+the Verifier to Codex explicitly when using a revision that ships a Claude
+Code default. If a Factory revision predates role settings, unset the
+override-file variable to use its historical launch route.
 
 Repeat `--case` with case IDs or manifest paths in the order you want them
 reported. The single-case syntax `compare CASE OUTPUT` uses the same batch

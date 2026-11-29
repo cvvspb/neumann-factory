@@ -9,6 +9,12 @@ consumer checkout. For a pinned run use the Factory skills at its framework
 revision. Use a clean checkout of that revision or read the
 named file and any needed companions with `git -C "$FACTORY" show "$REV:skills/<path>"`.
 
+Before a fresh Designer chat, use `role-settings --role designer` with any
+one-off caller override. Include the selected runtime, concrete model and
+effort in the opening instructions and apply them with the host's controls.
+When the host requires manual selection, give the operator these settings
+before opening the chat. The handoff can reference available host observations.
+
 Start here when the user brings an idea or a proposed solution. Read the
 target checkout's instructions and treat the proposal as a hypothesis. Use
 the project's implementation, tests, diagnostics and active changes to
@@ -77,13 +83,17 @@ Act as Coordinator for <absolute target checkout>. Use the Factory at <framework
 Deliver <bounded outcome and scope>. The user accepted project commit <full Git revision>.
 Primary change: <project-relative path>. Additional binding files: <exact paths or none>.
 <Point to the agreed outcomes, binding or delegated choices, deferred scope and any unresolved boundary.>
+Coordinator launch: <selected runtime, concrete model ID, effort, pre-launch selection JSON and caller overrides if supplied>.
 Start from roles/coordinator.md in the Factory. Follow the target instructions and pinned workflow.
 Check the selected files against the accepted revision, start the bounded run and own delivery with the user.
 ```
 
 When the user explicitly requests implementation in a new chat, use the host's
 new-chat action to open a separate, user-facing Coordinator chat for the target
-checkout with this message. If the host lacks that action, give the user the
-same opening to paste into a new chat. A nested worker session cannot serve as
-that peer chat. The user can close the Designer chat and continue with the
-Coordinator. The Coordinator owns implementation, delivery dispatch and run state.
+checkout with this message. Resolve `role-settings --role coordinator` first
+using the overrides for the upcoming run. Supply the chosen model and effort
+through the peer-chat controls when available. If the host needs manual chat
+creation or model selection, give the user the opening and the settings to
+select before starting a new chat. The user can close the Designer chat and
+continue with the Coordinator. The Coordinator owns implementation, delivery
+dispatch and run state.

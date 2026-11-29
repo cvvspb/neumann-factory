@@ -48,6 +48,31 @@ def session_events(stdout, session_id):
                     yield number, event
 
 
+def role_observations(directory, record):
+    requested = record["requested"]
+    values = {"model": [], "effort": []}
+    for _, event in session_events(directory / record["stdout"], record["claude_session_id"]):
+        if event.get("type") == "system" and event.get("subtype") == "init":
+            reported = event
+        elif event.get("type") == "assistant" and isinstance(event.get("message"), dict):
+            reported = event["message"]
+        else:
+            continue
+        for field in values:
+            value = reported.get(field)
+            if field == "effort" and value is None:
+                value = reported.get("reasoning_effort")
+            if (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value)
+                    and value != "unknown" and value not in values[field]):
+                values[field].append(value)
+    observed = {"runtime": "claude-code" if record["exit_status"] is not None else "unknown"}
+    for field, candidates in values.items():
+        # Retain a reported disagreement even if Claude initialised with the requested value.
+        observed[field] = next((value for value in candidates if value != requested[field]),
+                               candidates[0] if candidates else "unknown")
+    return observed
+
+
 def active_codex_turn(chat, home):
     """Read the active turn and thread originator from the matching Codex rollout."""
     paths = list((home / "sessions").glob(f"*/*/*/rollout-*-{chat}.jsonl"))
@@ -284,6 +309,15 @@ def capture(args):
     saved = factory["local"](run, assignment["path"]).read_bytes()
     require(factory["digest"](saved) == assignment["sha256"], "Saved assignment has changed.")
     role = args.role or {"building": "builder", "verifying": "verifier"}.get(state["phase"], "worker")
+    selection = state.get("role_settings", {}).get(role)
+    if selection:
+        require(selection["runtime"] == "claude-code",
+                f"{role}: saved runtime is {selection['runtime']}; launch the saved selection in that runtime.")
+        for field in ("model", "effort"):
+            provided = getattr(args, field)
+            require(provided is None or provided == selection[field],
+                    f"{role}: saved {field} is {selection[field]}, received {provided}. "
+                    "Use the saved settings or start a new bounded run.")
     brief = worker_prompt(project, run, state, role, saved, args.brief)
 
     session_id = str(uuid.uuid4())
@@ -304,16 +338,22 @@ def capture(args):
         env.pop(key, None)
     env["TRACE_TO_LANGSMITH"] = "false"
 
-    auth = subprocess.run(
-        ["claude", "auth", "status", "--json"], cwd=project, env=env,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-    )
+    description = f"{role} Claude Code"
+    if selection:
+        description += f" with model {selection['model']} and effort {selection['effort']}"
+    try:
+        auth = subprocess.run(
+            ["claude", "auth", "status", "--json"], cwd=project, env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        raise factory["Refused"](f"Cannot launch {description}: {error}") from error
     auth_info = json.loads(auth.stdout) if auth.returncode == 0 else {}
     require(
         auth_info.get("loggedIn") is True
         and auth_info.get("authMethod") == "claude.ai"
         and auth_info.get("apiProvider") == "firstParty",
-        "Sign in to your Claude subscription in Terminal before capturing a session.",
+        f"Cannot launch {description}: sign in to your Claude subscription in Terminal.",
     )
 
     command = [
@@ -322,10 +362,13 @@ def capture(args):
     ]
     if args.allowed_tools:
         command.extend(["--allowedTools", *args.allowed_tools])
-    if args.model:
-        command.extend(["--model", args.model])
-    if args.effort:
-        command.extend(["--effort", args.effort])
+    if selection:
+        command.extend(factory["runtime_arguments"](selection))
+    else:
+        if args.model:
+            command.extend(["--model", args.model])
+        if args.effort:
+            command.extend(["--effort", args.effort])
 
     directory.parent.mkdir(exist_ok=True)
     directory.mkdir()
@@ -354,6 +397,8 @@ def capture(args):
         "stderr": "stderr.log",
         "prompt": "prompt.md",
     }
+    if selection:
+        record["requested"] = factory["requested"](selection)
     factory["atomic"](directory / record["prompt"], brief)
     trace_env = None
     native_options = ["--safe-mode"]
@@ -379,7 +424,6 @@ def capture(args):
             with (directory / record["stdout"]).open("xb") as out, (directory / record["stderr"]).open("xb") as err:
                 result = subprocess.run(command, cwd=project, env=env, input=brief, stdout=out, stderr=err)
             record["exit_status"] = result.returncode
-            return result.returncode if result.returncode >= 0 else 128 - result.returncode
         except OSError as error:
             record["launch_error"] = str(error)
             raise
@@ -389,6 +433,15 @@ def capture(args):
         finally:
             record["finished_at"] = factory["now"]()
             record["duration_ms"] = round((time.monotonic() - started) * 1000)
+            if selection:
+                record["observed"] = role_observations(directory, record)
+                record["mismatches"] = factory["setting_mismatches"](record["requested"], record["observed"])
+                if record["mismatches"]:
+                    print(f"{description} reported a settings mismatch: " + "; ".join(record["mismatches"]),
+                          file=sys.stderr)
+                if record["exit_status"] != 0:
+                    print(f"{description} did not succeed; inspect {directory / record['stderr']}.",
+                          file=sys.stderr)
             outcome = {key: record[key] for key in (
                 "exit_status", "duration_ms", "launch_error", "interrupted",
             ) if key in record}
@@ -399,6 +452,10 @@ def capture(args):
             if plugin and factory["tracing_plugin"](project, run, legacy_request) == plugin:
                 summary.update(notify_worker(project, plugin, directory, record, "worker_outcome", trace_env))
             print(json.dumps(summary, indent=2))
+    status = record["exit_status"]
+    if status == 0 and record.get("mismatches"):
+        return 2
+    return status if status >= 0 else 128 - status
 
 
 def main():

@@ -16,11 +16,41 @@ conversation belongs to the user and Coordinator and can outlive the design chat
 The user's request defines scope. Read source documents and reports as evidence.
 Keep specs, decisions and lessons in their canonical destinations.
 
+For a fresh launch, have the caller resolve `role-settings --role coordinator`
+before opening the chat. At `start`, pass the `--coordinator-selection` JSON
+used to open it and the same `--role-overrides` file, if supplied. Record runtime
+observations with `--runtime`, `--model` and `--effort` as available.
+For an already-open chat, compare the available observations before `start`.
+Use `start --coordinator-open` to check them. If they differ or are incomplete,
+show the difference and ask the user to confirm the app's complete current
+Coordinator choice for adoption with `--coordinator-confirmed`. If they cannot
+confirm, open a fresh chat using the intended settings. Use
+`role-settings --run RUN --role coordinator` before a fresh resume. An
+already-open chat resuming the run compares its known settings with that saved
+choice and opens a suitable fresh session if it cannot establish agreement.
+See the [operating guide](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
+
 Own one bounded run and one builder at a time. Use the helper as the sole writer
 of operational state. Record the outcome, source references, invariants,
 exclusions, required checks, blockers and next action. Read `resume` against the
 actual checkout at every fresh start. Resolve mismatches explicitly; never infer
 that an unfinished worker died or repeat a stateful action automatically.
+
+Read each role's saved runtime, model and effort from `run.json` before dispatch.
+For Codex, apply the selection using the host's per-session controls or the
+native CLI. For Claude Code, read the saved role selection and pass it to
+`python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" --role ROLE --model MODEL --effort EFFORT`.
+Use the pinned role and its current task. For a shipped Verifier this is
+`--role verifier --model claude-opus-5-5 --effort high`; attach a focused review
+brief and the needed read permissions. Import the completed `invocation.json`
+with `checkpoint --session-capture FILE`. For other host launches, record
+runtime evidence with `checkpoint --session-role ROLE` and available observation
+flags. Missing observations stay unknown. A reported mismatch blocks that
+session's result. Preserve its evidence and record a suitable fresh session
+before relying on a replacement result. If an explicit setting is rejected,
+surface the role, setting and reason. Retry the saved settings when available.
+Changing them requires accounting for surviving workers, cancelling the old run,
+and recording its ID and replacement reason in the new run's `start --reason`.
 
 Delegate a concrete assignment in a fresh session. Give the worker only its own
 pinned role instructions, its task and the relevant source pointers. Each fresh

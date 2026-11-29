@@ -24,6 +24,113 @@ change path, additional binding paths and accepted project Git revision. You can
 close the design chat. If you already have an actionable accepted spec, start
 directly with the Coordinator in the target project.
 
+### Choose role settings before launch
+
+Each role has a runtime, concrete model ID and explicit reasoning effort.
+The pinned Factory revision supplies Codex `gpt-6.2-sol` at `high` for
+Designer, Coordinator, Builder and advisory Observer. It supplies Claude Code
+`claude-opus-5-5` at `high` for Verifier. An existing attachment adopts these
+defaults when you update its Factory pin to a revision with role settings.
+
+An installation file or the optional `roles` object in `.agent/project.json`
+can provide only the roles and fields you need. Each project or installation
+role entry identifies its runtime.
+
+```json
+{"roles":{"builder":{"runtime":"codex","model":"gpt-6-luna"}}}
+```
+
+Set or remove the installation file's absolute path in the Factory checkout's
+local Git configuration.
+
+```sh
+git -C "$FACTORY" config --local neumannFactory.roleDefaultsFile \
+  "$HOME/.config/neumann-factory/role-defaults.json"
+git -C "$FACTORY" config --local --unset neumannFactory.roleDefaultsFile
+```
+
+A caller override file uses the same shape and can set a single model or
+effort, for example `{"roles":{"builder":{"effort":"medium"}}}`. The highest
+applicable source wins in this order: caller, project, installation, shipped.
+Fields inherit only from entries for the selected runtime. When switching a
+runtime, give the caller override a concrete model ID and any required effort
+that its runtime cannot inherit.
+
+Resolve a Designer or Coordinator before opening the chat. Set `OVERRIDES` to
+the absolute path of the caller override file when using one. Redirect the
+Coordinator selection to an absolute path you can pass to the chat.
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings --role designer
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings \
+  --role coordinator --overrides "$OVERRIDES" > "$SELECTION"
+```
+
+Omit `--overrides` when using defaults. Include the runtime, model and effort
+in the role opening. For a Codex peer-chat action with explicit model and effort
+controls, pass the model ID as `model` and the effort as `thinking`. Where the
+operator selects the runtime or settings manually, give them the choices and
+role opening before the chat starts. The Designer handoff carries the
+Coordinator selection and override paths when supplied.
+
+#### Automated Coordinator launch
+
+The same lookup works in an unattached project using the installed Factory
+revision. The caller owns runtime launch and permissions. Put the role and
+bounded task in `OPENING` and tell the Coordinator to use
+`--coordinator-selection "$SELECTION"` and the same caller file via
+`--role-overrides "$OVERRIDES"` when it invokes `start`. If setting up a new
+attachment, initialize it with the same Factory pin. The helper checks agreement
+at `start` before recording settings.
+
+Use the selected runtime's binary and the `argv` from the pre-launch output.
+This example sends the opening on standard input and retains each runtime's
+native session stream. Give the session the permissions needed for its task
+using the relevant runtime's controls.
+
+```sh
+python3 - "$SELECTION" "$PROJECT" "$OPENING" > "$LAUNCH_LOG" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+selection, project, opening = sys.argv[1:]
+data = json.loads(Path(selection).read_bytes())
+runtime = data["role_settings"]["coordinator"]["runtime"]
+if runtime == "codex":
+    command = ["codex", "exec", "--json", *data["argv"], "-"]
+else:
+    command = ["claude", "-p", "--verbose", "--output-format", "stream-json", *data["argv"]]
+with Path(opening).open("rb") as prompt:
+    sys.exit(subprocess.run(command, cwd=project, stdin=prompt).returncode)
+PY
+```
+
+The bundled evaluation driver applies the same selection with its isolated
+Codex launch and passes the input files to the Coordinator. Its sandbox
+requires Codex for the delivery roles. See the [evaluation guide](../evaluation/README.md#compare-solvers-on-an-individual-case).
+
+#### Already-open Coordinator
+
+If your Coordinator chat is already open, compare its **runtime observations**
+with the intended selection by supplying the available `--runtime`, `--model`
+and `--effort` to `start --coordinator-open`. Supply `--session-id` if
+available. The helper refuses to start when evidence differs or is incomplete.
+The user may confirm the app's complete current settings and adopt them for
+the Coordinator alone. Save that confirmation in a separate JSON file such as
+`{"roles":{"coordinator":{"runtime":"codex","model":"gpt-6-luna","effort":"medium"}}}`
+and pass `--coordinator-confirmed FILE` with `--coordinator-open`. Keep any
+runtime observation flags separate. An effort missing from runtime evidence
+stays unknown even when the user confirms it. If the user cannot confirm the
+complete choice, open a fresh Coordinator with the intended selection.
+
+For a resumed run, use `role-settings --run RUN --role coordinator` before
+opening the fresh Coordinator. An already-open chat can add
+`--coordinator-open` and the available observation flags to that lookup. If
+agreement cannot be established, use the saved choice to open a fresh chat.
+Record its observations with `checkpoint --session-role coordinator`.
+
 ### Load skills for a role or task
 
 Give a fresh agent its role and task. On direct entry, it opens the selected
@@ -289,7 +396,8 @@ temporary text file. `start` copies it into ignored run storage.
 ```sh
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-001 \
   --change docs/accepted-change.md --assignment /path/to/assignment.md \
-  --next 'Launch a fresh builder for the bounded assignment'
+  --next 'Launch a fresh builder for the bounded assignment' \
+  --coordinator-selection "$SELECTION"
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
   --reason 'Assignment ready for the builder' --phase building
 ```
@@ -304,7 +412,8 @@ CHANGE=openspec/changes/my-change
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-001 \
   --change "$CHANGE/proposal.md" --binding-file "$CHANGE/specs/example/spec.md" \
   --binding-file "$CHANGE/design.md" --accepted-revision "$ACCEPTED_PROJECT_COMMIT" \
-  --assignment /path/to/assignment.md --next 'Launch the Builder'
+  --assignment /path/to/assignment.md --next 'Launch the Builder' \
+  --coordinator-selection "$SELECTION"
 ```
 
 `start` checks each selected file's bytes against that commit. An unrelated
@@ -312,6 +421,11 @@ commit can advance HEAD. A missing or changed selected file must be resolved
 before dispatch. Keep `tasks.md` as editable delivery guidance and leave the
 shared project configuration as it stands. A single Markdown handoff can use
 just `--change` and `--accepted-revision` for the same check.
+
+Use the same `--role-overrides "$OVERRIDES"` when the pre-launch resolution
+used caller overrides. For an already-open Coordinator, use the open-chat
+procedure above. For a fresh session, supply available runtime observations and
+the session ID at `start` or later through `checkpoint`.
 
 Immediately before dispatching a Builder through the host runtime, run the
 building checkpoint shown above for the current assignment. Resolve any reported
@@ -405,7 +519,17 @@ A new checkout needs a new run; reference the old run in its start reason.
 
 ## Fresh sessions in the installed runtime
 
-The live demonstration uses Codex's native fresh subagents (`fork_turns: "none"`).
+For each dispatch, read the role's selected `runtime`, `model` and `effort` in
+`run.json`. The read-only `role-settings --run RUN --role ROLE` returns these
+settings, their sources and the arguments for the selected role's native CLI.
+Run settings follow the run through fresh sessions, assignment changes and
+repairs. Project and installation edits affect future runs. Project attachment
+drift still requires reconciliation. An earlier run with no saved role settings
+uses its existing launch behaviour.
+
+When using Codex's native fresh subagents (`fork_turns: "none"`), apply the saved
+`model` and `effort` through the host's per-spawn model and reasoning effort
+controls where available.
 Each brief supplies the target and Factory checkout paths, run ID, the worker's
 own pinned role and relevant canonical sources. Give the Builder its assignment,
 the Verifier requirements and evidence before Builder conclusions, and the
@@ -413,29 +537,58 @@ Observer its bounded question and staged reading order. Give a resumed
 Coordinator the checkout, run and its pinned role pointers. The Coordinator
 imports returns and captures checks.
 
-For an installed Codex CLI, the inspected local help supports this equivalent
-manual launch recipe (the CLI recipe itself is not the live demonstration):
+The installed Codex CLI can apply the saved arguments when opening a fresh
+session directly. Here `MODEL` and `EFFORT` come from the saved selection for
+the role being launched.
 
 ```sh
-codex exec -C "$PROJECT" --sandbox workspace-write - < /path/to/fresh-builder-brief.txt
-codex exec -C "$PROJECT" --sandbox read-only - < /path/to/fresh-verifier-brief.txt
+codex exec --json -C "$PROJECT" --sandbox workspace-write \
+  --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" - < /path/to/fresh-builder-brief.txt
+codex exec --json -C "$PROJECT" --sandbox read-only \
+  --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" - < /path/to/fresh-review-brief.txt
 ```
 
-Start a new session for each role; do not use resume/fork of the builder for
-verification. A resumed coordinator means a **fresh session reading run files**,
-not a runtime continuation with the old conversation. If native fresh sessions
-are unavailable, open one manually and provide these same pointers; label that
-route accurately. Tool permissions remain the runtime's responsibility.
+Start a new session for each role. A resumed Coordinator is a fresh session
+reading the saved run files. When opening a session manually, supply the same
+role and task pointers. Tool permissions remain the runtime's responsibility.
+
+Record the native session ID, requested settings and available runtime
+observations through `checkpoint --session-role ROLE --session-id ID` with
+`--runtime`, `--model` and `--effort` for fields the runtime reports. Leave flags
+for unavailable observations out. Keep any observed setting even when it differs.
+The helper records the disagreement and refuses to import that result. The
+Coordinator can record a fresh session using the saved selection, then import
+that session's report. Import the report together with its session evidence
+using `--report-kind ROLE --report FILE`. After a mismatch in the same
+assignment attempt, identify the producing session with its concrete runtime
+ID. When importing session evidence and the report together, use a session
+capture or specify `--session-id ID`. For a separate report, use
+`--report-session-id ID` or give the recorded ID in the Verifier report's
+`session_id` or `session.session_id` field. All supplied IDs must agree. A
+separate import can use a matching retry's recorded ID. A delayed report from
+the mismatched session remains blocked.
+
+If the runtime rejects a requested setting, preserve its reason and report
+the role and saved settings. A native rejection can be recorded using
+`checkpoint --session-role ROLE --launch-failure REASON`. Retry the same saved
+selection if access returns. To change settings, account for any surviving
+workers, cancel the old run and include the predecessor ID and why it was
+replaced in the new run's `start --reason`. A replacement can use a suitable
+committed candidate with fresh checks and verification. Follow the existing
+repair rules and obtain the scope decision if the old run hit its limit.
 
 ## Dispatch a Claude Code worker
 
 For Claude assignments, dispatch through the Factory launcher from the
 coordinator. Use an existing run and subscription sign-in. Pass the target
-checkout and run ID from any working directory.
+checkout, run ID and saved role settings from any working directory. For the
+shipped Verifier the command includes these model and effort arguments.
 
 ```sh
 python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" \
-  --coordinator-chat-id "$COORDINATOR_CHAT_ID"
+  --role verifier --model claude-opus-5-5 --effort high \
+  --coordinator-chat-id "$COORDINATOR_CHAT_ID" --brief /path/to/review.md \
+  --tools Read --allowed-tools Read
 ```
 
 Omit `--coordinator-chat-id` when the coordinator chat ID is unavailable.
@@ -457,8 +610,9 @@ even in that mode. For a read-only review, use `--tools Read --allowed-tools Rea
 to let the worker open its project files and evidence. For skills or sources in
 another checkout, permit the specific Git read it needs with `--tools Bash`
 and a matching `--allowed-tools` rule. A worker with insufficient access applies
-its role's missing-skill rule and reports any missing evidence. Use `--model`
-and `--effort` to select the review model and effort when needed.
+its role's missing-skill rule and reports any missing evidence. For an older
+run with no saved role settings, the launcher still accepts manual `--model`
+and `--effort` choices.
 
 Each invocation prints its capture path under
 `.agent/runs/<run-id>/artifacts/claude-<session-id>/`. It writes raw stdout and
@@ -469,9 +623,11 @@ The launcher records `worker_dispatched` before starting Claude and
 `worker_outcome` when the process returns or the launcher catches a failure. The events and invocation
 record share the dispatch, project, run, assignment, attempt and Claude session
 IDs. A dispatch without an outcome event indicates an incomplete event record.
-
-The launcher reads `run.json`, and the coordinator records workflow decisions
-through the Factory helper.
+The invocation retains the requested selection, the runtime's observations and
+any disagreement. The capture's exit status preserves the runtime's own
+outcome. Import the finished invocation with
+`checkpoint --session-capture /path/to/invocation.json`, optionally alongside
+the report flags. The Coordinator owns this run-state update.
 
 ### Select factory tracing for a checkout
 

@@ -7,11 +7,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from evaluation import delivery, grading, runner_resources as resources
+from evaluation import delivery, grading, pilot, runner_resources as resources
 
 
 class DeliveryTests(unittest.TestCase):
@@ -364,6 +365,265 @@ else:
                 else:
                     self.assertEqual(result["exit_code"], 0, stderr)
                     self.assertLess(result["elapsed_seconds"], budget)
+
+    def make_factory_fixture(self, *, scored=False):
+        source = Path(__file__).resolve().parents[1]
+        factory_repo = self.root / "framework-source"
+        factory_repo.mkdir()
+        delivery.git(factory_repo, "init", "--quiet")
+        for name in delivery.FACTORY_FILES:
+            self.write(name, (source / name).read_bytes(), root=factory_repo)
+        if scored:
+            self.write("evaluation/cases/django__django-12983/reference.patch",
+                       b"fixture private patch", root=factory_repo)
+        delivery.git(factory_repo, "add", "--all")
+        delivery.git(factory_repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                     "commit", "--quiet", "-m", "Factory fixtures")
+        revision = delivery.git(factory_repo, "rev-parse", "HEAD").decode().strip()
+        return factory_repo, revision
+
+    def test_bundled_driver_passes_native_and_saved_factory_role_overrides(self):
+        factory_repo, revision = self.make_factory_fixture()
+        brief = self.repo / "accepted.md"
+        brief.write_text("fixture accepted brief\n")
+        self.commit("accepted")
+        self.pin = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
+        check = self.root / "public.json"
+        check.write_text('{"argv": ["fake-check"]}')
+        overrides = self.root / "caller.json"
+        overrides.write_text(json.dumps({"roles": {
+            "coordinator": {"runtime": "codex", "model": "gpt-6-luna", "effort": "medium"},
+            "builder": {"effort": "low"},
+            "verifier": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+        }}))
+        codex = self.root / "codex"
+        codex.write_text(f"#!{sys.executable}\n" + dedent("""\
+            import json
+            import os
+            from pathlib import Path
+            import subprocess
+            import sys
+
+            def option(key):
+                return sys.argv[sys.argv.index(key) + 1]
+
+            if sys.argv[1:] == ["--version"]:
+                print("fixture Codex")
+            elif sys.argv[1] == "sandbox":
+                print("fixture isolation preflight")
+            else:
+                root = Path(option("--output-last-message")).parent
+                (root / "codex-launched").touch()
+                assert option("--model") == "gpt-6-luna"
+                assert 'model_reasoning_effort="medium"' in sys.argv
+                assert 'permissions.pilot.network.enabled=false' in sys.argv
+                workspace = Path(option("-C"))
+                assert str(root / "test-command") + '"="read"' in " ".join(sys.argv)
+                assert "NEUMANN_EVAL_ROLE_OVERRIDES_FILE" not in os.environ
+                brief = sys.stdin.read()
+                overrides = root / "test-command/role-overrides.json"
+                selection = root / "test-command/role-selection.json"
+                assert "--role-overrides " + json.dumps(str(overrides)) in brief
+                assert "--coordinator-selection " + json.dumps(str(selection)) in brief
+                assert brief.endswith("fixture accepted brief\\n")
+                if os.environ.get("FIXTURE_COORDINATOR_MISMATCH"):
+                    print(json.dumps({"type": "thread.started", "thread_id": "fixture",
+                                      "model": "gpt-6.2-sol"}), flush=True)
+                else:
+                    helper = [sys.executable, str(root / "factory/neumann-factory"), "--project", str(workspace)]
+                    config = root / "scratch/config.json"
+                    config.write_text(json.dumps({"format_version": 1, "project_id": "fixture",
+                        "framework_ref": "HEAD", "documents": {"requirements": ["accepted.md"]},
+                        "checks": [{"id": "public", "argv": ["true"], "cwd": ".", "timeout_seconds": 3}],
+                        "execution_scope": {"allowed": "fixture", "escalate": "scope"}}))
+                    assert not (workspace / ".agent/project.json").exists()
+                    subprocess.run([*helper, "init", "--config", str(config)], check=True)
+                    assignment = root / "scratch/assignment.md"
+                    assignment.write_text("fixture assignment")
+                    subprocess.run([*helper, "start", "--run", "fixture", "--change", "accepted.md",
+                                    "--accepted-revision", "HEAD", "--assignment", str(assignment),
+                                    "--next", "fixture builder", "--role-overrides", str(overrides),
+                                    "--coordinator-selection", str(selection), "--session-id", "fixture",
+                                    "--runtime", "codex"], check=True)
+                    print(json.dumps({"type": "thread.started", "thread_id": "fixture"}), flush=True)
+                Path(option("--output-last-message")).write_text('{"completion_claim": true}')
+            """))
+        codex.chmod(0o700)
+        env = dict(os.environ, PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}")
+        env.update({resources.BATCH_ENV: "b" * 32, resources.PUBLIC_CHECK_ENV: str(check)})
+        for key in ("NEUMANN_EVAL_MODEL", "NEUMANN_EVAL_EFFORT", "NEUMANN_EVAL_ROLE_OVERRIDES_FILE"):
+            env.pop(key, None)
+
+        def driver(mode, extra_env):
+            folder = self.root / mode
+            folder.mkdir()
+            installed = folder / "factory"
+            delivery.factory_install(factory_repo, revision, installed)
+            args = ["--mode", "factory", "--attempt-root", str(folder), "--workspace", str(self.repo),
+                    "--brief", str(brief), "--result", str(folder / "result.json"), "--factory", str(installed),
+                    "--baseline", self.pin, "--platform", "fixture", "--image", "fixture"]
+            result = subprocess.run([sys.executable, str(delivery.STOCK_DRIVER), *args], capture_output=True,
+                                    text=True, timeout=40, env=env | extra_env)
+            return result, folder
+
+        refused, folder = driver("unsupported-runtime", {})
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("cannot launch verifier in claude-code", refused.stderr)
+        self.assertFalse((folder / "codex-launched").exists())
+        configured_env = {"NEUMANN_EVAL_ROLE_OVERRIDES_FILE": str(overrides)}
+        launched, folder = driver("selected-runtime", configured_env)
+        self.assertEqual(launched.returncode, 0, launched.stdout + launched.stderr)
+        selection = resources.read_json(folder / "test-command/role-selection.json")
+        state = resources.read_json(self.repo / ".agent/runs/fixture/run.json")
+        metadata = resources.read_json(folder / "result.json")
+        self.assertEqual(state["role_settings"], selection["role_settings"])
+        self.assertEqual(state["role_settings"]["builder"]["effort"], "low")
+        self.assertEqual(state["role_settings"]["verifier"]["runtime"], "codex")
+        self.assertEqual((metadata["requested_model"], metadata["requested_effort"]), ("gpt-6-luna", "medium"))
+        self.assertIsNone(metadata["observed_model"])
+        mismatch, folder = driver("reported-mismatch", configured_env | {"FIXTURE_COORDINATOR_MISMATCH": "1"})
+        self.assertEqual(mismatch.returncode, 2, mismatch.stdout + mismatch.stderr)
+        self.assertIn("Coordinator reported a settings mismatch", mismatch.stderr)
+        self.assertEqual(resources.read_json(folder / "result.json")["settings_mismatch"], {"model": "gpt-6.2-sol"})
+
+    def test_bundled_scored_driver_pins_roles_and_preserves_mismatched_grade(self):
+        factory_repo, revision = self.make_factory_fixture(scored=True)
+        case = SimpleNamespace(
+            scored=True, target=self.pin, manifest={"case": "fixture"}, image_pin="fixture-img",
+            platform="fixture", public_check=b'{"argv": ["fake-check"]}', private_paths=[],
+        )
+        settings = {"runtime": "codex-cli fixture", "model": "fixture-model", "effort": "xhigh"}
+        overrides = self.root / "caller.json"
+        overrides.write_text('{"roles": {"builder": {"effort": "xhigh"}}}')
+        codex = self.root / "codex"
+        codex.write_text(f"#!{sys.executable}\n" + dedent("""\
+            import json
+            import os
+            from pathlib import Path
+            import sys
+
+            if sys.argv[1:] == ["--version"]:
+                print("codex-cli fixture")
+                sys.exit(0)
+            if sys.argv[1] == "sandbox":
+                print("fixture sandbox")
+                sys.exit(0)
+
+            def option(key):
+                return sys.argv[sys.argv.index(key) + 1]
+
+            assert option("--model") == "fixture-model"
+            assert 'model_reasoning_effort="xhigh"' in sys.argv
+            assert 'permissions.pilot.network.enabled=false' in sys.argv
+            assert "--ephemeral" not in sys.argv
+            assert "NEUMANN_EVAL_FROZEN_SETTINGS" not in os.environ
+            assert "NEUMANN_EVAL_ROLE_OVERRIDES_FILE" not in os.environ
+            home = Path(os.environ["CODEX_HOME"])
+            for role in ("builder", "verifier", "observer"):
+                config = home / (role + ".toml")
+                assert "agents." + role + ".config_file=" + json.dumps(str(config)) in sys.argv
+                assert config.read_text() == 'model = "fixture-model"\\nmodel_reasoning_effort = "xhigh"\\n'
+            brief = sys.stdin.read()
+            result = Path(option("--output-last-message"))
+            transport = result.parent / "test-command"
+            if "This is a runtime preflight." in brief:
+                assert str(transport / "probe.py") in brief
+                assert "agent_type builder, verifier, observer" in brief
+            else:
+                assert "configured native agent_type" in brief
+                for flag, filename in [("--role-overrides", "role-overrides.json"),
+                                       ("--coordinator-selection", "role-selection.json")]:
+                    assert flag + " " + json.dumps(str(transport / filename)) in brief
+                workspace = Path(option("-C"))
+                (workspace / "staged.txt").write_text("fixture implementation\\n")
+            session = "00000000-0000-0000-0000-000000000001"
+            print(json.dumps({"type": "thread.started", "thread_id": session,
+                              "model": "different-model", "reasoning_effort": "xhigh"}), flush=True)
+            logs = home / "sessions"
+            logs.mkdir()
+            (logs / "fixture.jsonl").write_text("".join(
+                json.dumps({"type": kind, "payload": payload}) + "\\n" for kind, payload in (
+                    ("session_meta", {"id": session, "cli_version": "fixture"}),
+                    ("turn_context", {"model": "different-model", "effort": "xhigh"}),
+                )
+            ))
+            result.write_text('{"completion_claim": true}')
+            """))
+        codex.chmod(0o700)
+
+        def prepare(_case, workspace, _folder):
+            shutil.copytree(self.repo, workspace)
+            self.write(delivery.BRIEF, b"fixture accepted brief\n", root=workspace)
+            (workspace / ".git/info/exclude").write_text(f"/{delivery.BRIEF}\n")
+            return workspace / delivery.BRIEF
+
+        def grade(_case, submission, _folder):
+            self.assertIn(b"+fixture implementation\n", submission)
+            return {"status": "passed", "error": None, "criteria": {"fixture": "passed"}}
+
+        def probe(batch, name, mode, settings, flag):
+            folder = batch.folder / name
+            folder.mkdir()
+            root = batch.scratch / name
+            root.mkdir()
+            workspace = root / "workspace"
+            argv, env, _ = delivery.prepare_driver(
+                case, workspace, root, folder, delivery.STOCK_DRIVER, mode, factory_repo, revision, settings,
+            )
+            result = delivery.capture([*argv, flag] if flag else argv, folder, "driver", 20,
+                                      cwd=workspace, env=env)
+            return root, folder, result
+
+        env = {
+            "PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}",
+            "CODEX_HOME": str(self.root / "fixture-codex-home"),
+            "NEUMANN_EVAL_MODEL": "ignored-ad-hoc",
+            "NEUMANN_EVAL_EFFORT": "low",
+            "NEUMANN_EVAL_ROLE_OVERRIDES_FILE": str(overrides),
+            pilot.SETTINGS_ENV: "",
+        }
+        with (
+            resources.Batch(self.root / "batch") as batch,
+            batch.activate(),
+            patch.dict(os.environ, env),
+            patch.object(delivery, "prepare", side_effect=prepare),
+            patch.object(delivery, "grade", side_effect=grade) as graded,
+        ):
+            root, folder, process = probe(batch, "model-free", "factory", None, "--preflight")
+            self.assertEqual(process["exit_code"], 0, (folder / "driver.stderr").read_text())
+            self.assertFalse((root / "test-command/role-selection.json").exists())
+            root, folder, process = probe(batch, "runtime-preflight", "factory", settings, "--runtime-preflight")
+            self.assertEqual(process["exit_code"], 0, (folder / "driver.stderr").read_text())
+            self.assertTrue((root / "test-command/probe.py").exists())
+
+            folder = batch.folder / "scored-attempt"
+            outcome = delivery.attempt(case, folder, delivery.STOCK_DRIVER, "factory",
+                                       factory_repo, revision, settings)
+            self.assertEqual(outcome["process"]["exit_code"], 0, (folder / "driver.stderr").read_text())
+            self.assertEqual((outcome["status"], outcome["grade_status"]), ("submitted", "passed"))
+            self.assertEqual(outcome["match_status"], "mismatched")
+            submission = (folder / "submission.patch").read_bytes()
+            graded.assert_called_once_with(case, submission, folder)
+            self.assertEqual(outcome["runtime_evidence"]["sessions"][0]["applied"],
+                             [{"model": "different-model", "effort": "xhigh"}])
+            self.assertTrue((folder / "runtime-records/000.jsonl").is_file())
+            root = Path(outcome["process"]["argv"][outcome["process"]["argv"].index("--attempt-root") + 1])
+            choices = resources.read_json(root / "test-command/role-overrides.json")["roles"]
+            saved = resources.read_json(root / "test-command/role-selection.json")["role_settings"]
+            self.assertEqual(choices, dict.fromkeys(
+                ("coordinator", "builder", "verifier", "observer"),
+                {"runtime": "codex", "model": settings["model"], "effort": settings["effort"]},
+            ))
+            for role, fields in choices.items():
+                self.assertEqual(saved[role], fields | {"sources": dict.fromkeys(fields, "caller")})
+
+            overrides.write_text('{"roles": {"verifier": {"runtime": "claude-code"}}}')
+            for mode in ("standalone", "factory"):
+                with self.subTest(conflicting_scored_override=mode):
+                    root, folder, process = probe(batch, "conflict-" + mode, mode, settings, None)
+                    self.assertEqual(process["exit_code"], 2)
+                    self.assertIn("roles.verifier.runtime conflicts", (folder / "driver.stderr").read_text())
+                    self.assertFalse((root / "private-runtime").exists())
 
     def test_timeout_terminates_the_driver_process_group(self):
         sentinel = self.root / "late"
