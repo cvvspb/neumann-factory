@@ -23,12 +23,6 @@ Add a checkbox with the next `NF-` number and a short description of the problem
 If an issue becomes an OpenSpec change, add its change ID here and track delivery
 in that change's `tasks.md`. Tick the box when the issue is resolved.
 
-- [ ] **NF-3 — Choose the model for each Factory role.** Each role has a default
-  model. For a given run, the user can override any role’s model independently.
-  For example, they can select a different Builder model and use the default
-  Verifier model.
-  [OpenSpec change: configure-role-models](openspec/changes/configure-role-models/proposal.md).
-
 - [ ] **NF-4 — Separate Claude worker launch from vendor tracing.** Keep worker
   launch and local capture in the launcher. Move LangSmith-specific setup,
   saved-capture publication and trace-link retries behind the integration.
@@ -46,6 +40,11 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
 
 - [x] **NF-1 — Trim repeated interview instructions in the Designer role.** The grilling skill owns interview rounds. The Designer owns early drafting, acceptance and handoff.
 - [x] **NF-2 — Decide who looks up project facts during a Designer interview.** The Designer inspects known decisive sources directly and delegates cross-path investigation when the host supports it. [Accepted change and verification record](openspec/changes/archive/2026-11-28-route-designer-lookups/tasks.md)
+- [x] **NF-3 — Choose the model for each Factory role.** Each role has a default
+  model. For a given run, the user can override any role’s model independently.
+  For example, they can select a different Builder model and use the default
+  Verifier model.
+  [Archived OpenSpec change](openspec/changes/archive/2026-11-29-configure-role-models/proposal.md).
 
 ## Deferred work
 
