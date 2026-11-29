@@ -13,7 +13,7 @@
 
 - [ ] 3.1 Document and exercise the model-free runner path, freeze receipt and repeat invocation. Verify timeout handling, unmatched accounting and infrastructure classification with focused fixture checks. Exercise matching settings, an unaccounted session, missing or mismatched effort, and a runtime version change.
 - [ ] 3.2 Run the first authorized live comparison as one paired round of 12 attempts against the freeze. Report correctness, timing and usage/cost, with completeness, coupling and file counts in separate fields. Retain live and fixture evidence separately under `evaluation/results/`.
-- [ ] 3.3 Run `python3 -m unittest discover -s tests -v` and strict OpenSpec validation for the delivered change.
+- [x] 3.3 Run `python3 -m unittest discover -s tests -v` and strict OpenSpec validation for the delivered change.
 
 ### Locale replacement
 

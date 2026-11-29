@@ -16,18 +16,24 @@ import time
 if __package__:
     from . import pilot
     from .grading import BRIEF, INITIALIZE, Case, calibrate, grade, regrade, sha256
-    from .runtime_evidence import PUBLIC_ISOLATION, collect_runtime, evidence_ready, session_id, verify_runtime_records
+    from .runtime_evidence import (
+        PUBLIC_ISOLATION, collect_runtime, evidence_ready, runtime_probe_marker, runtime_probe_proved, session_id,
+        verify_runtime_records,
+    )
     from .runner_resources import (
         ACTIVE_BATCH, BATCH_ENV, EVALUATION_FAILURES, PUBLIC_CHECK_ENV, SETUP_SECONDS,
-        Batch, EvaluationError, Interrupted, bind, capture, docker, read_json, require, run, write_json,
+        Batch, EvaluationError, Interrupted, bind, capture, docker, docker_owner, read_json, require, run, write_json,
     )
 else:
     import pilot
     from grading import BRIEF, INITIALIZE, Case, calibrate, grade, regrade, sha256
-    from runtime_evidence import PUBLIC_ISOLATION, collect_runtime, evidence_ready, session_id, verify_runtime_records
+    from runtime_evidence import (
+        PUBLIC_ISOLATION, collect_runtime, evidence_ready, runtime_probe_marker, runtime_probe_proved, session_id,
+        verify_runtime_records,
+    )
     from runner_resources import (
         ACTIVE_BATCH, BATCH_ENV, EVALUATION_FAILURES, PUBLIC_CHECK_ENV, SETUP_SECONDS,
-        Batch, EvaluationError, Interrupted, bind, capture, docker, read_json, require, run, write_json,
+        Batch, EvaluationError, Interrupted, bind, capture, docker, docker_owner, read_json, require, run, write_json,
     )
 
 
@@ -55,7 +61,9 @@ def git(root, *args, env=None, data=None):
 
 def prepare(case, workspace, folder):
     workspace.mkdir()
-    result = docker(case, folder, "prepare", INITIALIZE + 'prepare /workspace "$1"',
+    # The pinned Ansible images have Git versions that always write FETCH_HEAD.
+    initialize = INITIALIZE.replace(" --no-write-fetch-head", "")
+    result = docker(case, folder, "prepare", initialize + 'prepare /workspace "$1"\nrm -f /workspace/.git/FETCH_HEAD',
                     bind(workspace, "/workspace", readonly=False), SETUP_SECONDS,
                     case.target, as_host_user=True)
     write_json(folder / "prepare.json", result)
@@ -260,13 +268,13 @@ def probe_methods(case, folder, repo, commit, *, settings=None):
                           brief_handoff=bool(settings), env=env)
         public_evidence(root, destination)
         result, error = read_driver_result(result_path)
-        log = (destination / "driver.stdout").read_text(errors="replace")
-        proof = "evaluation:runtime-probe:" + str(result.get("probe_nonce"))
+        lines = (destination / "driver.stdout").read_text(errors="replace").splitlines()
+        proof = runtime_probe_marker(result, mode, commit)
         result.update(process=process, error=error,
-                      public_check_passed=PUBLIC_ISOLATION in log.splitlines(),
-                      isolation_probe_passed=proof in log)
+                      public_check_passed=PUBLIC_ISOLATION in lines,
+                      isolation_probe_passed=runtime_probe_proved(lines, proof))
         if settings:
-            evidence = collect_runtime(root, destination, result, settings, mode, process)
+            evidence = collect_runtime(root, destination, result, settings, mode, process, factory_revision=commit)
             result["runtime_evidence"] = evidence
             result["isolation_probe_passed"] = evidence_ready(evidence, mode)
             result["public_check_passed"] = any(
@@ -287,24 +295,59 @@ def successful_probes(results):
     )
 
 
-def admit(case, folder, repo, commit):
+def copy_replays(case, source, folder, environment):
+    saved = read_json(pilot.required_file(source, "admission.json"))
+    state = read_json(pilot.required_file(source, "batch-state.json"))
+    cleanup = read_json(pilot.required_file(source, "cleanup.json"))
+    batch_id = state.get("batch_id")
+    require(saved.get("case") == case.manifest and saved.get("calibration") is True
+            and saved.get("environment") == environment and cleanup.get("batch_id") == batch_id
+            and cleanup.get("status") == "complete" and cleanup.get("error") is None,
+            f"{case.id} replay source is incomplete or uses a different registration or runtime.")
+    owner = docker_owner(batch_id)
+    containers = set()
+    for replay in ("baseline", "reference"):
+        original = source / replay
+        require(original.is_dir() and not original.is_symlink(), f"Invalid replay directory: {original}")
+        copied = folder / replay
+        shutil.copytree(original, copied, symlinks=True)
+        grade = read_json(pilot.required_file(copied, "grade.json"))
+        argv = pilot.process_argv(grade.get("process"), f"{case.id} {replay} replay")
+        name = pilot.flag_value(argv, "--name")
+        require(name and name not in containers and pilot.flag_value(argv, "--label") == owner,
+                f"{case.id} {replay} does not identify a fresh container from the captured batch.")
+        containers.add(name)
+    shutil.copyfile(pilot.required_file(source, "calibration.json"), folder / "calibration.json")
+    pilot.evidence_hashes(folder)
+
+
+def admit(case, folder, repo, commit, *, replays=None):
     classification = pilot.checked_registration(case)
     require(pilot.file_count(case.reference) == classification["reference_file_count"],
             "Upstream reference file count differs from the accepted manifest.")
     case.validate_environment(git)
-    calibration = calibrate(case, folder)
     exclusion = factory_case_exclusion(case, repo, [commit])
     result = {
         "eligible": False, "case": case.manifest, "classification": classification,
-        "factory_revision": commit, "calibration": calibration["passed"], "exclusion": exclusion,
+        "factory_revision": commit, "calibration": False, "solver_preflight": False, "exclusion": exclusion,
         "environment": None, "error": None,
     }
     try:
+        if replays is None:
+            calibration = calibrate(case, folder)
         result["environment"] = pilot.runtime_environment()
+        if replays is not None:
+            result["replay_source"] = str(replays)
+            copy_replays(case, replays, folder, result["environment"])
+        if replays is not None or calibration["passed"]:
+            pilot.verify_calibration(folder, case, case.manifest)
+            result["calibration"] = True
         if not exclusion:
             results = probe_methods(case, folder / "solver-preflight", repo, commit)
-            result["solver_preflight"] = successful_probes(results)
-            result["eligible"] = result["solver_preflight"] and calibration["passed"]
+            if successful_probes(results):
+                pilot.verify_solver_probes(folder, case, case.manifest, commit, result["environment"])
+                result["solver_preflight"] = True
+                result["eligible"] = result["calibration"]
         if not result["eligible"]:
             result["error"] = exclusion or "Named calibration or model-free solver preflight did not pass."
     except EVALUATION_FAILURES as exc:
@@ -330,7 +373,8 @@ def frozen_runtime_probe(folder, suite, repo, commit):
     if passed:
         try:
             for mode in pilot.SOLVER_MODES:
-                verify_saved_runtime_probe(folder / "sessions" / mode, case, case.manifest, suite["settings"], mode)
+                verify_saved_runtime_probe(folder / "sessions" / mode, case, case.manifest,
+                                           suite["settings"], mode, commit)
         except EVALUATION_FAILURES as exc:
             passed, error = False, str(exc)
     write_json(folder / "runtime-preflight.json", {
@@ -341,8 +385,9 @@ def frozen_runtime_probe(folder, suite, repo, commit):
     return passed
 
 
-def verify_saved_runtime_probe(folder, case, manifest, settings, mode):
-    result, root, stdout = pilot.saved_solver_probe(folder, case, manifest, settings["runtime"], mode, native=True)
+def verify_saved_runtime_probe(folder, case, manifest, settings, mode, commit):
+    result, root, stdout = pilot.saved_solver_probe(folder, case, manifest, settings["runtime"], mode, commit,
+                                                   native=True)
     root_ids = []
     for line in stdout.splitlines():
         if not line.startswith("{"):
@@ -359,7 +404,7 @@ def verify_saved_runtime_probe(folder, case, manifest, settings, mode):
             f"{mode} runtime preflight has no linked root launch with the frozen settings.")
     metadata = {key: result[key] for key in ("runtime", "session_id", "probe_nonce")}
     evidence = verify_runtime_records(folder, result.get("runtime_evidence"), metadata, settings,
-                                      mode, result["process"], root)
+                                      mode, result["process"], root, commit)
     checks = pilot.public_checks(folder, case, manifest, result["process"], root)
     require({record["public_check_request"] for record in evidence["sessions"]} <= checks.keys(),
             f"{mode} runtime sessions lack their linked, successful saved public relay checks.")
@@ -375,7 +420,8 @@ def verify_runtime_preflight(path, suite):
     manifest = suite["cases"][0]["case"]
     case = Case(case_path(manifest["case"]))
     for mode in pilot.SOLVER_MODES:
-        verify_saved_runtime_probe(path.parent / "sessions" / mode, case, manifest, suite["settings"], mode)
+        verify_saved_runtime_probe(path.parent / "sessions" / mode, case, manifest, suite["settings"], mode,
+                                   suite["factory_revision"])
 
 
 def attempt(case, folder, driver, mode, factory_repo=None, commit=None, settings=None):
@@ -421,7 +467,7 @@ def attempt(case, folder, driver, mode, factory_repo=None, commit=None, settings
                 shutil.copytree(records, folder / "factory-runs", symlinks=True)
             public_evidence(root, folder)
             if settings:
-                evidence = collect_runtime(root, folder, metadata, settings, mode, process)
+                evidence = collect_runtime(root, folder, metadata, settings, mode, process, factory_revision=commit)
                 outcome.update(runtime_evidence=evidence, available_usage=evidence["usage"],
                                cost=evidence["cost"], match_status=evidence["match_status"])
             if process.get("interrupted"):
@@ -859,6 +905,8 @@ def main():
         mode = commands.add_parser(command)
         if command == "admit":
             mode.add_argument("case", help="accepted scored case ID or manifest")
+            mode.add_argument("--replays", type=Path, metavar="DIRECTORY",
+                              help="renew solver probes using verified replays from a prior admission")
         mode.add_argument("output", type=Path)
         mode.add_argument("--factory-repo", type=Path, required=True)
         mode.add_argument("--factory-revision", required=True)
@@ -883,6 +931,9 @@ def main():
             compare_args.error("--jobs must be a positive integer")
     try:
         output = args.output.resolve()
+        replays = args.replays.resolve() if command == "admit" and args.replays else None
+        require(replays is None or not output.is_relative_to(replays),
+                "Use a new admission output directory outside the original replay capture.")
         if command == "cleanup":
             with Batch(output, recover=True) as batch:
                 cleanup = batch.cleanup()
@@ -919,7 +970,7 @@ def main():
                     commit, = resolve_factories(repo, [args.factory_revision], False)
                     if command == "admit":
                         case = Case(case_path(args.case))
-                        code = 0 if admit(case, output, repo, commit)["eligible"] else 1
+                        code = 0 if admit(case, output, repo, commit, replays=replays)["eligible"] else 1
                     elif command == "freeze":
                         definitions = []
                         for item in pilot.candidates()[0]:

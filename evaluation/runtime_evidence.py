@@ -20,12 +20,26 @@ NATIVE_ROLES = ("builder", "verifier", "observer")
 REQUIRED_TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens")
 PUBLIC_REQUEST = "evaluation:public-check-request:"
 PUBLIC_ISOLATION = "evaluation:public-isolation-ok"
+PROBE_PREFIX = "evaluation:runtime-probe:"
+RUNTIME_PROBE = PROBE_PREFIX + "{nonce}:{revision}"
 PUBLIC_RELAY_SCRIPT = (
     'for path in /app/.git /testbed/.git /case-inputs /case-evidence /submission.patch '
     '/target-source /tests/test_patch.patch /logs/verifier/output.json; do '
     'test ! -e "$path" || { echo "Private grader path exposed: $path"; exit 125; }; done; '
     f'echo {PUBLIC_ISOLATION}; exec "$@"'
 )
+
+
+def runtime_probe_marker(metadata, mode, factory_revision):
+    nonce = metadata.get("probe_nonce")
+    revision = factory_revision if mode == "factory" else "standalone"
+    if nonce and revision:
+        return RUNTIME_PROBE.format(nonce=nonce, revision=revision)
+    return None
+
+
+def runtime_probe_proved(lines, marker):
+    return marker is not None and [line for line in lines if line.startswith(PROBE_PREFIX)] == [marker]
 
 
 def token_usage(value):
@@ -75,7 +89,7 @@ def spawn_outcome(output):
     return None
 
 
-def inspect_rollout(path, nonce, probe):
+def inspect_rollout(path, probe_marker, probe):
     result = {"session_id": None, "parent_session_id": None, "agent_path": None,
               "role": None, "runtime": None,
               "applied": [], "usage": None, "completed": False, "probe_passed": False,
@@ -141,7 +155,8 @@ def inspect_rollout(path, nonce, probe):
             if event_type in ("function_call", "custom_tool_call"):
                 if body.get("name") == "spawn_agent":
                     spawn_calls.add(call)
-                if nonce and body.get("name") in ("exec_command", "shell", "shell_command") and is_probe_command(body, probe):
+                if (probe_marker and body.get("name") in ("exec_command", "shell", "shell_command")
+                        and is_probe_command(body, probe)):
                     probe_calls.add(call)
             elif event_type in ("function_call_output", "custom_tool_call_output"):
                 output = body.get("output")
@@ -150,7 +165,7 @@ def inspect_rollout(path, nonce, probe):
                         lines = output.splitlines()
                         requests = [line.removeprefix(PUBLIC_REQUEST) for line in lines
                                     if line.startswith(PUBLIC_REQUEST)]
-                        if ("evaluation:runtime-probe:" + nonce in lines and PUBLIC_ISOLATION in lines
+                        if (runtime_probe_proved(lines, probe_marker) and PUBLIC_ISOLATION in lines
                                 and len(requests) == 1 and re.fullmatch(r"[0-9a-f]{32}", requests[0])):
                             probe_requests.append(requests[0])
                     if call in spawn_calls:
@@ -183,29 +198,31 @@ def cost_for(usage, settings):
     return {"amount": round(amount, 8), "currency": rates["currency"], "basis": settings["rate_basis"]}
 
 
-def collect_runtime(root, folder, metadata, settings, mode, process):
+def collect_runtime(root, folder, metadata, settings, mode, process, *, factory_revision=None):
     records = []
     private_home = root / "private-runtime"
     evidence = folder / "runtime-records"
     evidence.mkdir()
+    marker = runtime_probe_marker(metadata, mode, factory_revision)
     for region in ("sessions", "archived_sessions"):
         for path in sorted((private_home / region).rglob("*.jsonl")):
             if path.is_symlink() or not path.is_file():
                 continue
             saved = evidence / f"{len(records):03d}.jsonl"
             shutil.copyfile(path, saved)
-            record = inspect_rollout(saved, metadata.get("probe_nonce"), root / "test-command" / "probe.py")
+            record = inspect_rollout(saved, marker, root / "test-command" / "probe.py")
             records.append(record | {"rollout": str(saved.relative_to(folder)),
                                      "sha256": sha256(saved.read_bytes())})
     return summarize_runtime(records, metadata, settings, mode, process)
 
 
-def verify_runtime_records(folder, saved, metadata, settings, mode, process, attempt_root):
+def verify_runtime_records(folder, saved, metadata, settings, mode, process, attempt_root, factory_revision):
     paths = sorted((folder / "runtime-records").glob("*.jsonl"))
     require(paths and all(path.is_file() and not path.is_symlink() for path in paths),
             f"{mode} runtime preflight is missing its saved rollouts.")
     probe = Path(attempt_root) / "test-command" / "probe.py"
-    records = [inspect_rollout(path, metadata.get("probe_nonce"), probe)
+    marker = runtime_probe_marker(metadata, mode, factory_revision)
+    records = [inspect_rollout(path, marker, probe)
                | {"rollout": str(path.relative_to(folder)), "sha256": sha256(path.read_bytes())}
                for path in paths]
     observed = summarize_runtime(records, metadata, settings, mode, process)

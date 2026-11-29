@@ -7,18 +7,20 @@ from pathlib import Path
 import math
 import re
 import shutil
+import sys
+import tempfile
 from typing import Any
 
 if __package__:
     from .cases._upstream.django import named_failures
     from .grading import Case, identity_digest, observations, result_status, sha256
     from .runner_resources import SETUP_SECONDS, read_json, require, run, write_json
-    from .runtime_evidence import PUBLIC_ISOLATION, PUBLIC_RELAY_SCRIPT
+    from .runtime_evidence import PUBLIC_ISOLATION, PUBLIC_RELAY_SCRIPT, runtime_probe_marker, runtime_probe_proved
 else:
     from cases._upstream.django import named_failures
     from grading import Case, identity_digest, observations, result_status, sha256
     from runner_resources import SETUP_SECONDS, read_json, require, run, write_json
-    from runtime_evidence import PUBLIC_ISOLATION, PUBLIC_RELAY_SCRIPT
+    from runtime_evidence import PUBLIC_ISOLATION, PUBLIC_RELAY_SCRIPT, runtime_probe_marker, runtime_probe_proved
 
 
 EVALUATION = Path(__file__).resolve().parent
@@ -238,8 +240,16 @@ def ansible_results(case, folder, raw, evidence, resolved):
     verifier = "upstream/verifier/"
     parsed = read_json(required_file(folder, verifier + "output.json"))
     reward = required_file(folder, verifier + "reward.txt").read_text().strip()
-    required_file(folder, verifier + "run-script-stdout.txt")
-    required_file(folder, verifier + "run-script-stderr.txt", nonempty=False)
+    stdout = required_file(folder, verifier + "run-script-stdout.txt")
+    stderr = required_file(folder, verifier + "run-script-stderr.txt", nonempty=False)
+    with tempfile.TemporaryDirectory(prefix="ansible-replay-parser-") as directory:
+        parser = Path(directory) / "parser.py"
+        output = parser.with_name("output.json")
+        parser.write_bytes(case.inputs["tests/parser.py"])
+        process = run([sys.executable, "-I", str(parser), str(stdout), str(stderr), str(output)],
+                      timeout=SETUP_SECONDS)
+        require(process.returncode == 0 and output.is_file() and read_json(output) == parsed,
+                f"{case.id} saved Ansible results disagree with the pinned parser and raw runner output.")
     rows = parsed.get("tests")
     verdict = "PASSED" if resolved else "FAILED"
     require(evidence.get("verifier") == "upstream/verifier" and reward == ("1" if resolved else "0")
@@ -314,7 +324,7 @@ def replay_vector(folder, case, manifest, resolved):
     return vector, timings
 
 
-def saved_solver_probe(folder, case, manifest, runtime, mode, *, native=False):
+def saved_solver_probe(folder, case, manifest, runtime, mode, commit, *, native=False):
     context = f"{case.id} {mode} preflight"
     result = read_json(required_file(folder, "preflight.json"))
     prepared = read_json(required_file(folder, "prepare.json"))
@@ -322,6 +332,7 @@ def saved_solver_probe(folder, case, manifest, runtime, mode, *, native=False):
     process = result.get("process")
     argv = process_argv(process, context)
     stdout = required_file(folder, "driver.stdout").read_text(errors="replace")
+    lines = stdout.splitlines()
     required_file(folder, "driver.stderr", nonempty=False)
     required_file(folder, "prepare.stdout", nonempty=False)
     required_file(folder, "prepare.stderr", nonempty=False)
@@ -334,7 +345,7 @@ def saved_solver_probe(folder, case, manifest, runtime, mode, *, native=False):
             and result.get("runtime") == runtime and result.get("error") is None
             and result.get("isolation_probe_passed") is True and result.get("public_check_passed") is True
             and isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{32}", nonce)
-            and "brief readable; public network and private paths unavailable" in stdout.splitlines()
+            and "brief readable; public network and private paths unavailable" in lines
             and root and Path(root).is_absolute() and Path(argv[0]).name == "codex_solver.py"
             and argv[-1] == ("--runtime-preflight" if native else "--preflight")
             and flag_value(argv, "--mode") == mode and flag_value(argv, "--baseline") == case.target
@@ -345,9 +356,9 @@ def saved_solver_probe(folder, case, manifest, runtime, mode, *, native=False):
             and flag_value(argv, "--factory") == (str(Path(root) / "factory") if mode == "factory" else None),
             f"{context} lacks evidence of isolation in the pinned workspace.")
     if not native:
-        require("evaluation:runtime-probe:" + nonce in stdout.splitlines()
-                and PUBLIC_ISOLATION in stdout.splitlines(),
-                f"{context} lacks the model-free probe and public relay markers.")
+        require(runtime_probe_proved(lines, runtime_probe_marker(result, mode, commit))
+                and PUBLIC_ISOLATION in lines,
+                f"{context} lacks model-free isolation, Factory revision or public relay proof.")
     return result, Path(root), stdout
 
 
@@ -376,21 +387,12 @@ def public_checks(folder, case, manifest, process, attempt_root):
     return checks
 
 
-def verify_admission(folder, case, manifest, commit, environment):
-    context = f"Missing, rejected, stale or out-of-order admission for {case.id}."
-    evidence = evidence_hashes(folder)
-    admitted = read_json(required_file(folder, "admission.json"))
+def verify_calibration(folder, case, manifest):
     calibration = read_json(required_file(folder, "calibration.json"))
-    require(admitted.get("eligible") is True and admitted.get("case") == manifest
-            and admitted.get("factory_revision") == commit and admitted.get("environment") == environment
-            and calibration.get("passed") is True and calibration.get("case") == manifest
-            and manifest["case"] == case.id and manifest["reference_patch_sha256"] == sha256(case.reference)
-            and manifest["public_check_sha256"] == sha256(case.public_check), context)
-    require(admitted.get("calibration") is True and admitted.get("solver_preflight") is True
-            and admitted.get("exclusion") is None and admitted.get("error") is None
+    require(calibration.get("passed") is True and calibration.get("case") == manifest
             and calibration.get("criteria") == case.criteria and calibration.get("expected_baseline") == case.baseline
             and calibration.get("baseline") == "failed" and calibration.get("reference") == "passed",
-            f"{case.id} admission is missing complete calibration and model-free preflight summaries.")
+            f"{case.id} admission is missing a complete calibration summary for the current registration.")
     baseline, baseline_times = replay_vector(folder / "baseline", case, manifest, False)
     reference, reference_times = replay_vector(folder / "reference", case, manifest, True)
     require(baseline == calibration.get("observed_baseline") and reference == calibration.get("observed_reference")
@@ -400,12 +402,31 @@ def verify_admission(folder, case, manifest, commit, environment):
             and all(baseline[name] == "passed" for name in case.criteria["pass_to_pass"])
             and all(status == "passed" for status in reference.values()),
             f"{case.id} calibration does not establish the pinned baseline and pristine reference outcomes.")
+    return baseline
+
+
+def verify_solver_probes(folder, case, manifest, commit, environment):
     for mode in SOLVER_MODES:
         probe = folder / "solver-preflight" / mode
-        result, root, stdout = saved_solver_probe(probe, case, manifest, environment["codex"], mode)
+        result, root, stdout = saved_solver_probe(probe, case, manifest, environment["codex"], mode, commit)
         checks = public_checks(probe, case, manifest, result["process"], root)
         require(any(check["output"].strip() in stdout for check in checks.values()),
                 f"{case.id} {mode} model-free probe is missing its linked public relay output.")
+
+
+def verify_admission(folder, case, manifest, commit, environment):
+    context = f"Missing, rejected, stale or out-of-order admission for {case.id}."
+    evidence = evidence_hashes(folder)
+    admitted = read_json(required_file(folder, "admission.json"))
+    require(admitted.get("eligible") is True and admitted.get("case") == manifest
+            and admitted.get("factory_revision") == commit and admitted.get("environment") == environment
+            and manifest["case"] == case.id and manifest["reference_patch_sha256"] == sha256(case.reference)
+            and manifest["public_check_sha256"] == sha256(case.public_check), context)
+    require(admitted.get("calibration") is True and admitted.get("solver_preflight") is True
+            and admitted.get("exclusion") is None and admitted.get("error") is None,
+            f"{case.id} admission is missing complete calibration and model-free preflight summaries.")
+    baseline = verify_calibration(folder, case, manifest)
+    verify_solver_probes(folder, case, manifest, commit, environment)
     return baseline, evidence
 
 

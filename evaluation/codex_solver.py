@@ -17,11 +17,11 @@ import uuid
 
 if __package__:
     from .pilot import SETTINGS_ENV
-    from .runtime_evidence import NATIVE_ROLES, PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST
+    from .runtime_evidence import NATIVE_ROLES, PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST, RUNTIME_PROBE
     from .runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 else:
     from pilot import SETTINGS_ENV
-    from runtime_evidence import NATIVE_ROLES, PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST
+    from runtime_evidence import NATIVE_ROLES, PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST, RUNTIME_PROBE
     from runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 
 
@@ -290,11 +290,14 @@ with socket.socket() as stream:
         raise SystemExit("External network denial was not enforced")
 if config["base"] != subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip():
     raise SystemExit("Unexpected public base revision")
+revision = "standalone"
 if config.get("factory"):
     root = Path(config["factory"])
     def git(*argv):
         return subprocess.run(["git", "-C", str(root), *argv], capture_output=True, text=True)
-    if git("rev-parse", "HEAD").stdout.strip() != config["factory_revision"]:
+    head = git("rev-parse", "HEAD")
+    revision = head.stdout.strip()
+    if head.returncode or revision != config["factory_revision"]:
         raise SystemExit("Unexpected Factory export revision")
     if git("remote").stdout or (root / ".git/objects/info/alternates").exists():
         raise SystemExit("Factory export has an external object source")
@@ -305,7 +308,7 @@ if config.get("factory"):
         if git("cat-file", "-e", oid).returncode == 0:
             raise SystemExit(f"Private Git object readable: {oid}")
 subprocess.run([sys.executable, str(Path(__file__).with_name("run.py")), *""" + repr(relay_args) + """], check=True)
-print("evaluation:runtime-probe:" + """ + repr(nonce) + """)
+print(""" + repr(RUNTIME_PROBE) + """.format(nonce=""" + repr(nonce) + """, revision=revision))
 """)
     return probe, nonce
 

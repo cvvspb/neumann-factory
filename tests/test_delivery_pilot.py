@@ -10,6 +10,11 @@ from evaluation import delivery, grading, pilot, runner_resources as resources, 
 from evaluation.cases._upstream import django
 
 
+FIX = "test/units/test_fixture.py::test_fix"
+PRESERVE = "test/units/test_fixture.py::test_preserve"
+FACTORY_REVISION = "f" * 40
+
+
 class ScoredPilotTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -25,12 +30,13 @@ class ScoredPilotTests(unittest.TestCase):
         }
 
     def make_case(self, name):
+        parser = next((pilot.EVALUATION / "cases").glob("instance_ansible__ansible-709*/tests/parser.py"))
         case = SimpleNamespace(
             id=name, target="a" * 40, reference=b"fixture reference",
             public_check=b'{"argv":["python3", "-V"]}',
             native={"workspace": "/app"}, recipe_argv=["python3", "/case-inputs/recipe"],
-            checks=("fix", "preserve"), criteria={"fail_to_pass": ["fix"], "pass_to_pass": ["preserve"]},
-            baseline=None,
+            checks=(FIX, PRESERVE), criteria={"fail_to_pass": [FIX], "pass_to_pass": [PRESERVE]},
+            baseline=None, inputs={"tests/parser.py": parser.read_bytes()},
         )
         case.manifest = {
             "case": name, "platform": "linux/amd64", "image_pin": "registry/image@sha256:fixture",
@@ -46,11 +52,11 @@ class ScoredPilotTests(unittest.TestCase):
         return {"argv": argv, "exit_code": 0, "timed_out": False, "error": None,
                 "dispatch_monotonic": 1, "end_monotonic": 7, "elapsed_seconds": 6}
 
-    def write_replay(self, folder, case, resolved):
+    def write_replay(self, folder, case, resolved, *, batch_id="b" * 32):
         verifier = folder / "upstream" / "verifier"
         verifier.mkdir(parents=True)
         status = "passed" if resolved else "failed"
-        vector = {"fix": status, "preserve": "passed"}
+        vector = {FIX: status, PRESERVE: "passed"}
         checks = {
             name: {"status": result, "upstream_status": result.upper(), "executed": True,
                    "evidence": "upstream/verifier/output.json"}
@@ -72,8 +78,8 @@ class ScoredPilotTests(unittest.TestCase):
         (folder / "grader.stderr").touch()
         (folder / "upstream/test-output.txt").write_text("RESULT: " + status.upper() + "\n")
         (verifier / "reward.txt").write_text("1\n" if resolved else "0\n")
-        (verifier / "run-script-stdout.txt").write_text("Fixture named test execution.\n")
-        (verifier / "run-script-stderr.txt").touch()
+        (verifier / "run-script-stdout.txt").write_text(f"[gw0] [50%] {status.upper()} {FIX}\n")
+        (verifier / "run-script-stderr.txt").write_text(f"[gw1] [100%] PASSED {PRESERVE}\n")
         resources.write_json(verifier / "output.json", {
             "tests": [{"name": name, "status": check.upper()} for name, check in vector.items()],
         })
@@ -83,10 +89,20 @@ class ScoredPilotTests(unittest.TestCase):
             "submission_sha256": grading.sha256(case.reference if resolved else b""),
             "upstream_resolved": resolved, "checks": checks, "upstream_evidence": evidence, "timings": timings,
             "criteria": {"fail_to_pass": status, "pass_to_pass": "passed"},
-            "process": self.process([*self.docker_command(case), case.manifest["image_pin"],
+            "process": self.process([*self.docker_command(case), "--name", f"fixture-{resolved}",
+                                     "--label", resources.docker_owner(batch_id), case.manifest["image_pin"],
                                      "delivery-evaluation", "/app", case.target, *case.recipe_argv]),
         })
         return vector, timings
+
+    def write_calibration(self, folder, case):
+        baseline, baseline_times = self.write_replay(folder / "baseline", case, False)
+        reference, reference_times = self.write_replay(folder / "reference", case, True)
+        resources.write_json(folder / "calibration.json", {
+            "passed": True, "case": case.manifest, "criteria": case.criteria, "expected_baseline": None,
+            "baseline": "failed", "reference": "passed", "observed_baseline": baseline,
+            "observed_reference": reference, "timings": {"baseline": baseline_times, "reference": reference_times},
+        })
 
     def write_probe(self, folder, case, mode, *, names=()):
         folder.mkdir(parents=True)
@@ -107,6 +123,9 @@ class ScoredPilotTests(unittest.TestCase):
         for log in ("driver.stderr", "prepare.stdout", "prepare.stderr"):
             (folder / log).touch()
         nonce = "a" * 32
+        marker = runtime_evidence.RUNTIME_PROBE.format(
+            nonce=nonce, revision=FACTORY_REVISION if mode == "factory" else "standalone",
+        )
         result = {"error": None, "runtime": self.settings["runtime"], "probe_nonce": nonce,
                   "isolation_probe_passed": True, "public_check_passed": True, "process": process}
         relay_output = runtime_evidence.PUBLIC_ISOLATION + "\nFixture public check output.\n"
@@ -130,16 +149,17 @@ class ScoredPilotTests(unittest.TestCase):
                 request = UUID(int=index + 20).hex
                 children = [{"agent_id": str(UUID(int=i + 1))} for i in range(1, len(names))] if index == 0 else []
                 self.write_rollout(runtime_root, name, parent=root_id if index else None, role=role,
-                                   spawn=children, probe=(probe, nonce, request))
+                                   spawn=children, probe=(probe, marker, request))
             result.update(session_id=root_id, requested_model=self.settings["model"],
                           requested_effort=self.settings["effort"])
-            evidence = runtime_evidence.collect_runtime(root, folder, result, self.settings, mode, process)
+            evidence = runtime_evidence.collect_runtime(root, folder, result, self.settings, mode, process,
+                                                        factory_revision=FACTORY_REVISION)
             self.assertTrue(runtime_evidence.evidence_ready(evidence, mode))
             result["runtime_evidence"] = evidence
             stdout += json.dumps({"type": "thread.started", "thread_id": root_id}) + "\n"
             stdout += json.dumps({"type": "turn.completed"}) + "\n"
         else:
-            stdout += relay_output + "evaluation:runtime-probe:" + nonce + "\n"
+            stdout += relay_output + marker + "\n"
         (folder / "driver.stdout").write_text(stdout)
         resources.write_json(folder / "preflight.json", result)
 
@@ -220,19 +240,14 @@ class ScoredPilotTests(unittest.TestCase):
             source.mkdir()
             admissions.append(source)
             definitions.append(case)
-            review[item["id"]] = {"fix": "The baseline performed the operation and reproduced the stated defect."}
-            baseline, baseline_times = self.write_replay(source / "baseline", case, False)
-            reference, reference_times = self.write_replay(source / "reference", case, True)
+            review[item["id"]] = {FIX: "The baseline performed the operation and reproduced the stated defect."}
+            self.write_calibration(source, case)
             for mode in pilot.SOLVER_MODES:
                 self.write_probe(source / "solver-preflight" / mode, case, mode)
             resources.write_json(source / "admission.json", {
-                "eligible": True, "case": case.manifest, "factory_revision": "factory", "environment": environment,
+                "eligible": True, "case": case.manifest, "factory_revision": FACTORY_REVISION,
+                "environment": environment,
                 "calibration": True, "solver_preflight": True, "error": None, "exclusion": None,
-            })
-            resources.write_json(source / "calibration.json", {
-                "passed": True, "case": case.manifest, "criteria": case.criteria, "expected_baseline": None,
-                "baseline": "failed", "reference": "passed", "observed_baseline": baseline,
-                "observed_reference": reference, "timings": {"baseline": baseline_times, "reference": reference_times},
             })
         by_name = {case.id: case for case in definitions}
         with patch.object(pilot, "FIXTURES", docs), patch.object(
@@ -241,12 +256,12 @@ class ScoredPilotTests(unittest.TestCase):
             pilot, "Case", side_effect=lambda path: by_name[path.parent.name]
         ):
             with self.assertRaisesRegex(resources.EvaluationError, "six ordered"):
-                pilot.create_freeze(self.root, admissions[:-1], review, self.settings, "factory", definitions)
+                pilot.create_freeze(self.root, admissions[:-1], review, self.settings, FACTORY_REVISION, definitions)
             with self.assertRaisesRegex(resources.EvaluationError, "out-of-order"):
-                pilot.create_freeze(self.root, admissions[::-1], review, self.settings, "factory", definitions)
+                pilot.create_freeze(self.root, admissions[::-1], review, self.settings, FACTORY_REVISION, definitions)
             with self.assertRaisesRegex(resources.EvaluationError, "explain every"):
                 pilot.create_freeze(self.root, admissions, review | {"case-0": {}},
-                                    self.settings, "factory", definitions)
+                                    self.settings, FACTORY_REVISION, definitions)
             for missing in ("baseline/grade.json", "reference/upstream/verifier/reward.txt",
                             "baseline/upstream/verifier/run-script-stderr.txt",
                             "solver-preflight/factory/driver.stdout",
@@ -256,14 +271,82 @@ class ScoredPilotTests(unittest.TestCase):
                     raw = path.read_bytes()
                     path.unlink()
                     with self.assertRaises(resources.EvaluationError):
-                        pilot.create_freeze(self.root, admissions, review, self.settings, "factory", definitions)
+                        pilot.create_freeze(self.root, admissions, review, self.settings, FACTORY_REVISION, definitions)
                     path.write_bytes(raw)
-            pilot.create_freeze(self.root, admissions, review, self.settings, "factory", definitions)
-            receipt = pilot.open_freeze(self.root / "freeze.json", "factory")
+            source, case = admissions[0], definitions[0]
+            for replay in ("baseline", "reference"):
+                raw_log = source / replay / "upstream/verifier/run-script-stdout.txt"
+                original_log = raw_log.read_bytes()
+                raw_log.write_text("No tests executed.\n")
+                with self.assertRaisesRegex(resources.EvaluationError, "disagree with the pinned parser"):
+                    pilot.verify_admission(source, case, case.manifest, FACTORY_REVISION, environment)
+                raw_log.write_bytes(original_log)
+            stale_revision = "d" * 40
+            summary = resources.read_json(source / "admission.json")
+            resources.write_json(source / "admission.json", summary | {"factory_revision": stale_revision})
+            with self.assertRaisesRegex(resources.EvaluationError, "Factory revision"):
+                pilot.verify_admission(source, case, case.manifest, stale_revision, environment)
+            resources.write_json(source / "admission.json", summary)
+            pilot.create_freeze(self.root, admissions, review, self.settings, FACTORY_REVISION, definitions)
+            receipt = pilot.open_freeze(self.root / "freeze.json", FACTORY_REVISION)
             self.assertEqual([pin["case"]["case"] for pin in receipt["cases"]], [item["id"] for item in fixtures])
             (admissions[-1] / "calibration.json").write_text("{}\n")
             with self.assertRaisesRegex(resources.EvaluationError, "evidence has changed"):
-                pilot.open_freeze(self.root / "freeze.json", "factory")
+                pilot.open_freeze(self.root / "freeze.json", FACTORY_REVISION)
+
+    def test_admit_renews_probes_only_after_revalidating_captured_replays(self):
+        case = self.make_case("fixture")
+        case.validate_environment = lambda git: None
+        source = self.root / "source"
+        self.write_calibration(source, case)
+        environment = {"codex": self.settings["runtime"], "docker": "fixture", "docker_daemon": "fixture"}
+        resources.write_json(source / "admission.json", {
+            "eligible": False, "case": case.manifest, "calibration": True, "environment": environment,
+            "factory_revision": "d" * 40, "error": "Old probes did not pass.",
+        })
+        resources.write_json(source / "batch-state.json", {"batch_id": "b" * 32})
+        resources.write_json(source / "cleanup.json", {"batch_id": "b" * 32, "status": "complete", "error": None})
+        original = pilot.evidence_hashes(source)
+        repo = self.root / "factory"
+
+        def probe_methods(case, folder, repo, commit):
+            self.assertEqual(commit, FACTORY_REVISION)
+            for mode in pilot.SOLVER_MODES:
+                self.write_probe(folder / mode, case, mode)
+            return {mode: resources.read_json(folder / mode / "preflight.json") for mode in pilot.SOLVER_MODES}
+
+        def renew(name):
+            destination = self.root / name
+            destination.mkdir()
+            return delivery.admit(case, destination, repo, FACTORY_REVISION, replays=source)
+
+        with (
+            patch.object(pilot, "checked_registration", return_value={"reference_file_count": 1}),
+            patch.object(pilot, "file_count", return_value=1),
+            patch.object(pilot, "runtime_environment", return_value=environment),
+            patch.object(delivery, "factory_case_exclusion", return_value=None),
+            patch.object(delivery, "calibrate") as grade,
+            patch.object(delivery, "probe_methods", side_effect=probe_methods) as probe,
+        ):
+            admitted = renew("valid")
+            self.assertTrue(admitted["eligible"], admitted["error"])
+            for path in ("baseline", "reference"):
+                self.assertEqual(pilot.evidence_hashes(source / path),
+                                 pilot.evidence_hashes(self.root / "valid" / path))
+            self.assertEqual(pilot.evidence_hashes(source), original)
+            raw_log = source / "reference/upstream/verifier/run-script-stderr.txt"
+            raw = raw_log.read_bytes()
+            raw_log.write_text("No preserved test executed.\n")
+            rejected = renew("contradictory")
+            self.assertFalse(rejected["eligible"])
+            self.assertIn("disagree with the pinned parser", rejected["error"])
+            raw_log.write_bytes(raw)
+            with patch.object(pilot, "runtime_environment", return_value=environment | {"docker_daemon": "other"}):
+                rejected = renew("different-runtime")
+            self.assertFalse(rejected["eligible"])
+            self.assertIn("different registration or runtime", rejected["error"])
+            grade.assert_not_called()
+            probe.assert_called_once()
 
     def test_suite_checks_all_cases_before_dispatching_either_solver(self):
         for blocked in (None, "case-5"):
@@ -316,14 +399,14 @@ class ScoredPilotTests(unittest.TestCase):
                                    "output": json.dumps(outcome)}),
             ])
         if probe:
-            path, nonce, request = probe
+            path, marker, request = probe
             entries.extend([
                 ("response_item", {"type": "function_call", "name": "exec_command", "call_id": "probe",
                                    "arguments": json.dumps({"cmd": ["python3", str(path)]})}),
                 ("response_item", {"type": "function_call_output", "call_id": "probe",
                                    "output": runtime_evidence.PUBLIC_ISOLATION + "\n"
                                    + runtime_evidence.PUBLIC_REQUEST + request + "\n"
-                                   + "evaluation:runtime-probe:" + nonce + "\n"}),
+                                   + marker + "\n"}),
             ])
         entries.append(("event_msg", {"type": "task_complete", "turn_id": name}))
         (directory / ((filename or name) + ".jsonl")).write_text("".join(
@@ -394,7 +477,7 @@ class ScoredPilotTests(unittest.TestCase):
     def test_runtime_preflight_requires_linked_raw_evidence(self):
         case = self.make_case("fixture")
         suite = {"settings": self.settings, "cases": [{"case": case.manifest}],
-                 "freeze_id": "freeze", "factory_revision": "factory"}
+                 "freeze_id": "freeze", "factory_revision": FACTORY_REVISION}
         sessions = self.root / "sessions"
         standalone = sessions / "standalone"
         factory = sessions / "factory"
@@ -402,15 +485,18 @@ class ScoredPilotTests(unittest.TestCase):
         self.write_probe(factory, case, "factory", names=(None, "builder", "verifier", "observer", "builder"))
         receipt = self.root / "runtime-preflight.json"
 
-        def verify():
+        def verify(commit=FACTORY_REVISION):
+            current = suite | {"factory_revision": commit}
             resources.write_json(receipt, {
-                "passed": True, "settings": self.settings, "freeze_id": "freeze", "factory_revision": "factory",
+                "passed": True, "settings": self.settings, "freeze_id": "freeze", "factory_revision": commit,
                 "evidence": pilot.evidence_hashes(sessions),
             })
             with patch.object(delivery, "Case", return_value=case), patch.object(delivery, "case_path"):
-                delivery.verify_runtime_preflight(receipt, suite)
+                delivery.verify_runtime_preflight(receipt, current)
 
         verify()
+        with self.assertRaisesRegex(resources.EvaluationError, "do not establish linked sessions"):
+            verify("d" * 40)
         changes = (
             (standalone / "runtime-records/000.jsonl", None, "missing its saved rollouts"),
             (factory / "runtime-records/004.jsonl", b"{}\n", "do not establish linked sessions"),

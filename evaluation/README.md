@@ -60,7 +60,7 @@ grading dependencies. The native grader starts a fresh container for each
 replay, with the network disabled and the published verifier unchanged.
 
 `calibrate` runs the reference and empty patch without a model. `admit` adds
-the prepared solver checkouts, archive export and sandbox and public relay
+the prepared solver checkouts, allowlisted Factory export and public relay
 probes. For every admitted case, review the empty-patch failures against its
 brief. Save a JSON object mapping each case ID to an object whose keys are
 the exact failed test IDs and whose values explain why those failures
@@ -72,6 +72,13 @@ FACTORY_REV=$(git rev-parse HEAD)
 python3 evaluation/delivery.py admit CASE "$RESULTS/checks/CASE" \
   --factory-repo "$PWD" --factory-revision "$FACTORY_REV"
 ```
+
+To renew the model-free solver probes, run `admit` with a fresh output directory
+and `--replays ORIGINAL_ADMISSION`. The original capture must have completed
+calibration on the current evaluation runtime. Admission revalidates the
+registered case, both captured upstream replays and their timings, then runs new
+solver probes against the requested Factory revision. The new directory contains
+the replay evidence and the fresh probe results alongside the original capture.
 
 Create a settings file containing the exact `codex --version` output in
 `runtime`, the concrete `model`, the `effort`, and a `rate_basis` description.
