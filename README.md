@@ -37,7 +37,13 @@ explicitly ask. [Spec-only merge procedure](docs/OPERATING_GUIDE.md#merge-accept
 A fresh **Coordinator** takes over the same worktree with the agreed scope,
 exact spec paths and accepted Git revision. The helper checks the selected files
 against that revision before starting the run. You can close the design chat.
+
 If you already have an accepted spec, you can go straight to the Coordinator.
+Supply the accepted revision, exact spec paths and a dedicated feature worktree
+if you have one. Otherwise, the Coordinator records a committed base on the
+intended target branch with those exact spec versions and creates a dedicated
+feature worktree before starting the run. Your primary checkout and local work
+stay intact. [Worktree setup](docs/OPERATING_GUIDE.md#create-a-feature-worktree)
 
 The Coordinator asks a **Builder** to update the export and its tests. The
 Builder can choose how to reuse the filter. Changing which invoices qualify

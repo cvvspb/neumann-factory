@@ -30,8 +30,14 @@ When the user accepts the specs, the Designer commits the agreed files on the
 feature branch or identifies the existing commit containing their accepted
 versions. Hand the existing worktree, its base and branches, the accepted
 revision and exact binding paths to a fresh Coordinator. `tasks.md` stays
-editable as delivery guidance outside the binding inputs. An already accepted
-spec can go straight to the Coordinator. [Change workflow](../workflows/change.md)
+editable as delivery guidance outside the binding inputs.
+
+An actionable accepted spec can go straight to the Coordinator. Supply the
+accepted project revision and exact binding paths. The Coordinator uses the
+supplied dedicated feature worktree or records a committed base on the intended
+target branch with those exact spec versions and creates a dedicated feature
+worktree before `start`. The accepted revision can precede the base. The primary
+checkout's branch and local work stay intact. [Change workflow](../workflows/change.md)
 
 The Designer merges accepted specs to `main` only on explicit request. Check
 that the combined candidate contains only the agreed spec changes relative to

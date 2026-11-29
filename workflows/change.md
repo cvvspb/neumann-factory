@@ -31,14 +31,19 @@ skill for one task by giving its path and reason. Carry references and decisions
 between sessions. Report an unavailable skill. If its procedure is explicitly
 mandatory, block the dependent step and continue independent work.
 
-1. Inspect the checkout and authoritative instructions. Attach project config
-   with document references and named argument-array checks with finite timeouts.
-   Commit the attachment separately from unrelated work. Use a clean fixture when
-   unrelated work prevents an honest committed candidate.
-   Start and resume in the worktree from the design handoff. For direct entry
-   to a [parallel run](../docs/OPERATING_GUIDE.md#run-independent-changes-in-parallel),
-   use a dedicated worktree and feature branch from a recorded base containing
-   the accepted inputs.
+1. Inspect the checkout and authoritative instructions. For a design handoff,
+   use the worktree from the opening. For direct entry,
+   reuse the supplied dedicated feature worktree. When none is supplied, record
+   a committed base on the intended target branch containing the exact accepted
+   versions and [create a dedicated feature worktree](../docs/OPERATING_GUIDE.md#create-a-feature-worktree)
+   before `start`. Preserve the primary checkout's branch and local work. The
+   accepted project revision records the agreement and can precede the base.
+   Resolve any discrepancy if no suitable base or matching checkout is available.
+   Attach project config in the feature worktree if needed, with document
+   references and named argument-array checks with finite timeouts. Commit the
+   attachment separately from unrelated work. Use a clean fixture when unrelated
+   work prevents an honest committed candidate. Start and resume in the feature
+   worktree.
 2. `start` a run with the primary `--change`, assignment, exclusions and next
    action. Supply the accepted project commit via `--accepted-revision` and each
    additional binding path via `--binding-file`. The helper checks the selected

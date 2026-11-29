@@ -35,9 +35,15 @@ includes the absolute path, feature and target branches,
 base commit, bounded outcome, accepted project revision, primary change and
 exact additional binding paths, plus delivery guidance and any spec landing
 revision. The Designer stops editing and the Coordinator takes over edits and
-delivery in that worktree. You can close the design chat. If you already have
-an actionable accepted spec, start directly with the Coordinator in the target
-project. [Designer role and handoff message](../roles/designer.md)
+delivery in that worktree. You can close the design chat.
+[Designer role and handoff message](../roles/designer.md)
+
+If you already have an actionable accepted spec, open a Coordinator chat with
+the bounded outcome, accepted project revision, primary change and exact
+additional binding paths. Supply the dedicated feature worktree if you have
+one. Otherwise, the Coordinator [creates one from a recorded target-branch base](#create-a-feature-worktree)
+before starting the run. Either way, the Coordinator
+[starts the run in the feature worktree](#run-a-bounded-change).
 
 ### Choose role settings before launch
 
@@ -211,6 +217,16 @@ tip with `git -C "$PRIMARY" rev-parse --verify "$TARGET_REF^{commit}"`, where
 primary checkout's work intact. A design conversation that ends without a draft
 needs no worktree.
 
+For direct Coordinator entry, reuse the supplied dedicated feature worktree.
+Otherwise, use the intended target branch's committed tip if it contains the
+exact accepted versions of the primary change and each additional binding file.
+If the tip differs, select a committed revision in that branch's history with
+the accepted versions. Record it as `BASE_COMMIT` for the recipe below. The
+accepted project revision identifies the agreement and can be earlier than
+`BASE_COMMIT`. Resolve any discrepancy with the user before `start` if no
+suitable target revision or matching checkout is available. Keep the primary
+checkout on its current branch and preserve its local work.
+
 To set up the Factory's default location, add the exact root-anchored
 `/.worktrees/` line to the primary checkout's `.gitignore`, preserve its other
 entries and commit the setup separately. The example uses `PRIMARY` for the
@@ -231,7 +247,8 @@ and hyphens.
 
 If the default location is unavailable, for example because the project's tools
 cannot exclude it or the ignore setup has yet to be committed, choose an unused
-absolute `WORKTREE_PATH` outside the primary checkout. From the primary checkout use
+absolute `WORKTREE_PATH` outside the primary checkout. On direct entry, use this
+fallback if the default location still needs setup. From the primary checkout use
 `git -C "$PRIMARY" worktree add -b "codex/$CHANGE_SLUG" "$WORKTREE_PATH" "$BASE_COMMIT"`.
 Record the chosen path once and use it through drafting and delivery.
 
@@ -272,13 +289,11 @@ cases the feature worktree stays available for the Coordinator.
 ## Run independent changes in parallel
 
 Assign a Coordinator, run ID and unique change slug to each accepted change.
-For a design handoff, keep the existing worktree and recorded base. For an
-accepted change brought directly to the Coordinator, select an explicit base
-containing the accepted inputs and project attachment, then
-[create its feature worktree](#create-a-feature-worktree). The base can be newer
-than acceptance if the selected files still match their accepted revision.
-Record the base commit, accepted project commit, shared target branch, feature
-branch and worktree path.
+Use each change's existing dedicated worktree or follow the
+[direct-entry worktree setup](#create-a-feature-worktree) to create one. Choose
+a base containing the project attachment when creating a worktree for a parallel
+run. Record the base commit, accepted project commit, shared target branch,
+feature branch and worktree path.
 
 Set `PROJECT` to the feature worktree. Build, check, verify and
 [pause and resume](#pause-resume-and-repair) there with the same run ID. Each
@@ -460,20 +475,11 @@ An assignment is an execution brief, not a new specification. State the outcome,
 canonical sources, allowed files, invariants, exclusions and next action in a
 temporary text file. `start` copies it into ignored run storage.
 
-```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-001 \
-  --change docs/accepted-change.md --assignment /path/to/assignment.md \
-  --next 'Launch a fresh builder for the bounded assignment' \
-  --coordinator-selection "$SELECTION"
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
-  --reason 'Assignment ready for the builder' --phase building
-```
-
-For a revision-bound handoff, set `PROJECT` to the absolute feature worktree
-path from the Designer's opening. Confirm the feature branch and use this form
-of `start` with the same building checkpoint. Pass the exact accepted
-**project commit** and project-relative paths. This OpenSpec example selects the
-proposal, behavioural delta and binding design file.
+For a Designer handoff, set `PROJECT` to the absolute feature worktree path from
+the opening. For direct entry, set it to the supplied or newly created dedicated
+feature worktree. Confirm the feature branch. Pass the accepted **project
+commit** and exact project-relative paths to `start`. This OpenSpec example
+selects the proposal, behavioural delta and binding design file.
 
 ```sh
 CHANGE=openspec/changes/my-change
@@ -488,8 +494,8 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-001 \
 commit can advance HEAD. If a selected file is missing or differs from the
 accepted revision, identify the path and resolve the discrepancy with the user
 before starting the run. Keep `tasks.md` as editable delivery guidance and leave
-the shared project configuration as it stands. A single Markdown handoff can use
-just `--change` and `--accepted-revision` for the same check.
+the shared project configuration as it stands. For a single accepted Markdown
+file, pass `--change` and `--accepted-revision` without `--binding-file`.
 
 Use the same `--role-overrides "$OVERRIDES"` when the pre-launch resolution
 used caller overrides. For an already-open Coordinator, use the open-chat
@@ -497,9 +503,14 @@ procedure above. For a fresh session, supply available runtime observations and
 the session ID at `start` or later through `checkpoint`.
 
 Immediately before dispatching a Builder through the host runtime, run the
-building checkpoint shown above for the current assignment. Resolve any reported
-drift before launch. The Claude launcher also rechecks revision-bound files
-before starting a new worker.
+building checkpoint for the current assignment. Resolve any reported drift
+before launch. The Claude launcher also rechecks revision-bound files before
+starting a new worker.
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
+  --reason 'Assignment ready for the builder' --phase building
+```
 
 Use the run's **pinned role snapshots** under `inputs/`, not whatever instructions
 are now at framework HEAD. `start` reads definitions from the pinned Git commit.

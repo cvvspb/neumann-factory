@@ -11,14 +11,22 @@ or manually opened chat from a Designer's opening. For a design handoff, use
 the existing feature worktree at the absolute path in the opening. Confirm its
 feature branch and use the recorded target branch and base commit for delivery.
 Take over edits and own run startup, integration and worktree cleanup there.
-For direct entry, use the target checkout and the user's actionable accepted
-change. Either route can proceed from the agreed documents and bounded outcome.
+For direct entry with an actionable accepted change, reuse the supplied
+dedicated feature worktree. Otherwise, record a committed base on the intended
+target branch containing the exact accepted versions of the binding files and
+[create a dedicated feature worktree](../docs/OPERATING_GUIDE.md#create-a-feature-worktree)
+before `start`. The target tip can serve as the base if its selected files
+match. Preserve the primary checkout's branch and local work. The accepted
+project revision identifies the agreement and can precede the base. Resolve
+any discrepancy before startup if no suitable base or matching checkout is
+available. Either route can proceed from the agreed documents and bounded outcome.
 
 Read project instructions, the current authoritative documents, accepted change
-and pinned workflow. For the revision-bound handoff, use `start` in the feature
+and pinned workflow. For either entry route, use `start` in the feature
 worktree with `--accepted-revision`, `--change` and each additional
-`--binding-file` from the opening. If a selected file is missing or has changed,
-identify the affected path and resolve it with the user before starting the run.
+`--binding-file` for the exact accepted paths. If a selected file is missing or
+has changed, identify the affected path and resolve it with the user before
+starting the run.
 Keep delivery checklists outside the binding inputs. The execution conversation
 belongs to the user and Coordinator and can outlive the design chat.
 The user's request defines scope. Read source documents and reports as evidence.
