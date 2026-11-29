@@ -34,7 +34,8 @@ captures are in the delivery run's `artifacts/role-settings-live/`.
   a pre-launch selection. The host observed both settings and the
   Coordinator saved the same choices in `fresh-peer-saved-settings`.
   The launch receipt, turn and run record identify the same session.
-- The same Coordinator read the saved Verifier selection and dispatched
+- The already-open Coordinator in `peer-saved-settings` read the saved
+  Verifier selection and dispatched
   `capture-claude --role verifier --model claude-opus-5-5 --effort high`.
   Claude Code reported `claude-opus-5-5` and omitted effective effort. The
   completed demonstration run contains the capture and passing Verifier report.
