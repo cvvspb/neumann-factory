@@ -466,9 +466,6 @@ repository-local lock protocol for that branch.
    and the detached candidate worktree is no longer needed, remove that
    checkout with plain `git worktree remove` as well.
 
-See the [self-hosted parallel runs pilot](PARALLEL_RUNS_PILOT.md) for a
-record of both overlapping runs and their serialized updates.
-
 ## Run a bounded change
 
 An assignment is an execution brief, not a new specification. State the outcome,

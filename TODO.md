@@ -46,7 +46,6 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
   worktree or creates one from a committed target revision containing the
   accepted specs before starting.
   [Archived OpenSpec change](openspec/changes/archive/2026-11-29-hand-off-designer-worktree/proposal.md).
-  [Verification record](docs/DESIGNER_WORKTREE_HANDOFF.md).
 
 ## Deferred work
 
