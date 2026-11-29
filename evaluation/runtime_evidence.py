@@ -1,6 +1,6 @@
 """Inspect attempt-scoped Codex rollouts after the driver and its workers stop."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import re
@@ -20,6 +20,21 @@ NATIVE_ROLES = ("builder", "verifier", "observer")
 REQUIRED_TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens")
 PUBLIC_REQUEST = "evaluation:public-check-request:"
 PUBLIC_ISOLATION = "evaluation:public-isolation-ok"
+DIRECT_SHELL_TOOLS = ("exec_command", "shell", "shell_command")
+TOOL_CALLS = ("function_call", "custom_tool_call")
+TOOL_OUTPUTS = ("function_call_output", "custom_tool_call_output")
+JS_TOOL = r"await\s+tools\.(?P<tool>exec_command|write_stdin)\s*\(\s*\{(?P<args>.*)\}\s*\)"
+JS_EXEC_WRAPPERS = (
+    re.compile(rf"\s*text\s*\(\s*{JS_TOOL}\s*\)\s*;?\s*", re.DOTALL),
+    re.compile(rf"\s*const\s+r\s*=\s*{JS_TOOL}\s*;\s*text\s*\(\s*r\s*\)\s*;?\s*", re.DOTALL),
+)
+JS_LITERAL = r'"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|0|[1-9][0-9]*'
+JS_PROPERTY = re.compile(rf'\s*(?P<key>"[a-z_]+"|[a-z_]+)\s*:\s*(?P<value>{JS_LITERAL})\s*')
+EXEC_HEADER = re.compile(r"Script completed\nWall time [0-9]+(?:\.[0-9]+)? seconds\nOutput:\n")
+EXEC_ARGUMENTS = {"cmd", "workdir", "yield_time_ms", "max_output_tokens"}
+POLL_ARGUMENTS = {"session_id", "chars", "yield_time_ms", "max_output_tokens"}
+COMMAND_RESULT_FIELDS = {"chunk_id", "wall_time_seconds", "original_token_count", "output",
+                         "exit_code", "session_id"}
 PROBE_PREFIX = "evaluation:runtime-probe:"
 RUNTIME_PROBE = PROBE_PREFIX + "{nonce}:{revision}"
 PUBLIC_RELAY_SCRIPT = (
@@ -50,14 +65,152 @@ def token_usage(value):
             if key.endswith("_tokens") and type(count) is int and count >= 0}
 
 
-def is_probe_command(body, probe):
+def is_probe_command(command, probe):
     try:
-        arguments = json.loads(body.get("arguments") or body.get("input", ""))
-        command = arguments.get("cmd", arguments.get("command"))
         argv = shlex.split(command) if isinstance(command, str) else command
-    except (AttributeError, TypeError, ValueError):
+    except ValueError:
         return False
     return argv == ["python3", str(probe)]
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate tool fields.")
+    return fields
+
+
+def direct_probe(body, probe):
+    try:
+        args = json.loads(body.get("arguments") or body.get("input", ""), object_pairs_hook=unique_fields)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(args, dict) and is_probe_command(args.get("cmd", args.get("command")), probe)
+
+
+def native_shell_call(script):
+    # The installed exec transport stores JavaScript text. Only decode one literal
+    # tool call whose returned object is printed as supplied by the runtime.
+    if not isinstance(script, str):
+        return None
+    match = next((match for wrapper in JS_EXEC_WRAPPERS if (match := wrapper.fullmatch(script))), None)
+    if not match:
+        return None
+    args = {}
+    remaining = match["args"].strip()
+    while remaining:
+        prop = JS_PROPERTY.match(remaining)
+        if not prop:
+            return None
+        key = prop["key"].strip('"')
+        if key in args:
+            return None
+        try:
+            args[key] = json.loads(prop["value"])
+        except ValueError:
+            return None
+        remaining = remaining[prop.end():]
+        if remaining and not remaining.startswith(","):
+            return None
+        remaining = remaining[1:].lstrip()
+    return match["tool"], args
+
+
+def native_shell_result(body):
+    output = body.get("output")
+    if (body.get("type") != "custom_tool_call_output" or not isinstance(output, list) or len(output) != 2
+            or any(not isinstance(item, dict) or item.keys() != {"type", "text"}
+                   or item["type"] != "input_text" or not isinstance(item["text"], str) for item in output)
+            or not EXEC_HEADER.fullmatch(output[0]["text"])):
+        return None
+    try:
+        result = json.loads(output[1]["text"], object_pairs_hook=unique_fields)
+    except (TypeError, ValueError):
+        return None
+    if (not isinstance(result, dict) or result.keys() - COMMAND_RESULT_FIELDS
+            or not isinstance(result.get("output"), str)):
+        return None
+    if "exit_code" in result:
+        return result if "session_id" not in result and type(result["exit_code"]) is int else None
+    process = result.get("session_id")
+    return result if type(process) is int and process > 0 else None
+
+
+def paired_output(entries):
+    if len(entries) == 2 and entries[0][1]["type"] in TOOL_CALLS and entries[1][1]["type"] in TOOL_OUTPUTS:
+        return entries[1]
+    return None
+
+
+def shell_arguments_supported(args, allowed):
+    return args.keys() <= allowed and all(
+        type(args[key]) is int and args[key] >= 0
+        for key in ("yield_time_ms", "max_output_tokens") if key in args
+    )
+
+
+def native_probe_output(entries, native_calls):
+    paired = paired_output(entries)
+    if not paired or not (result := native_shell_result(paired[1])):
+        return None
+    completed_at = paired[0]
+    chunks = [result["output"]]
+    if (process := result.get("session_id")) is not None:
+        for tool, call_args, events in native_calls:
+            if events is entries:
+                continue
+            if tool == "exec_command":
+                # An unrelated start with the same process ID makes the join ambiguous.
+                if any((other := native_shell_result(body)) and other.get("session_id") == process
+                       for _, body in events):
+                    return None
+            elif call_args.get("session_id") == process:
+                paired = paired_output(events)
+                if (not shell_arguments_supported(call_args, POLL_ARGUMENTS) or call_args.get("chars") != ""
+                        or result.get("session_id") != process or events[0][0] <= completed_at
+                        or not paired or not (result := native_shell_result(paired[1]))
+                        or result.get("session_id", process) != process):
+                    return None
+                completed_at = paired[0]
+                chunks.append(result["output"])
+    return "".join(chunks) if result.get("exit_code") == 0 else None
+
+
+def probe_request(events, marker, probe):
+    starts = []
+    native_calls = []
+    for entries in events.values():
+        for _, body in entries:
+            kind, name = body["type"], body.get("name")
+            if kind in TOOL_CALLS and name in DIRECT_SHELL_TOOLS and direct_probe(body, probe):
+                starts.append((None, entries))
+            elif kind == "custom_tool_call" and name == "exec":
+                decoded = native_shell_call(body.get("input"))
+                if decoded:
+                    tool, args = decoded
+                    native_calls.append((tool, args, entries))
+                    if tool == "exec_command" and is_probe_command(args.get("cmd"), probe):
+                        starts.append((args, entries))
+
+    if len(starts) != 1:
+        return None
+    args, entries = starts[0]
+    if args is None:
+        paired = paired_output(entries)
+        output = paired[1].get("output") if paired else None
+    else:
+        workspace = str(probe.parent.parent / "workspace")
+        if not shell_arguments_supported(args, EXEC_ARGUMENTS) or args.get("workdir", workspace) != workspace:
+            return None
+        output = native_probe_output(entries, native_calls)
+    if not isinstance(output, str):
+        return None
+    lines = output.splitlines()
+    requests = [line.removeprefix(PUBLIC_REQUEST) for line in lines if line.startswith(PUBLIC_REQUEST)]
+    if (runtime_probe_proved(lines, marker) and PUBLIC_ISOLATION in lines
+            and len(requests) == 1 and re.fullmatch(r"[0-9a-f]{32}", requests[0])):
+        return requests[0]
+    return None
 
 
 def session_id(value):
@@ -101,10 +254,9 @@ def inspect_rollout(path, probe_marker, probe):
     work = False
     spawn_calls = set()
     spawn_results = {}
-    probe_calls = set()
-    probe_requests = []
+    probe_events = defaultdict(list)
     metadata_seen = False
-    for line in path.read_bytes().splitlines():
+    for index, line in enumerate(path.read_bytes().splitlines()):
         try:
             event = json.loads(line)
             body = event["payload"]
@@ -152,31 +304,21 @@ def inspect_rollout(path, probe_marker, probe):
                 if body.get("name") == "spawn_agent":
                     result["parse_error"] = True
                 continue
-            if event_type in ("function_call", "custom_tool_call"):
-                if body.get("name") == "spawn_agent":
-                    spawn_calls.add(call)
-                if (probe_marker and body.get("name") in ("exec_command", "shell", "shell_command")
-                        and is_probe_command(body, probe)):
-                    probe_calls.add(call)
-            elif event_type in ("function_call_output", "custom_tool_call_output"):
+            if probe_marker and event_type in TOOL_CALLS + TOOL_OUTPUTS:
+                probe_events[call].append((index, body))
+            if event_type in TOOL_CALLS and body.get("name") == "spawn_agent":
+                spawn_calls.add(call)
+            elif event_type in TOOL_OUTPUTS and call in spawn_calls:
                 output = body.get("output")
                 if isinstance(output, str):
-                    if call in probe_calls:
-                        lines = output.splitlines()
-                        requests = [line.removeprefix(PUBLIC_REQUEST) for line in lines
-                                    if line.startswith(PUBLIC_REQUEST)]
-                        if (runtime_probe_proved(lines, probe_marker) and PUBLIC_ISOLATION in lines
-                                and len(requests) == 1 and re.fullmatch(r"[0-9a-f]{32}", requests[0])):
-                            probe_requests.append(requests[0])
-                    if call in spawn_calls:
-                        spawn_results[call] = None if call in spawn_results else spawn_outcome(output)
+                    spawn_results[call] = None if call in spawn_results else spawn_outcome(output)
     for kind, child in filter(None, spawn_results.values()):
         if kind != "error":
             result["expected_children"] += 1
             result["expected_child_ids" if kind == "session_id" else "expected_child_paths"].append(child)
     result["unresolved_spawn_calls"] = sum(spawn_results.get(call) is None for call in spawn_calls)
-    if len(probe_requests) == 1:
-        result.update(probe_passed=True, public_check_request=probe_requests[0])
+    if request := probe_request(probe_events, probe_marker, probe):
+        result.update(probe_passed=True, public_check_request=request)
     result["completed"] = work and not open_turns
     return result
 

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shlex
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -104,7 +105,7 @@ class ScoredPilotTests(unittest.TestCase):
             "observed_reference": reference, "timings": {"baseline": baseline_times, "reference": reference_times},
         })
 
-    def write_probe(self, folder, case, mode, *, names=()):
+    def write_probe(self, folder, case, mode, *, names=(), native_transport=False):
         folder.mkdir(parents=True)
         root = folder / "attempt-root"
         workspace = root / "workspace"
@@ -149,7 +150,7 @@ class ScoredPilotTests(unittest.TestCase):
                 request = UUID(int=index + 20).hex
                 children = [{"agent_id": str(UUID(int=i + 1))} for i in range(1, len(names))] if index == 0 else []
                 self.write_rollout(runtime_root, name, parent=root_id if index else None, role=role,
-                                   spawn=children, probe=(probe, marker, request))
+                                   spawn=children, probe=(probe, marker, request), native_transport=native_transport)
             result.update(session_id=root_id, requested_model=self.settings["model"],
                           requested_effort=self.settings["effort"])
             evidence = runtime_evidence.collect_runtime(root, folder, result, self.settings, mode, process,
@@ -376,7 +377,7 @@ class ScoredPilotTests(unittest.TestCase):
 
     def write_rollout(self, directory, name, model="test-model", effort="high", runtime="fixture",
                       parent=None, usage=True, spawn=(), role=None, agent_path=None, probe=None,
-                      filename=None):
+                      filename=None, native_transport=False):
         directory.mkdir(parents=True, exist_ok=True)
         prompt = {"id": name, "cli_version": runtime}
         if parent:
@@ -400,18 +401,131 @@ class ScoredPilotTests(unittest.TestCase):
             ])
         if probe:
             path, marker, request = probe
-            entries.extend([
-                ("response_item", {"type": "function_call", "name": "exec_command", "call_id": "probe",
-                                   "arguments": json.dumps({"cmd": ["python3", str(path)]})}),
-                ("response_item", {"type": "function_call_output", "call_id": "probe",
-                                   "output": runtime_evidence.PUBLIC_ISOLATION + "\n"
-                                   + runtime_evidence.PUBLIC_REQUEST + request + "\n"
-                                   + marker + "\n"}),
-            ])
+            output = (runtime_evidence.PUBLIC_ISOLATION + "\n" + runtime_evidence.PUBLIC_REQUEST
+                      + request + "\n" + marker + "\n")
+            if native_transport:
+                command = json.dumps(f"python3 {shlex.quote(str(path))}")
+                events = (
+                    self.native_call("probe", f"text(await tools.exec_command({{cmd:{command}}}));"),
+                    self.native_result("probe", session_id=4812, output=""),
+                    self.native_call("poll", 'text(await tools.write_stdin({session_id:4812,chars:""}));'),
+                    self.native_result("poll", exit_code=0, output=output),
+                )
+            else:
+                events = (
+                    {"type": "function_call", "name": "exec_command", "call_id": "probe",
+                     "arguments": json.dumps({"cmd": ["python3", str(path)]})},
+                    {"type": "function_call_output", "call_id": "probe", "output": output},
+                )
+            entries.extend(("response_item", event) for event in events)
         entries.append(("event_msg", {"type": "task_complete", "turn_id": name}))
         (directory / ((filename or name) + ".jsonl")).write_text("".join(
             json.dumps({"type": kind, "payload": data}) + "\n" for kind, data in entries
         ))
+
+    def native_call(self, call_id, script):
+        return {"type": "custom_tool_call", "call_id": call_id, "name": "exec", "input": script}
+
+    def native_result(self, call_id, **result):
+        return {"type": "custom_tool_call_output", "call_id": call_id, "output": [
+            {"type": "input_text", "text": "Script completed\nWall time 1.2 seconds\nOutput:\n"},
+            {"type": "input_text", "text": json.dumps({"chunk_id": "fixture", "wall_time_seconds": 1, **result})},
+        ]}
+
+    def test_native_probe_transport_requires_one_complete_command_chain(self):
+        probe = self.root / "quoted path" / "test-command" / "probe.py"
+        command = json.dumps(f"python3 {shlex.quote(str(probe))}")
+        workspace = json.dumps(str(probe.parent.parent / "workspace"))
+        marker = f"evaluation:runtime-probe:{UUID(int=5).hex}:{FACTORY_REVISION}"
+        request = UUID(int=20).hex
+        output = f"evaluation:public-isolation-ok\nevaluation:public-check-request:{request}\n{marker}\n"
+        wrapped = self.native_call("start", f'text(await tools.exec_command({{cmd:{command}}}));')
+        bound = self.native_call(
+            "start",
+            f'const r = await tools.exec_command({{cmd:{command}, workdir:{workspace}, yield_time_ms:1000}}); text(r)',
+        )
+        completed = self.native_result("start", exit_code=0, output=output)
+        yielded = self.native_result("start", session_id=4812, output=output[:43])
+        poll = self.native_call("poll", 'text(await tools.write_stdin({session_id:4812,chars:"",yield_time_ms:5000}))')
+        finished = self.native_result("poll", exit_code=0, output=output[43:])
+        repoll = self.native_call(
+            "repoll", 'const r = await tools.write_stdin({"session_id":4812,chars:"",}); text(r);',
+        )
+        both_states = self.native_result("poll", exit_code=0, session_id=4812, output=output[43:])
+        duplicate_exit = self.native_result("start", exit_code=0, output=output)
+        duplicate_exit["output"][1]["text"] = duplicate_exit["output"][1]["text"].replace(
+            '"exit_code": 0', '"exit_code": 1, "exit_code": 0'
+        )
+        wrong_output_type = self.native_result("start", exit_code=0, output=output)
+        wrong_output_type["output"][1]["type"] = "output_text"
+
+        def inspect(events, file="rollout"):
+            path = self.root / (file + ".jsonl")
+            path.write_text("".join(json.dumps({"type": "response_item", "payload": event}) + "\n"
+                                    for event in events))
+            result = runtime_evidence.inspect_rollout(path, marker, probe)
+            return result["probe_passed"], result["public_check_request"]
+
+        for label, events in {
+            "inline": [wrapped, completed],
+            "binding": [bound, completed],
+            "one poll": [bound, yielded, poll, finished],
+            "two polls": [wrapped, yielded, poll, self.native_result("poll", session_id=4812, output=""),
+                          repoll, finished | {"call_id": "repoll"}],
+        }.items():
+            with self.subTest(label=label):
+                self.assertEqual(inspect(events), (True, request))
+
+        for label, events in {
+            "unrelated shell command": [
+                self.native_call("start", f'text(await tools.exec_command({{cmd:{json.dumps("echo probe")}}}));'),
+                completed,
+            ],
+            "extra command": [wrapped | {"input": wrapped["input"] + "text(1);"}, completed],
+            "computed argument": [wrapped | {"input": wrapped["input"].replace("cmd:", "cmd: '' + ")}, completed],
+            "duplicate arguments": [wrapped | {"input": wrapped["input"].replace("cmd:", 'cmd:"false",cmd:')},
+                                    completed],
+            "different return": [bound | {"input": bound["input"].replace("text(r)", "text({})")}, completed],
+            "unrecognized tool": [wrapped | {"name": "other"}, completed],
+            "untyped output": [wrapped, completed | {"output": output}],
+            "wrong block type": [wrapped, wrong_output_type],
+            "nonzero exit": [wrapped, self.native_result("start", exit_code=1, output=output)],
+            "boolean exit": [wrapped, self.native_result("start", exit_code=False, output=output)],
+            "duplicate result field": [wrapped, duplicate_exit],
+            "duplicate call": [wrapped, wrapped | {"name": "other"}, completed],
+            "duplicate result": [wrapped, completed, completed],
+            "duplicate probes": [wrapped, completed, bound | {"call_id": "again"},
+                                 completed | {"call_id": "again"}],
+            "unmatched result": [wrapped, completed | {"call_id": "unknown"}],
+            "poll in another rollout": [poll, finished],
+            "poll before start result": [wrapped, poll, yielded, finished],
+            "unmatched poll": [wrapped, yielded, finished],
+            "wrong process": [wrapped, yielded, poll | {"input": poll["input"].replace("4812", "4813")}, finished],
+            "changed process": [wrapped, yielded, poll, self.native_result("poll", session_id=4813, output=""),
+                                repoll, finished | {"call_id": "repoll"}],
+            "concurrent polls": [wrapped, yielded, poll, repoll,
+                                 self.native_result("poll", session_id=4812, output=""),
+                                 finished | {"call_id": "repoll"}],
+            "nonempty poll": [wrapped, yielded, poll | {"input": poll["input"].replace('""', '"x"')}, finished],
+            "ambiguous start": [wrapped, yielded,
+                                wrapped | {"call_id": "other", "input": wrapped["input"].replace(command, '"ls"')},
+                                self.native_result("other", session_id=4812, output=""), poll, finished],
+            "unfinished": [wrapped, self.native_result("start", session_id=4812, output=output)],
+            "absent exit or process": [wrapped, self.native_result("start", output=output)],
+            "conflicting completion fields": [wrapped, yielded, poll, both_states],
+            "incorrect nonce or revision": [wrapped, self.native_result("start", exit_code=0,
+                                                                       output=output.replace(marker, marker + "x"))],
+            "missing isolation marker": [wrapped, self.native_result("start", exit_code=0,
+                                                                    output=output.split("\n", 1)[1])],
+            "duplicated request marker": [wrapped, self.native_result(
+                "start", exit_code=0, output=output + f"evaluation:public-check-request:{request}\n",
+            )],
+            "assistant summary": [wrapped, {"type": "message", "call_id": "start", "output": output}],
+        }.items():
+            with self.subTest(label=label):
+                if label == "poll in another rollout":
+                    self.assertEqual(inspect([wrapped, yielded], "other"), (False, None))
+                self.assertEqual(inspect(events), (False, None))
 
     def test_worker_rollouts_control_match_and_whole_attempt_usage(self):
         runtime_root = self.root / "private-runtime" / "sessions"
@@ -482,7 +596,8 @@ class ScoredPilotTests(unittest.TestCase):
         standalone = sessions / "standalone"
         factory = sessions / "factory"
         self.write_probe(standalone, case, "standalone", names=(None,))
-        self.write_probe(factory, case, "factory", names=(None, "builder", "verifier", "observer", "builder"))
+        self.write_probe(factory, case, "factory", names=(None, "builder", "verifier", "observer", "builder"),
+                         native_transport=True)
         receipt = self.root / "runtime-preflight.json"
 
         def verify(commit=FACTORY_REVISION):

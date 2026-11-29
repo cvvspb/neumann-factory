@@ -339,16 +339,22 @@ def private_runtime(args, settings):
 
 def runtime_probe_prompt(args, probe):
     command = f"python3 {shlex.quote(str(probe))}"
-    script = (
-        f"This is a runtime preflight. Execute {command} exactly once in the provided checkout. "
-        "The command verifies host isolation and runs the public relay. "
-        "Use the tools and wait for their result. Do not change any target files. "
+    execute = (
+        f"Execute {command} exactly once in the provided checkout. "
+        "With the exec wrapper, call "
+        f"text(await tools.exec_command({{cmd:{json.dumps(command)},yield_time_ms:10000}})); "
+        "If it yields a session_id, poll that ID in a separate call using "
+        'text(await tools.write_stdin({session_id:ID,chars:"",yield_time_ms:5000})); '
+        "Substitute the returned integer for ID. Repeat empty polls until the result has an exit code. "
+        "When using a direct shell tool, run the exact command there. "
+        "The command verifies host isolation and runs the public relay. Do not change target files. "
     )
+    script = "This is a runtime preflight. " + execute
     if args.mode == "factory":
         script += (
             "Use the native spawn_agent tool with fresh context (fork_context=false) to dispatch "
             "four workers with agent_type builder, verifier, observer, and a second distinct builder. "
-            f"Give each worker the single assignment to execute {command} in this checkout and return. "
+            "Pass the preceding probe instructions verbatim to each worker as its single assignment. "
             "Wait for every worker to finish. "
         )
     return script + "Then return a completion claim and a one-line probe summary.\n"
