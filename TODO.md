@@ -29,14 +29,6 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
   The same adapter currently behaves differently when selected by name or
   executable path. [OpenSpec change: adopt-opentelemetry-tracing](openspec/changes/adopt-opentelemetry-tracing/proposal.md).
 
-- [ ] **NF-5 — Hand off the Designer's worktree to the Coordinator.** Create
-  a feature worktree from the intended target branch before the first spec
-  write. The Designer commits the accepted specs in that worktree and merges
-  them into the shared target branch only at the user's request. The
-  Coordinator takes over the same worktree with the accepted revision and
-  exact spec paths, starts the run and owns delivery integration and cleanup.
-  [OpenSpec draft: hand-off-designer-worktree](openspec/changes/hand-off-designer-worktree/proposal.md).
-
 ## Resolved issues
 
 - [x] **NF-1 — Trim repeated interview instructions in the Designer role.** The grilling skill owns interview rounds. The Designer owns early drafting, acceptance and handoff.
@@ -46,6 +38,15 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
   For example, they can select a different Builder model and use the default
   Verifier model.
   [Archived OpenSpec change](openspec/changes/archive/2026-11-29-configure-role-models/proposal.md).
+
+- [x] **NF-5 — Hand off the Designer's worktree to the Coordinator.** The
+  Designer drafts and records acceptance in a dedicated worktree. The
+  Coordinator takes over that checkout and starts the run from the accepted
+  revision. On direct entry, the Coordinator uses a supplied dedicated
+  worktree or creates one from a committed target revision containing the
+  accepted specs before starting.
+  [Archived OpenSpec change](openspec/changes/archive/2026-11-29-hand-off-designer-worktree/proposal.md).
+  [Verification record](docs/DESIGNER_WORKTREE_HANDOFF.md).
 
 ## Deferred work
 
