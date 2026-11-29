@@ -27,6 +27,7 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
   model. For a given run, the user can override any role’s model independently.
   For example, they can select a different Builder model and use the default
   Verifier model.
+  [OpenSpec change: configure-role-models](openspec/changes/configure-role-models/proposal.md).
 
 ## Resolved issues
 
