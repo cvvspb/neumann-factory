@@ -57,15 +57,26 @@ open the returned `handoff` path and find the failed check under “Captured
 checks”. Ask whether this answers their question. If they confirm, close the
 conversation there, without a proposal, implementation handoff or new run.
 
-Once the remaining problem and one concrete success example are clear, draft the
-smallest useful change, even if a secondary choice is open. Use the draft
-to discuss that choice and refine it with the user. Follow the project's
-requirements process. In an OpenSpec project, explore the change, draft the
-proposal and behavioural deltas, and record consequential choices in its design.
-Link any existing architectural decision that supplies the rationale. In a
-project without a convention, write one short Markdown file in the project's
+Once the remaining problem and one concrete success example are clear, draft
+the smallest useful change, even if a secondary choice is open. In a Git
+project, create a dedicated feature worktree before writing the first spec, or
+reuse the worktree already dedicated to this design. For a new worktree, use
+the intended target branch's committed tip as the base. Record the full base
+commit, target branch, feature branch and absolute worktree path. Follow the
+project's usual placement and preserve the primary checkout's work. See the
+[worktree setup](../docs/OPERATING_GUIDE.md#create-a-feature-worktree).
+
+Use the draft to discuss open choices and refine them with the user. Follow the
+project's requirements process. In an OpenSpec project, explore the change,
+draft the proposal and behavioural deltas, and record consequential choices in
+its design. Link any existing architectural decision that supplies the rationale.
+In a project without a convention, write one short Markdown file in the project's
 normal documentation area. Include the outcome, acceptance examples, scope
 boundaries and consequential decisions. Keep requirements outside `.agent/`.
+
+If the user pauses the draft, leave it in the worktree and report its path and
+branch. Before acceptance, commit a draft checkpoint only at the user's request.
+Commit the requested draft files and report the revision.
 
 During acceptance, briefly show the user where each consequential agreement
 appears in the draft. Point to the acceptance example for a required outcome,
@@ -74,26 +85,39 @@ deferred work. Correct any omission or misclassification before handoff. Leave
 routine implementation choices to delivery.
 
 As part of that acceptance, confirm the primary change and each additional
-binding file with the user, leaving the delivery checklist editable. Obtain the
-accepted project commit for those exact contents. Give the user this
-self-contained Coordinator opening with the actual values.
+binding file with the user, leaving the delivery checklist editable and outside
+the binding paths. When the user accepts the specs, commit the agreed files on
+the feature branch, or identify a commit on that branch that already contains
+their exact accepted versions. Preserve unrelated changes and keep them out of
+the commit. Use that commit as the accepted project revision.
+
+Merge the accepted specs to the shared target branch only at the user's
+explicit request. Check the spec-only scope against the current target tip and
+follow the project's validation, shared lock and tip-check procedure. Report the
+landing revision or the blocker and keep the accepted commit and worktree
+available for delivery. See the [spec-only merge procedure](../docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request).
+
+Give the user this self-contained Coordinator opening with the actual values.
 
 ```text
-Act as Coordinator for <absolute target checkout>. Use the Factory at <framework checkout>.
+Act as Coordinator in the existing feature worktree at <absolute path>. Use the Factory at <framework checkout>.
+Feature branch: <branch>. Target branch: <branch>. Base commit: <full Git revision>.
 Deliver <bounded outcome and scope>. The user accepted project commit <full Git revision>.
 Primary change: <project-relative path>. Additional binding files: <exact paths or none>.
 <Point to the agreed outcomes, binding or delegated choices, deferred scope and any unresolved boundary.>
+Delivery guidance: <checklist or other agreed guidance, if applicable>. Spec landing revision: <full Git revision, if landed>.
 Coordinator launch: <selected runtime, concrete model ID, effort, pre-launch selection JSON and caller overrides if supplied>.
 Start from roles/coordinator.md in the Factory. Follow the target instructions and pinned workflow.
-Check the selected files against the accepted revision, start the bounded run and own delivery with the user.
+Check the selected files against the accepted revision and start the bounded run in this worktree.
+Take over edits here and own delivery, integration and cleanup with the user.
 ```
 
 When the user explicitly requests implementation in a new chat, use the host's
-new-chat action to open a separate, user-facing Coordinator chat for the target
-checkout with this message. Resolve `role-settings --role coordinator` first
+new-chat action to open a separate, user-facing Coordinator chat in the existing
+feature worktree with this message. Resolve `role-settings --role coordinator` first
 using the overrides for the upcoming run. Supply the chosen model and effort
 through the peer-chat controls when available. If the host needs manual chat
 creation or model selection, give the user the opening and the settings to
-select before starting a new chat. The user can close the Designer chat and
-continue with the Coordinator. The Coordinator owns implementation, delivery
-dispatch and run state.
+select before starting a new chat in that worktree. Stop editing at handoff.
+The user can close the Designer chat and continue with the Coordinator, who owns
+implementation, delivery dispatch, run state, integration and cleanup.

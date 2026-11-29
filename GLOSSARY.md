@@ -23,7 +23,7 @@ The commit of the **Target project** that identifies the agreed versions of the 
 _Avoid_: starting commit, candidate commit when referring to the agreement.
 
 **Design handoff**:
-The **Designer**’s brief for a fresh **Coordinator**. It identifies the **Target project**, the bounded outcome, the selected change documents and the **Accepted project revision**.
+The **Designer**’s transfer of the existing feature worktree to a fresh **Coordinator**, who takes over edits and starts the **Run** there. The brief identifies the absolute worktree path, feature and target branches, base commit, bounded outcome, **Accepted project revision**, primary change and exact additional binding paths. It includes any delivery guidance and spec landing revision.
 
 ### Who owns the work
 
@@ -31,10 +31,10 @@ The **Designer**’s brief for a fresh **Coordinator**. It identifies the **Targ
 A defined set of responsibilities and limits on an agent’s authority. Two agents using the same model can hold different **Roles**.
 
 **Designer**:
-The optional **Role** that helps the user resolve an open design question and, when a change is needed, agree what successful delivery looks like.
+The optional **Role** that helps the user resolve an open design question. When a change is needed, the **Designer** drafts it in a dedicated feature worktree and records the user's acceptance on that branch before handoff.
 
 **Coordinator**:
-The **Role** accountable to the user for a **Run**. It gives the **Builder** an **Assignment**, integrates the result and owns the record of what happened and what comes next.
+The **Role** accountable to the user for a **Run**. It gives the **Builder** an **Assignment**, integrates the result and owns the record of what happened and what comes next. When delivery uses a feature worktree, the **Coordinator** owns its delivery integration and cleanup.
 _Avoid_: scheduler.
 
 **Builder**:

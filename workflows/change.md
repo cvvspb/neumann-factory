@@ -3,13 +3,26 @@
 For a vague idea, begin in a Designer chat with [the Designer role](../roles/designer.md).
 Explore the current project. If existing behaviour answers the question, show
 the user and close on their confirmation without drafting a change or starting a
-run. Otherwise, agree a success example and refine a project-native change. At
-acceptance, point to each consequential agreement in the draft, including any
-delegated choices and deferred scope. Correct gaps or misclassifications, then
-hand those references, the outcome, target checkout, selected files and accepted
-project commit to a fresh user-facing Coordinator. Use the host's peer
-chat when the user asks for it, or provide the same opening for manual transfer.
-An actionable accepted spec can go straight to the Coordinator.
+run. Otherwise, agree a success example. In a Git project, create a dedicated
+feature worktree from the intended target branch's recorded tip before the first
+spec write, or reuse the worktree already dedicated to the design. Refine the
+project-native draft there. At a draft pause, report the path and branch and
+leave the draft available. Commit a draft checkpoint only on request.
+
+At acceptance, point to each consequential agreement, including delegated
+choices and deferred scope. Correct gaps or misclassifications. The Designer
+commits the agreed specs on the feature branch or identifies a commit there
+with the exact accepted versions. Merge the specs to the target branch only
+at the user's explicit request, using the
+[spec-only merge procedure](../docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request).
+
+The Designer gives a fresh user-facing Coordinator the absolute worktree path,
+feature and target branches, base commit, bounded outcome, accepted project
+revision, primary change and exact additional binding paths. Include delivery
+guidance and any spec landing revision. Use the host's peer chat in that worktree
+when the user asks for it, or provide the same opening for manual transfer. The
+Designer stops editing at handoff and the Coordinator takes over in the same
+worktree. An actionable accepted spec can go straight to the Coordinator.
 
 On direct entry, dispatch and fresh-session resume, start with the selected
 role instructions and load the base skills they declare before working. Read
@@ -22,17 +35,19 @@ mandatory, block the dependent step and continue independent work.
    with document references and named argument-array checks with finite timeouts.
    Commit the attachment separately from unrelated work. Use a clean fixture when
    unrelated work prevents an honest committed candidate.
-   For [parallel runs](../docs/OPERATING_GUIDE.md#run-independent-changes-in-parallel),
-   each feature Coordinator starts and resumes its run in its own worktree and
-   feature branch from a recorded base containing its accepted inputs.
+   Start and resume in the worktree from the design handoff. For direct entry
+   to a [parallel run](../docs/OPERATING_GUIDE.md#run-independent-changes-in-parallel),
+   use a dedicated worktree and feature branch from a recorded base containing
+   the accepted inputs.
 2. `start` a run with the primary `--change`, assignment, exclusions and next
    action. Supply the accepted project commit via `--accepted-revision` and each
    additional binding path via `--binding-file`. The helper checks the selected
-   files before creating the run. Keep delivery checklists outside this selection.
-   Existing single-file starts also work. All configured checks are mandatory
-   unless a narrower set has a recorded scope-based reason. Resolve settings
-   before opening a fresh Coordinator and send the launch selection and same
-   overrides to `start`. Compare an already-open Coordinator with the resolved
+   files before creating the run. Identify any missing or changed file and
+   resolve it with the user before startup. Keep delivery checklists outside
+   the binding inputs. Existing single-file starts also work. All configured
+   checks are mandatory unless a narrower set has a recorded scope-based reason.
+   Resolve settings before opening a fresh Coordinator and send the launch
+   selection and same overrides to `start`. Compare an already-open Coordinator with the resolved
    choice first. See [role settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
 3. Immediately before a host dispatch, run `checkpoint --phase building` for the
    current assignment. On success, launch a fresh builder using the pinned role
@@ -68,7 +83,7 @@ mandatory, block the dependent step and continue independent work.
    reconcile any surviving worker before replacement work. Keep an OpenSpec
    change active across bounded runs and sync/archive only after verification of
    the whole accepted change.
-8. For a parallel run, the feature Coordinator prepares and checks a committed
+8. For a feature worktree, the Coordinator prepares and checks a committed
    combination with the shared target tip, then holds the repository-local
    target lock only for the final tip check and fast-forward. If the tip moved,
    release the lock, rebuild from the new tip and rerun the required checks.
@@ -76,8 +91,9 @@ mandatory, block the dependent step and continue independent work.
    worktree. Follow the [landing and cleanup recipe](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
    Stop after the applicable delivery steps.
 
-At any pause, checkpoint completed work and next action. A fresh coordinator reads
-its pinned role, `resume`, handoff, applicable instructions and canonical
-documents. It must not automatically replay commands or trust stale completion. `run.json` is the sole
-operational authority; `handoff.md` is a regenerated view. Checks are trusted local
-commands, not a security sandbox. Ignored output is local and needs explicit backup.
+When pausing a run, checkpoint completed work and next action. A fresh
+Coordinator reads its pinned role, `resume`, handoff, applicable instructions
+and canonical documents. It must not automatically replay commands or trust
+stale completion. `run.json` is the sole operational authority. `handoff.md` is
+a regenerated view. Checks are trusted local commands, not a security sandbox.
+Ignored output is local and needs explicit backup.

@@ -11,18 +11,33 @@ substantive changes. [Contributor setup and strict validation](OPENSPEC.md)
 
 ## Start with an idea or an accepted spec
 
-Bring a vague idea to a Designer chat. The Designer inspects the project, explores
-the problem with you and drafts a change once you have one concrete success
-example. An OpenSpec project uses its own proposal, behavioural deltas and design.
-A project with no spec convention can use one short Markdown document outside
-`.agent/`. OpenSpec is optional for consumer projects. [Designer role and handoff message](../roles/designer.md)
+Bring a vague idea to a Designer chat. The Designer inspects the project and
+explores the problem with you. Once the problem and one concrete success
+example are clear, the Designer starts the draft. In a Git project, the Designer
+[creates or reuses a dedicated feature worktree](#create-a-feature-worktree)
+before the first spec write. An OpenSpec project uses its own proposal,
+behavioural deltas and design. A project with no spec convention can use one
+short Markdown document outside `.agent/`. OpenSpec is optional for consumer
+projects.
 
-Once you accept the change, you can ask the Designer to open a fresh Coordinator
-chat in the target project. If the host lacks peer-chat creation, paste the same
-handoff into a new chat. It identifies the checkout, bounded outcome, primary
-change path, additional binding paths and accepted project Git revision. You can
-close the design chat. If you already have an actionable accepted spec, start
-directly with the Coordinator in the target project.
+If you pause during drafting, the Designer leaves the worktree available and
+reports its path and branch. You can request a Git checkpoint of the draft files
+and get its commit ID. When you accept the specs, the Designer commits the
+agreed files on the feature branch or identifies an existing commit there with
+the accepted versions. Unrelated changes stay out of the commit. An explicit
+request can also [land the specs on the target branch](#merge-accepted-specs-on-request).
+
+Ask the Designer to open a fresh Coordinator chat in the existing worktree.
+If the host opens the chat and attaches its worktree separately, attach the
+existing checkout before issuing project commands. If the host lacks peer-chat
+creation, open a new chat in that worktree and paste the same handoff. It
+includes the absolute path, feature and target branches,
+base commit, bounded outcome, accepted project revision, primary change and
+exact additional binding paths, plus delivery guidance and any spec landing
+revision. The Designer stops editing and the Coordinator takes over edits and
+delivery in that worktree. You can close the design chat. If you already have
+an actionable accepted spec, start directly with the Coordinator in the target
+project. [Designer role and handoff message](../roles/designer.md)
 
 ### Choose role settings before launch
 
@@ -185,20 +200,22 @@ The [completed local demonstration](DEMONSTRATION.md) records the actual
 fresh builder, observer, coordinator-resume and verifier sessions, acceptance
 result and remaining real-project attachment step.
 
-## Run independent changes in parallel
+## Create a feature worktree
 
-Assign a Coordinator, run ID and unique change slug to each accepted change. From
-the target project's primary checkout, use Git history to select an explicit base
-commit containing the accepted inputs and the project attachment. Record the base
-commit, accepted project commit, shared target branch, feature branch and
-worktree path. The base can be newer than acceptance if the selected files still
-match their accepted revision.
+Use the project's usual worktree location. The Designer creates the worktree
+from the intended target branch's committed tip before writing specs, or reuses
+the worktree already dedicated to the design. Record the full base commit,
+target branch, feature branch and absolute worktree path. Read the committed
+tip with `git -C "$PRIMARY" rev-parse --verify "$TARGET_REF^{commit}"`, where
+`TARGET_REF` is the full local branch ref, such as `refs/heads/main`. Keep the
+primary checkout's work intact. A design conversation that ends without a draft
+needs no worktree.
 
-For any target project, add the exact root-anchored `/.worktrees/` line to
-`.gitignore` in its primary checkout before creating a default worktree. Preserve
-other ignore rules and commit the intended setup. In this example, set `PRIMARY`
-to the absolute primary checkout root, `BASE_COMMIT` to the full recorded base
-commit ID and `CHANGE_SLUG` to a single lowercase slug using letters, digits
+To set up the Factory's default location, add the exact root-anchored
+`/.worktrees/` line to the primary checkout's `.gitignore`, preserve its other
+entries and commit the setup separately. The example uses `PRIMARY` for the
+absolute primary checkout root, `BASE_COMMIT` for the full recorded base
+commit ID and `CHANGE_SLUG` for a single lowercase slug using letters, digits
 and hyphens.
 
 ```sh
@@ -212,10 +229,56 @@ and hyphens.
 )
 ```
 
-When project tooling cannot exclude `.worktrees/`, choose an unused absolute
-`WORKTREE_PATH` outside the primary checkout. From the primary checkout use
+If the default location is unavailable, for example because the project's tools
+cannot exclude it or the ignore setup has yet to be committed, choose an unused
+absolute `WORKTREE_PATH` outside the primary checkout. From the primary checkout use
 `git -C "$PRIMARY" worktree add -b "codex/$CHANGE_SLUG" "$WORKTREE_PATH" "$BASE_COMMIT"`.
-Record the chosen path once and use it throughout the run.
+Record the chosen path once and use it through drafting and delivery.
+
+## Merge accepted specs on request
+
+The Designer merges to the shared target branch only at the user's explicit
+request. For Neumann Factory the target is `main`. Start with the accepted
+feature commit and the agreed spec paths. Use steps 1 through 3 of the
+[feature landing recipe](#land-and-clean-up-your-feature) to prepare a committed
+candidate in a separate detached worktree from the current target tip, validate
+it and update the target.
+
+Use the accepted commit as `FEATURE_COMMIT` if the history it introduces is
+limited to the agreed specs. If the history includes other work, prepare a
+separate commit on the detached target tip. Generate a binary diff from the
+recorded design base to the accepted revision limited to the agreed spec paths,
+then apply it with `git apply --index --3way` in the detached worktree. Resolve
+overlaps only when both the target's work and the accepted spec versions can be
+preserved. Keep the original feature branch and acceptance commit available.
+
+Before validation, inspect the candidate diff against `EXPECTED_TIP`, for
+example with `git diff --name-status --no-renames "$EXPECTED_TIP" "$CANDIDATE"`.
+Confirm that the changed paths and newly introduced history are limited to the
+agreed specs, and compare the selected files to the accepted revision. Run the
+project's required checks on the clean, committed candidate and retain their
+results. For Neumann Factory,
+follow the [contributor validation commands](OPENSPEC.md).
+
+Use the same per-branch lock, target checkout checks, tip check and `--ff-only`
+update. Use the change ID as `UPDATE_ID` when there is no run ID. If the target
+tip moves, rebuild and recheck the spec-only candidate on the new tip before
+retrying. If you cannot confirm scope, validation or a safe update, report the
+blocker and retain the accepted commit and feature worktree. On success, report
+the target landing revision and include it in the handoff. Remove the detached
+candidate after preserving its evidence when it is no longer needed. In both
+cases the feature worktree stays available for the Coordinator.
+
+## Run independent changes in parallel
+
+Assign a Coordinator, run ID and unique change slug to each accepted change.
+For a design handoff, keep the existing worktree and recorded base. For an
+accepted change brought directly to the Coordinator, select an explicit base
+containing the accepted inputs and project attachment, then
+[create its feature worktree](#create-a-feature-worktree). The base can be newer
+than acceptance if the selected files still match their accepted revision.
+Record the base commit, accepted project commit, shared target branch, feature
+branch and worktree path.
 
 Set `PROJECT` to the feature worktree. Build, check, verify and
 [pause and resume](#pause-resume-and-repair) there with the same run ID. Each
@@ -242,16 +305,18 @@ target tip to check the setup once.
 
 Each feature Coordinator lands its own verified change and handles its own
 cleanup. Use the shared local target branch and its Git history to see which
-changes have landed. The example below uses `TARGET_REF=refs/heads/main`. All
-Coordinators updating a shared target branch use the same repository-local
-lock protocol for that branch.
+changes have landed. The example below uses `TARGET_REF=refs/heads/main`.
+Designers and Coordinators updating a shared target branch use the same
+repository-local lock protocol for that branch.
 
-1. Finish verification on the feature branch. From a separate detached worktree
-   based on the recorded target tip, combine that tip with the exact verified
-   feature commit. Record `FEATURE_COMMIT`, `EXPECTED_TIP`, the resulting full
-   `CANDIDATE` commit ID and the required project checks. This example uses a
-   merge to create the combined commit. Copy the printed worktree path and
-   commit IDs into the integration record in the feature run.
+1. For delivery, finish verification on the feature branch and set
+   `FEATURE_COMMIT` to the exact verified feature commit. For a spec-only merge,
+   follow the [spec-only candidate preparation](#merge-accepted-specs-on-request).
+   From a separate detached worktree based on the current target tip, prepare
+   the candidate. Record the
+   worktree path, `FEATURE_COMMIT`, `EXPECTED_TIP`, the resulting full `CANDIDATE`
+   commit ID and the required project checks. This example uses a merge to create
+   the combined commit.
 
    ```sh
    (
@@ -266,37 +331,39 @@ lock protocol for that branch.
    )
    ```
 
-   The landing Coordinator owns any conflict and resolves it within both
+   The Coordinator owns delivery conflicts and resolves them within both
    accepted scopes. If resolution would change either feature's accepted
    behaviour, leave the target untouched, retain the worktree and ask the
    user to decide. If a resolution changes the verified feature result within
    scope, capture new feature checks and a fresh verdict before landing. Use
    a linked bounded run if the original run is already complete and retain
-   both records.
+   both records. The Designer reports a spec merge conflict that would change
+   the accepted files as a blocker.
 
 2. Run every required project check in the detached checkout on the clean,
    committed combined candidate. Candidate preparation and checks can run
-   in parallel across features. Capture the commands, outcomes, output and
-   commit/clean status before and after the checks under the feature run's
-   `.agent/runs/<run-id>/artifacts/`. Keep the original feature verification
-   and each combined attempt's evidence. Stop on a failing check and keep
-   the worktree.
+   in parallel across features. Capture commands, outcomes, output and the
+   commit and clean status before and after the checks. For delivery, keep the
+   integration record, original feature verification and each combined
+   attempt's evidence under `.agent/runs/<run-id>/artifacts/` in the feature
+   worktree. For a pre-run spec merge, the Designer retains the results for the
+   user and handoff. Stop on a failing check and keep the feature worktree.
 
 3. After the checks pass, set `CANDIDATE` and `EXPECTED_TIP` to the recorded
-   full commit IDs and `RUN` to the feature run ID. Keep the primary checkout
-   clean and on the target branch. The following subshell uses atomic
+   full commit IDs and `UPDATE_ID` to the feature run ID or spec change ID. Keep
+   the primary checkout clean and on the target branch. The subshell uses atomic
    `mkdir` to claim a per-branch lock under the Git common directory. For
    `refs/heads/main` the lock is `neumann-factory/refs/heads/main.lock` under
    that directory.
 
    ```sh
-   sh -s -- "$PRIMARY" "$TARGET_REF" "$EXPECTED_TIP" "$CANDIDATE" "$RUN" <<'SH'
+   sh -s -- "$PRIMARY" "$TARGET_REF" "$EXPECTED_TIP" "$CANDIDATE" "$UPDATE_ID" <<'SH'
      set -eu
      cd "$1"
      target_ref=$2
      expected_tip=$3
      candidate=$4
-     run=$5
+     update_id=$5
      git check-ref-format "$target_ref"
      common_dir=$(git rev-parse --git-common-dir)
      lock="$common_dir/neumann-factory/$target_ref.lock"
@@ -317,7 +384,7 @@ lock protocol for that branch.
      trap 'exit 129' HUP
      trap 'exit 130' INT
      trap 'exit 143' TERM
-     printf 'run=%s\npid=%s\n' "$run" "$$" > "$lock/owner"
+     printf 'update=%s\npid=%s\n' "$update_id" "$$" > "$lock/owner"
 
      test "$(git symbolic-ref --quiet HEAD)" = "$target_ref"
      actual_tip=$(git rev-parse --verify "$target_ref^{commit}")
@@ -331,19 +398,19 @@ lock protocol for that branch.
    SH
    ```
 
-   The first Coordinator to claim the lock with a passing candidate on the
+   The first updater to claim the lock with a passing candidate on the
    current tip can advance the branch. Hold the lock only for the checkout and
    tip checks and update. When the tip has moved, the recipe releases the lock
    without updating the target. Build from the new tip and rerun every required
    check outside the lock before retrying. If the lock is held, inspect its
    owner and retry after release. A crash or hard kill can leave the lock in
    place. Inspect the owner record and confirm with the participating
-   Coordinators that the updater and any Git subprocess have stopped. Check the
-   target and checkout for a partially completed update before recovering the
-   stale lock. Once confirmed, remove its `owner` file if present and remove the
-   empty lock directory with `rmdir`.
+   Designers and Coordinators that the updater and any Git subprocess have
+   stopped. Check the target and checkout for a partially completed update
+   before recovering the stale lock. Once confirmed, remove its `owner` file if
+   present and remove the empty lock directory with `rmdir`.
 
-4. Before removing the feature worktree, confirm the run is complete, its
+4. For delivery cleanup, confirm the run is complete, its
    workers and checks have stopped, the feature worktree is clean, and the
    target history contains the verified change. Record the target commit that
    contains the change, the checked combined candidate, and the check results
@@ -402,10 +469,11 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-
   --reason 'Assignment ready for the builder' --phase building
 ```
 
-For a revision-bound handoff, use this form of `start` with the same building
-checkpoint. Pass the exact accepted **project commit** and project-relative
-paths. This OpenSpec example selects the proposal, behavioural delta and binding
-design file.
+For a revision-bound handoff, set `PROJECT` to the absolute feature worktree
+path from the Designer's opening. Confirm the feature branch and use this form
+of `start` with the same building checkpoint. Pass the exact accepted
+**project commit** and project-relative paths. This OpenSpec example selects the
+proposal, behavioural delta and binding design file.
 
 ```sh
 CHANGE=openspec/changes/my-change
@@ -417,9 +485,10 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-001 \
 ```
 
 `start` checks each selected file's bytes against that commit. An unrelated
-commit can advance HEAD. A missing or changed selected file must be resolved
-before dispatch. Keep `tasks.md` as editable delivery guidance and leave the
-shared project configuration as it stands. A single Markdown handoff can use
+commit can advance HEAD. If a selected file is missing or differs from the
+accepted revision, identify the path and resolve the discrepancy with the user
+before starting the run. Keep `tasks.md` as editable delivery guidance and leave
+the shared project configuration as it stands. A single Markdown handoff can use
 just `--change` and `--accepted-revision` for the same check.
 
 Use the same `--role-overrides "$OVERRIDES"` when the pre-launch resolution

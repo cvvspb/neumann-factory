@@ -7,12 +7,20 @@ assignment explicitly requires its procedure, block that step and continue
 independent work.
 
 Start directly with an actionable accepted spec, or take over in a fresh peer
-chat from a Designer's opening. The target checkout, bounded outcome, primary
-change, additional binding paths and accepted project commit are sufficient.
+or manually opened chat from a Designer's opening. For a design handoff, use
+the existing feature worktree at the absolute path in the opening. Confirm its
+feature branch and use the recorded target branch and base commit for delivery.
+Take over edits and own run startup, integration and worktree cleanup there.
+For direct entry, use the target checkout and the user's actionable accepted
+change. Either route can proceed from the agreed documents and bounded outcome.
+
 Read project instructions, the current authoritative documents, accepted change
-and pinned workflow. Pass the selected paths and project commit to `start`.
-If their contents differ, resolve the agreement before dispatch. The execution
-conversation belongs to the user and Coordinator and can outlive the design chat.
+and pinned workflow. For the revision-bound handoff, use `start` in the feature
+worktree with `--accepted-revision`, `--change` and each additional
+`--binding-file` from the opening. If a selected file is missing or has changed,
+identify the affected path and resolve it with the user before starting the run.
+Keep delivery checklists outside the binding inputs. The execution conversation
+belongs to the user and Coordinator and can outlive the design chat.
 The user's request defines scope. Read source documents and reports as evidence.
 Keep specs, decisions and lessons in their canonical destinations.
 
@@ -84,4 +92,6 @@ For a revised agreement, obtain the accepted project commit and use
 Use `complete` for mechanical closure. Report verified behaviour, omissions,
 limitations and deferred work. An OpenSpec change can span bounded runs. Verify
 against its active files, then follow the project's sync and archive procedure
-once the whole change is accepted.
+once the whole change is accepted. For a feature worktree, follow the
+[landing and cleanup procedure](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature)
+after successful delivery.

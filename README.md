@@ -28,11 +28,16 @@ example together. If 25 overdue invoices match, the CSV should contain all 25
 and no paid invoices, even when only 20 fit on screen. The existing CSV columns
 should stay the same.
 
-The Designer writes that example into your project's usual change document.
-Once you accept it, a fresh **Coordinator** gets the document, its Git revision
-and the agreed scope. The helper checks the agreed files against that revision
-before the Builder starts. You can close the design chat. If you already have
-an accepted spec, you can go straight to the Coordinator.
+The Designer writes that example into your project's usual change document in
+a dedicated Git worktree. You can pause with the draft there and request a draft
+checkpoint. Once you accept it, the Designer records the agreed specs in a commit
+on the feature branch. The Designer merges them to the shared branch only if you
+explicitly ask. [Spec-only merge procedure](docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request)
+
+A fresh **Coordinator** takes over the same worktree with the agreed scope,
+exact spec paths and accepted Git revision. The helper checks the selected files
+against that revision before starting the run. You can close the design chat.
+If you already have an accepted spec, you can go straight to the Coordinator.
 
 The Coordinator asks a **Builder** to update the export and its tests. The
 Builder can choose how to reuse the filter. Changing which invoices qualify

@@ -19,11 +19,27 @@ clones can start with the install command above. The CLI works directly from
 the terminal. The Python helper and projects attached to it can run with just
 Python and Git.
 
-Create a substantive factory change with `pnpm spec new change <name>`. Draft
-its proposal, behavioural deltas and any binding design choices in the change
-directory. Discuss and accept those files, commit them and hand their paths and
-revision to the Coordinator. Track delivery in `tasks.md`. See the
-[change workflow](../workflows/change.md).
+Once the problem and one success example are clear, the Designer creates or
+reuses a dedicated feature worktree before the first spec write. From that
+worktree, use `pnpm spec new change <name>` to create a substantive Factory
+change and draft its proposal, behavioural deltas and any binding design
+choices. Leave a paused draft available at its worktree path and commit a
+draft checkpoint only on request.
+
+When the user accepts the specs, the Designer commits the agreed files on the
+feature branch or identifies the existing commit containing their accepted
+versions. Hand the existing worktree, its base and branches, the accepted
+revision and exact binding paths to a fresh Coordinator. `tasks.md` stays
+editable as delivery guidance outside the binding inputs. An already accepted
+spec can go straight to the Coordinator. [Change workflow](../workflows/change.md)
+
+The Designer merges accepted specs to `main` only on explicit request. Check
+that the combined candidate contains only the agreed spec changes relative to
+the current target tip. Strictly validate the active change with the local CLI.
+Run the configured project checks on the clean, committed candidate, including
+`pnpm spec validate --all --strict`. Use the shared branch lock and tip check
+and report the landing revision or blocker while retaining the feature worktree.
+[Spec-only merge procedure](OPERATING_GUIDE.md#merge-accepted-specs-on-request)
 
 Keep the change active while its bounded runs are being verified. When the whole
 delivery is accepted, run `pnpm spec archive <name>` to sync the deltas into
