@@ -115,24 +115,24 @@
       "reference_file_count": 3
     },
     {
-      "id": "instance_ansible__ansible-415e08c2970757472314e515cb63a51ad825c45e-v7eee2454f617569fd6889f2211f75bc02a35f9f8",
+      "id": "instance_ansible__ansible-709484969c8a4ffd74b839a673431a8c5caa6457-vba6da65a0f3baefda7a058ebbd0a8dcafb8512f5",
       "source": "ansible",
-      "target_commit": "f05bcf569367904985c0e5796a4c14ce0b7d4be9",
-      "image": "ghcr.io/scaleapi/swe-bench_pro-v2@sha256:0e1fa6fb376c695c94bce100d03f97c1a95befaefc546c2a8ac0672b6f1e53cc",
-      "image_id": "sha256:8226dee1dd8981432ef3be6d74429e7fb3ced9d5f287f91e59246bf73805f582",
+      "target_commit": "35809806d3ab5d66fbb9696dc6a0009383e50673",
+      "image": "ghcr.io/scaleapi/swe-bench_pro-v2@sha256:f5b3ec0c9c5cc314a0a24db946589620855819780119cf9bcdb983d62e364d7c",
+      "image_id": "sha256:6730103a7d8c3b542733a9d77bdaf423fc344082934713372b97a03be59fb8cd",
       "sha256": {
-        "brief": "7a29fbd4703ce03d775d635444df6cc2a4b40c2c1324e22b5caf672825af2b0a",
-        "reference_patch": "58124936df5f20855a3a257aed9769e09f764f2981c44b754e0246e81bd11df4",
-        "expected_tests": "7d7fc55b9f555191f096f7875e377b6643b6f58859a450b7f5abb1d827f1f2eb"
+        "brief": "ae538e4bd186b8a8ad690fc93a4a7123180db9a92de31e63eac671430689f84f",
+        "reference_patch": "a1a9916f9f8697cfc1edc82f8fe780736d22a7fc298c711803e41e800198d289",
+        "expected_tests": "c35f5e7bd8ed2884d905b398c4c64a927f77556a9d8da456aa0200c2392451cb"
       },
       "required_test_counts": {
-        "fail_to_pass": 9,
-        "pass_to_pass": 2
+        "fail_to_pass": 4,
+        "pass_to_pass": 5
       },
       "completeness": "several",
-      "coverage": "Locale preferences and fallback plus reachability in the packaged module.",
+      "coverage": "Preserve multiline values and continuation indentation, skip malformed lines, and handle command errors across sysctl formats.",
       "coupling": "shared contract",
-      "dependency": "The locale helper must be reachable through the module utilities import graph used by packaging.",
+      "dependency": "The shared sysctl parser supplies platform fact collectors, including the OpenBSD hardware collector that consumes multiline kernel information.",
       "reference_file_count": 3
     },
     {

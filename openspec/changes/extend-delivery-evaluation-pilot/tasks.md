@@ -15,11 +15,13 @@
 - [ ] 3.2 Run the first authorized live comparison as one paired round of 12 attempts against the freeze. Report correctness, timing and usage/cost, with completeness, coupling and file counts in separate fields. Retain live and fixture evidence separately under `evaluation/results/`.
 - [ ] 3.3 Run `python3 -m unittest discover -s tests -v` and strict OpenSpec validation for the delivered change.
 
-### Admission decision pending
+### Locale replacement
 
 The pinned Ansible locale empty-patch replay executed six of eleven required
 tests. Five locale checks stopped at collection when the released test module
 imported `ansible.module_utils.common.locale` from the accepted base. The
 reference passed all eleven. The Coordinator recorded the rejection in the
 local admission evidence. The user agreed to the unchanged Pro V2 Ansible
-sysctl case as the replacement if it passes admission.
+sysctl case as the replacement if it passes admission. The sysctl reference
+passed all nine required checks. The empty replay ran all nine, with four
+expected failures and five preserved passes. The manifest now pins that case.

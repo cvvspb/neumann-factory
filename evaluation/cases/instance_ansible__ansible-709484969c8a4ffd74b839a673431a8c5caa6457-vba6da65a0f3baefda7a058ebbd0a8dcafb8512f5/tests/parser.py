@@ -57,35 +57,81 @@ def parse_test_output(stdout_content: str, stderr_content: str) -> List[TestResu
 
     Returns:
         List of TestResult objects
-
-    Note to implementer:
-        - Implement the parsing logic here
-        - Use regular expressions or string parsing to extract test results
-        - Create TestResult objects for each test found
     """
     results = []
     
-    pattern = r'^(test/units/[^:\s]+\.py::[^:\s]+::[^\s\[]+(?:\[[^\]]*\])?)\s+(PASSED|FAILED|SKIPPED|ERROR)\s+'
+    combined_content = stdout_content + "\n" + stderr_content
     
-    lines = stdout_content.split('\n')
-    for line in lines:
-        match = re.match(pattern, line.strip())
-        if match:
-            test_name = match.group(1).strip()
-            status_str = match.group(2).strip().upper()
+    pytest_pattern = r'\[gw\d+\]\s+\[\s*\d+%\]\s+(PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\s+(test/.*?\.py::.*?)(?:\s|$)'
+    
+    for match in re.finditer(pytest_pattern, combined_content):
+        status_str = match.group(1)
+        test_name = match.group(2)
+        
+        if status_str == 'PASSED' or status_str == 'XPASS':
+            status = TestStatus.PASSED
+        elif status_str == 'FAILED':
+            status = TestStatus.FAILED
+        elif status_str == 'SKIPPED' or status_str == 'XFAIL':
+            status = TestStatus.SKIPPED
+        else:
+            status = TestStatus.ERROR
+        
+        results.append(TestResult(name=test_name, status=status))
+    
+    if not results:
+        alt_pytest_pattern = r'(PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\s+(test/.*?\.py::.*?)(?:\s|$)'
+        
+        for match in re.finditer(alt_pytest_pattern, combined_content):
+            status_str = match.group(1)
+            test_name = match.group(2)
             
-            if status_str == 'PASSED':
+            if status_str == 'PASSED' or status_str == 'XPASS':
                 status = TestStatus.PASSED
             elif status_str == 'FAILED':
                 status = TestStatus.FAILED
-            elif status_str == 'SKIPPED':
+            elif status_str == 'SKIPPED' or status_str == 'XFAIL':
                 status = TestStatus.SKIPPED
-            elif status_str == 'ERROR':
-                status = TestStatus.ERROR
             else:
-                continue
+                status = TestStatus.ERROR
             
             results.append(TestResult(name=test_name, status=status))
+    
+    if not results:
+        ansible_test_pattern = r'(ok|failed|skipped|error)\s+\[(.*?)\]'
+        
+        for match in re.finditer(ansible_test_pattern, combined_content):
+            status_str = match.group(1)
+            test_name = match.group(2)
+            
+            if status_str == 'ok':
+                status = TestStatus.PASSED
+            elif status_str == 'failed':
+                status = TestStatus.FAILED
+            elif status_str == 'skipped':
+                status = TestStatus.SKIPPED
+            else:
+                status = TestStatus.ERROR
+            
+            results.append(TestResult(name=test_name, status=status))
+    
+    if not results:
+        test_lines = re.findall(r'test[^\n]*', combined_content)
+        for line in test_lines:
+            if 'PASSED' in line or 'passed' in line.lower():
+                parts = line.strip().split()
+                for i, part in enumerate(parts):
+                    if 'test/' in part and '.py' in part:
+                        test_name = part
+                        results.append(TestResult(name=test_name, status=TestStatus.PASSED))
+                        break
+            elif 'FAILED' in line or 'failed' in line.lower():
+                parts = line.strip().split()
+                for i, part in enumerate(parts):
+                    if 'test/' in part and '.py' in part:
+                        test_name = part
+                        results.append(TestResult(name=test_name, status=TestStatus.FAILED))
+                        break
     
     return results
 
