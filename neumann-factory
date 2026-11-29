@@ -489,11 +489,16 @@ def role_session(state, role, session_id, observations, **evidence):
             "mismatches": setting_mismatches(selection, observations)}
 
 
-def latest_role_session(state, role):
+def role_sessions(state, role):
     assignment = state["assignments"][-1]
-    return next((s for s in reversed(state["sessions"]) if s["role"] == role and
-                 (role == "coordinator" or (s.get("assignment_id"), s.get("attempt")) ==
-                  (assignment["id"], assignment["attempt"]))), None)
+    return [session for session in state["sessions"] if session["role"] == role and
+            (role == "coordinator" or (session.get("assignment_id"), session.get("attempt")) ==
+             (assignment["id"], assignment["attempt"]))]
+
+
+def latest_role_session(state, role):
+    sessions = role_sessions(state, role)
+    return sessions[-1] if sessions else None
 
 
 def session_problem(run, state, session):
@@ -841,12 +846,11 @@ def checkpoint(args, root, framework, run, state):
         problem = session_problem(run, state, session)
         if session["role"] == "verifier" and state.get("role_settings"):
             state["active_verifier"] = None
-    if args.report or args.report_kind:
+    if args.report or args.report_kind or args.report_session_id is not None:
         require(args.report and args.report_kind, "Supply both --report and --report-kind.")
         require(session is None or session["role"] == args.report_kind, "Session and report must have the same role.")
-        problem = problem or session_problem(run, state, latest_role_session(state, args.report_kind))
         if not problem:
-            record_report(args, run, state)
+            problem = record_report(args, run, state, session)
     save(run, state, "checkpoint", args.reason)
     result = {"phase": state["phase"], "next_action": state["next_action"], "run_id": state["run_id"]}
     if problem:
@@ -882,22 +886,65 @@ def verifier_shape(report):
                 "Each omission needs a description and boolean blocking field.")
 
 
-def record_report(args, run, state):
+def report_session(state, role, imported, session_id, report):
+    if not state.get("role_settings"):
+        require(session_id is None, "--report-session-id requires saved role settings.")
+        return None
+    supplied = report.get("session")
+    nested_id = supplied.get("session_id") if isinstance(supplied, dict) else None
+    claims = [claim for claim in (report.get("session_id"), nested_id) if claim not in (None, "unknown")]
+    require(all(isinstance(claim, str) and claim for claim in claims),
+            "Verifier report session IDs must be concrete IDs or unknown.")
+    require(len(set(claims)) <= 1, "Verifier report contains conflicting session IDs.")
+    claimed_id = claims[0] if claims else None
+    require(session_id is None or session_id and session_id != "unknown",
+            "--report-session-id requires a concrete runtime session ID.")
+    require(session_id is None or claimed_id is None or claimed_id == session_id,
+            "Verifier report session ID differs from --report-session-id.")
+    producer_id = session_id or claimed_id
+    sessions = role_sessions(state, role)
+    prior_mismatch = any(entry.get("mismatches") for entry in sessions[:-1])
+    if imported is not None:
+        imported_id = imported["session_id"]
+        require(producer_id is None or producer_id == imported_id,
+                "Report session ID differs from the imported session.")
+        require(not prior_mismatch or imported_id.strip() and imported_id != "unknown",
+                f"A {role} session reported a settings mismatch in this assignment attempt. "
+                "Import the report with a concrete --session-id or a capture from the producing session.")
+        return imported
+    if producer_id is not None:
+        producer = next((entry for entry in reversed(sessions) if entry["session_id"] == producer_id), None)
+        require(producer is not None,
+                f"Report session {producer_id} has no recorded {role} session in this assignment attempt.")
+        return producer
+    latest = sessions[-1] if sessions else None
+    if latest is not None and not latest.get("mismatches"):
+        require(not prior_mismatch,
+                f"A {role} session reported a settings mismatch in this assignment attempt. "
+                "Supply --report-session-id for the producing session or import its evidence with the report.")
+    return latest
+
+
+def record_report(args, run, state, imported):
     data = Path(args.report).read_bytes()
     require(data.strip(), "Empty report.")
     kind = args.report_kind
+    report = {}
     if kind == "verifier":
         require(state["phase"] == "verifying", "Record verifier reports during the verifying phase.")
         report = json.loads(data)
         verifier_shape(report)
+    session = report_session(state, kind, imported, args.report_session_id, report)
+    problem = session_problem(run, state, session)
+    if problem:
+        return problem
     identity = kind + "-" + uuid.uuid4().hex[:12]
     folder = "artifacts" if kind == "builder" else "reviews"
     path = folder + "/" + identity + (".json" if kind == "verifier" else ".txt")
     atomic(local(run, path), data)
     metadata = {"id": identity, "kind": kind, "path": path, "sha256": digest(data),
                 "at": now(), "classification": "agent report; not a tool-captured check"}
-    session = latest_role_session(state, kind)
-    if session is not None and state.get("role_settings"):
+    if session is not None:
         metadata["session_index"] = next(i for i, entry in enumerate(state["sessions"]) if entry is session)
     state["reports"].append(metadata)
     if kind == "verifier":
@@ -1091,6 +1138,7 @@ def parser():
     cp.add_argument("--launch-failure", help="Record a native launcher rejection for the selected session role.")
     cp.add_argument("--report-kind", choices=["builder", "verifier", "observer"])
     cp.add_argument("--report")
+    cp.add_argument("--report-session-id", metavar="ID", help="Bind a report to a recorded producing session.")
     command = sub.add_parser("check")
     command.add_argument("--run", required=True)
     command.add_argument("--id", required=True)

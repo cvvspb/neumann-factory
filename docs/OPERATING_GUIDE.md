@@ -559,8 +559,14 @@ for unavailable observations out. Keep any observed setting even when it differs
 The helper records the disagreement and refuses to import that result. The
 Coordinator can record a fresh session using the saved selection, then import
 that session's report. Import the report together with its session evidence
-using `--report-kind ROLE --report FILE`, or import it immediately after
-recording the session.
+using `--report-kind ROLE --report FILE`. After a mismatch in the same
+assignment attempt, identify the producing session with its concrete runtime
+ID. When importing session evidence and the report together, use a session
+capture or specify `--session-id ID`. For a separate report, use
+`--report-session-id ID` or give the recorded ID in the Verifier report's
+`session_id` or `session.session_id` field. All supplied IDs must agree. A
+separate import can use a matching retry's recorded ID. A delayed report from
+the mismatched session remains blocked.
 
 If the runtime rejects a requested setting, preserve its reason and report
 the role and saved settings. A native rejection can be recorded using

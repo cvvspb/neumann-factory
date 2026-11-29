@@ -96,7 +96,7 @@ class FactoryTests(unittest.TestCase):
     def check(self, expected=0, identity="unit"):
         return self.call("check", "--run", "risk", "--id", identity, expected=expected)
 
-    def report(self, *, expected=0, session=(), **overrides):
+    def report(self, *, expected=0, session_args=(), **overrides):
         state = self.state()
         latest = {c["check_id"]: c for c in state["checks"]}
         report = {"format_version": 1, "verdict": "pass", "candidate_commit": state["candidate"]["commit"],
@@ -107,7 +107,7 @@ class FactoryTests(unittest.TestCase):
         report.update(overrides)
         path = self.area / "report.json"
         path.write_text(json.dumps(report))
-        return self.cp("--report-kind", "verifier", "--report", str(path), *session, expected=expected)
+        return self.cp("--report-kind", "verifier", "--report", str(path), *session_args, expected=expected)
 
     def role_file(self, roles, name="role-overrides.json"):
         path = self.area / name
@@ -304,8 +304,42 @@ class FactoryTests(unittest.TestCase):
             second = json.loads(self.dispatch(*launch, expected=0).stdout)
             self.assertEqual(second["observed"], second["requested"] | {"effort": "unknown"})
             self.assertNotEqual(second["claude_session_id"], first["claude_session_id"])
-            self.report(session=("--session-capture", str(Path(second["capture_directory"]) / "invocation.json")))
+            self.report(session_args=("--session-capture", str(Path(second["capture_directory"]) / "invocation.json")))
             self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
+
+    def test_separate_verifier_report_binds_to_the_producing_session_after_mismatch(self):
+        self.start()
+        self.check()
+        observations = ("--session-role", "verifier", "--runtime", "claude-code", "--effort", "high")
+        self.cp(*observations, "--session-id", "mismatch", "--model", "claude-sonnet-5", expected=2)
+        self.cp(*observations, "--session-id", "retry", "--model", "claude-opus-5-5")
+
+        delayed = {"session_id": "mismatch"}
+        self.assertIn("session mismatch reported a settings mismatch",
+                      self.report(expected=2, session=delayed).stdout)
+        self.assertIn("differs from --report-session-id",
+                      self.report(expected=2, session_args=("--report-session-id", "retry"), session=delayed).stderr)
+        self.assertIn("session mismatch reported a settings mismatch",
+                      self.report(expected=2, session_id="mismatch").stdout)
+        self.assertIn("differs from --report-session-id",
+                      self.report(expected=2, session_args=("--report-session-id", "retry"),
+                                  session_id="mismatch").stderr)
+        self.assertIn("conflicting session IDs",
+                      self.report(expected=2, session_id="retry", session=delayed).stderr)
+        self.assertIn("Supply --report-session-id", self.report(expected=2).stderr)
+        self.assertIn("has no recorded verifier session in this assignment attempt",
+                      self.report(expected=2, session_args=("--report-session-id", "other")).stderr)
+        self.assertIn("a concrete --session-id",
+                      self.report(expected=2, session_args=(*observations, "--model", "claude-opus-5-5")).stderr)
+        self.assertEqual(self.state()["reports"], [])
+        self.assertIsNone(self.state()["active_verifier"])
+
+        self.report(session_args=("--report-session-id", "retry"))
+        saved = self.state()
+        result, = saved["reports"]
+        self.assertEqual(saved["active_verifier"], result["id"])
+        self.assertEqual(saved["sessions"][result["session_index"]]["session_id"], "retry")
+        self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
 
     def test_attachment_is_idempotent_and_isolated(self):
         before = {p: (self.root / p).read_bytes() for p in ("requirements.md", "AGENTS.md", ".gitignore", ".agent/project.json")}
