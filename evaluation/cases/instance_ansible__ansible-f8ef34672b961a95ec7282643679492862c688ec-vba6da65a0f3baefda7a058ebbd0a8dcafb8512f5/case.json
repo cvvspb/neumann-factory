@@ -1,0 +1,158 @@
+{
+  "case": "instance_ansible__ansible-f8ef34672b961a95ec7282643679492862c688ec-vba6da65a0f3baefda7a058ebbd0a8dcafb8512f5",
+  "scored": true,
+  "provenance": {
+    "source": "ansible",
+    "task_repository": "https://github.com/scaleapi/SWE-bench_Pro-os",
+    "task_revision": "66f92766bba642462d4bbe5479e83f91f9211862",
+    "task_directory": "v2/tasks/instance_ansible__ansible-f8ef34672b961a95ec7282643679492862c688ec-vba6da65a0f3baefda7a058ebbd0a8dcafb8512f5",
+    "grader_revision": "66f92766bba642462d4bbe5479e83f91f9211862"
+  },
+  "target_repository": "https://github.com/ansible/ansible.git",
+  "target_commit": "e889b1063f60f6b99f5d031f7e903f7be5f58900",
+  "target_source": "source",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2@sha256:78552f15c18c2d9f7090b715d378b5af763c67ac9edb4c2f91dce0ad27685320",
+  "image_id": "sha256:a3cd941226b96b38ddf15052c0a24a9939037017419112eb70907514d108dd00",
+  "image_manifest": {
+    "path": "image-manifest.json",
+    "sha256": "78552f15c18c2d9f7090b715d378b5af763c67ac9edb4c2f91dce0ad27685320"
+  },
+  "platform": "linux/amd64",
+  "brief": {
+    "path": "accepted-brief.md",
+    "sha256": "d5c7c122d2df52ca4ad2627ceec16803463867e47bd5188e18a3153ff8eb70f2"
+  },
+  "reference_patch": {
+    "path": "reference.patch",
+    "sha256": "ec15ab6ffa228e22fb656d1a91873c176db4ff97d6b22073553cc2321cba8345"
+  },
+  "public_check": {
+    "path": "public-check.json",
+    "sha256": "ca12632e03bcaf49bd77ca705b09f093c01dda352f2bbd68cd653f028bc6d990"
+  },
+  "grading": {
+    "contract": 1,
+    "recipe": {
+      "path": "../_upstream/ansible.py",
+      "sha256": "21d76744857d8116aa4f217297749d47043e264db5080ca5d260706e5d1a06ed"
+    },
+    "argv": [
+      "python3",
+      "/case-inputs/recipe"
+    ],
+    "native_replay": {
+      "workspace": "/app",
+      "timeout_seconds": 3000
+    },
+    "inputs": {
+      "tests/config.json": {
+        "path": "tests/config.json",
+        "sha256": "bc4590012c5e3a3a184bbb9ba974ab892bbdad09c43d7156c6dd40c524d5067c"
+      },
+      "tests/parser.py": {
+        "path": "tests/parser.py",
+        "sha256": "3bb7f471aa61ea90f7c8992cb901f61c14efc2a703dee9a14cd682840006c2dd"
+      },
+      "tests/run_script.sh": {
+        "path": "tests/run_script.sh",
+        "sha256": "4194d6f1b638b5475c58b11a36cda2637b7001993d5171233ef11aab6bf726f9"
+      },
+      "tests/test.sh": {
+        "path": "tests/test.sh",
+        "sha256": "b6f26eecd87c1696a3702ee115d31f9d42f4704cf2116419cd879f66b60976d0"
+      },
+      "tests/test_patch.patch": {
+        "path": "tests/test_patch.patch",
+        "sha256": "80fbed604a8fddeb808ebc392288caa8845f61f54715a510e7c027af4acea8c2"
+      },
+      "task.toml": {
+        "path": "task.toml",
+        "sha256": "c76c09906f3e2303dfaf3596e16ac2b91f9b711d8b6fa9fb44e9d9bdd265cf3f"
+      },
+      "solve.sh": {
+        "path": "solution/solve.sh",
+        "sha256": "6d7497394937410135791cc64ba2f32ad48a94daf6308f0f4c64c74d24c50f97"
+      }
+    },
+    "criteria": {
+      "fail_to_pass": [
+        "test/units/playbook/test_task.py::TestTask::test_load_task_kv_form_error_36848",
+        "test/units/config/test_manager.py::TestConfigManager::test_vault_encrypted_unicode_forwards_obj_to_vault_decrypt",
+        "test/units/config/test_manager.py::TestConfigManager::test_vault_lib_decrypt_forwards_obj_to_raised_error"
+      ],
+      "pass_to_pass": [
+        "test/units/playbook/test_task.py::TestTask::test_construct_task_with_role",
+        "test/units/playbook/test_task.py::TestTask::test_delegate_to_parses",
+        "test/units/playbook/test_task.py::TestTask::test_local_action_conflicts_with_delegate",
+        "test/units/playbook/test_task.py::TestTask::test_can_load_module_complex_form",
+        "test/units/playbook/test_task.py::TestTask::test_load_task_complex_form",
+        "test/units/playbook/test_task.py::TestTask::test_construct_task_with_role_and_block",
+        "test/units/playbook/test_task.py::TestTask::test_task_auto_name_with_role",
+        "test/units/playbook/test_task.py::TestTask::test_construct_empty_task",
+        "test/units/playbook/test_task.py::TestTask::test_local_action_implies_delegate",
+        "test/units/playbook/test_task.py::TestTask::test_task_auto_name",
+        "test/units/playbook/test_task.py::TestTask::test_construct_task_with_block",
+        "test/units/playbook/test_task.py::TestTask::test_load_task_kv_form",
+        "test/units/playbook/test_task.py::TestTask::test_load_task_simple",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[value1-list-list]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[True-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[y-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[20-int-python_type21]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[a-string-python_type27]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[False-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[no-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[0.0-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[0.10-float-float]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[n-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[0-bool-bool1]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[10-int-python_type20]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[29-str-python_type30]",
+        "test/units/config/test_manager.py::TestConfigManager::test_initial_load",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[1-bool-bool1]",
+        "test/units/config/test_manager.py::TestConfigManager::test_entry_as_vault_var",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[t-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[Caf\\xe9-string-python_type28]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[yes-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_read_config_yaml_file",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[a,b-list-list]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[0x123-string-python_type33]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[1-bool-bool0]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[true-string-python_type34]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[-string-python_type29]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[1.0-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[/tmp/test.yml,/home/test2.yml-pathlist-list]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[true-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[13.37-str-python_type38]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[0-bool-bool0]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[/tmp/test.yml-pathspec-list]",
+        "test/units/config/test_manager.py::TestConfigManager::test_read_config_yaml_file_negative",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[291-string-python_type40]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[false-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[a-str-python_type26]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[0.2-float-float]",
+        "test/units/config/test_manager.py::TestConfigManager::test_config_types_negative",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[None-none-NoneType]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[value39-string-python_type39]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[f-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[off-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_resolve_path_cwd",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[123j-string-python_type32]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[29-str-python_type37]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[on-bool-bool]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[13.37-str-python_type31]",
+        "test/units/config/test_manager.py::TestConfigManager::test_value_from_ini",
+        "test/units/config/test_manager.py::TestConfigManager::test_value_from_alt_ini",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type_with_vaulted_str[str]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type_with_vaulted_str[None]",
+        "test/units/config/test_manager.py::TestConfigManager::test_resolve_path",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[True-string-python_type35]",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[True-string-python_type41]",
+        "test/units/config/test_manager.py::TestConfigManager::test_value_and_origin_from_alt_ini",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type[0-str-python_type36]",
+        "test/units/config/test_manager.py::TestConfigManager::test_value_and_origin_from_ini",
+        "test/units/config/test_manager.py::TestConfigManager::test_ensure_type_with_vaulted_str[string]",
+        "test/units/config/test_manager.py::TestConfigManager::test_config_types"
+      ]
+    }
+  }
+}

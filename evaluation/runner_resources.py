@@ -347,20 +347,26 @@ def bind(source, target, readonly=True):
     return ["--mount", f"type=bind,source={source},target={target}{suffix}"]
 
 
-def docker(case, folder, basename, script, mounts, timeout, *args, as_host_user=False):
+def docker(case, folder, basename, script, mounts, timeout, *args, as_host_user=False, native=False):
     batch = ACTIVE_BATCH.get()
     name = "neumann-delivery-" + uuid.uuid4().hex
     argv = ["docker", "run", "--rm", "--name", name, "--label", docker_owner(batch.id),
             "--pull", "never",
             "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--platform", case.platform, "--entrypoint", "/bin/sh",
+            *mounts]
+    if native:
+        argv.extend(["-e", "GIT_TERMINAL_PROMPT=0"])
+    else:
+        argv.extend([
             "-e", "HOME=/tmp", "-e", "GIT_CONFIG_NOSYSTEM=1", "-e", "GIT_CONFIG_GLOBAL=/tmp/eval-gitconfig",
             "-e", "GIT_TERMINAL_PROMPT=0", "-e", "PYTHONDONTWRITEBYTECODE=1",
-            "-e", "PYTHONHASHSEED=0", "-e", "TZ=UTC",
-            *bind(case.source, "/target-source"), *mounts]
+            "-e", "PYTHONHASHSEED=0", "-e", "TZ=UTC", *bind(case.source, "/target-source"),
+        ])
     if as_host_user:
         argv.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
-    argv.extend([case.image, "-eu", "-c", script, "delivery-evaluation", *args])
+    image = case.image_pin if getattr(case, "scored", False) else case.image
+    argv.extend([image, "-eu", "-c", script, "delivery-evaluation", *args])
     try:
         return capture(argv, folder, basename, timeout)
     finally:

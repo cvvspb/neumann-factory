@@ -1,5 +1,6 @@
 {
   "case": "django__django-12983",
+  "scored": false,
   "title": "Strip edge separators from Django slugs",
   "provenance": {
     "dataset": "SWE-bench Lite",

@@ -1,0 +1,10 @@
+{
+  "argv": [
+    "/opt/miniconda3/envs/testbed/bin/python",
+    "-B",
+    "tests/runtests.py",
+    "--settings=test_sqlite",
+    "--parallel=1",
+    "utils_tests.test_text"
+  ]
+}

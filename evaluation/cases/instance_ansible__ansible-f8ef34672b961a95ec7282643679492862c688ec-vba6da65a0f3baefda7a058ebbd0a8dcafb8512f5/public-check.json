@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "/usr/bin/env",
+    "PYTHONPATH=/workspace/lib:/workspace/test/lib:/workspace/test",
+    "python3",
+    "-B",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "test/units/module_utils/common/test_collections.py"
+  ]
+}

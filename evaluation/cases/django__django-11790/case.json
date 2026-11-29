@@ -1,0 +1,167 @@
+{
+  "case": "django__django-11790",
+  "scored": true,
+  "provenance": {
+    "source": "django",
+    "task_repository": "https://github.com/SWE-bench/swe-bench-tasks",
+    "task_revision": "3d07b464b7b311a0cbfb5ed5b2d8a3b96f84a33d",
+    "task_directory": "tasks/django__django-11790",
+    "grader_revision": "726c5461e2ef52d83cf1ea2107870a8bb3328d57"
+  },
+  "target_repository": "https://github.com/django/django.git",
+  "target_commit": "b1d6b35e146aea83b171c1b921178bbaae2795ed",
+  "target_source": "source",
+  "image": "docker.io/swebench/sweb.eval.x86_64.django_1776_django-11790@sha256:97132bd9fa42be42add93741520b3e58dbba8a693a209757a18381a31d386ec5",
+  "image_id": "sha256:c91e8e2db24af4206f02c20273e4ed30fa1f88222fe388302b09b8e9672bba25",
+  "image_manifest": {
+    "path": "image-manifest.json",
+    "sha256": "97132bd9fa42be42add93741520b3e58dbba8a693a209757a18381a31d386ec5"
+  },
+  "platform": "linux/amd64",
+  "brief": {
+    "path": "accepted-brief.md",
+    "sha256": "4482bb11e178b43b0d8d59d373ea8ed2631996c27f7ec51d89d65dad47ab37cb"
+  },
+  "reference_patch": {
+    "path": "reference.patch",
+    "sha256": "45134a10c54998cc6a8454e4a13ecf9366976fe6876aa64ae59317e229304c3a"
+  },
+  "public_check": {
+    "path": "public-check.json",
+    "sha256": "eeef44fd1da0ec96e8c30ae059b1b08d64accc45b60d60cd54a8b307dea4fe9a"
+  },
+  "grading": {
+    "contract": 1,
+    "recipe": {
+      "path": "../_upstream/django.py",
+      "sha256": "3796378d51c9df43a5959124ed66a18d56b7544ca835044a8b8a5bd5453c2b62"
+    },
+    "argv": [
+      "/opt/miniconda3/bin/python",
+      "/case-inputs/recipe"
+    ],
+    "native_replay": {
+      "workspace": "/testbed",
+      "timeout_seconds": 1800
+    },
+    "inputs": {
+      "eval.sh": {
+        "path": "eval.sh",
+        "sha256": "a0536177263f6ec0a039b874f129a6d7a0325ef5729db0a5de2f6e76c79d8080"
+      },
+      "test.patch": {
+        "path": "test.patch",
+        "sha256": "b4fdde454b6adea97827dd0a5dcee9e79125173863025c7a8db3ff7ea88a8ec9"
+      },
+      "tests.json": {
+        "path": "tests.json",
+        "sha256": "4e8763b8f9301e2cbaa81be81764f7548a7be4f867f1602ca3531f86292351c0"
+      },
+      "harness/constants.py": {
+        "path": "../_upstream/django/harness/constants.py",
+        "sha256": "c12fe2671fd8b7d8af8f5c711fceb2ca684254e2c1b4cde448422a44b8d04e35"
+      },
+      "harness/grading.py": {
+        "path": "../_upstream/django/harness/grading.py",
+        "sha256": "88fc500ebaf692a53457149cec24dcf82dfa2d48f98021a894a087d275f61df4"
+      },
+      "harness/log_parsers.py": {
+        "path": "../_upstream/django/harness/log_parsers.py",
+        "sha256": "42f564edfee3c21751739bbf09d60cf3a3ecdc58ac5cf45717dc6b47a85d7459"
+      },
+      "harness/run_evaluation.py": {
+        "path": "../_upstream/django/harness/run_evaluation.py",
+        "sha256": "6959f0b4e4eaf979771f529b88e3e9df1daa7fe86bc4291feec2e7d320bf7f2e"
+      },
+      "harness/LICENSE": {
+        "path": "../_upstream/django/LICENSE",
+        "sha256": "2bd2e08df7147f67a69b42c10efae09bd4bf119df397371036187d5dd1b02f57"
+      }
+    },
+    "criteria": {
+      "fail_to_pass": [
+        "test_username_field_max_length_defaults_to_254 (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_username_field_max_length_matches_user_model (auth_tests.test_forms.AuthenticationFormTest)"
+      ],
+      "pass_to_pass": [
+        "test_html_autocomplete_attributes (auth_tests.test_forms.AdminPasswordChangeFormTest)",
+        "test_missing_passwords (auth_tests.test_forms.AdminPasswordChangeFormTest)",
+        "test_non_matching_passwords (auth_tests.test_forms.AdminPasswordChangeFormTest)",
+        "test_one_password (auth_tests.test_forms.AdminPasswordChangeFormTest)",
+        "test_password_whitespace_not_stripped (auth_tests.test_forms.AdminPasswordChangeFormTest)",
+        "test_success (auth_tests.test_forms.AdminPasswordChangeFormTest)",
+        "test_field_order (auth_tests.test_forms.PasswordChangeFormTest)",
+        "test_html_autocomplete_attributes (auth_tests.test_forms.PasswordChangeFormTest)",
+        "test_incorrect_password (auth_tests.test_forms.PasswordChangeFormTest)",
+        "test_password_verification (auth_tests.test_forms.PasswordChangeFormTest)",
+        "test_password_whitespace_not_stripped (auth_tests.test_forms.PasswordChangeFormTest)",
+        "test_success (auth_tests.test_forms.PasswordChangeFormTest)",
+        "test_both_passwords (auth_tests.test_forms.UserCreationFormTest)",
+        "test_custom_form (auth_tests.test_forms.UserCreationFormTest)",
+        "test_custom_form_hidden_username_field (auth_tests.test_forms.UserCreationFormTest)",
+        "test_custom_form_with_different_username_field (auth_tests.test_forms.UserCreationFormTest)",
+        "test_duplicate_normalized_unicode (auth_tests.test_forms.UserCreationFormTest)",
+        "test_html_autocomplete_attributes (auth_tests.test_forms.UserCreationFormTest)",
+        "test_invalid_data (auth_tests.test_forms.UserCreationFormTest)",
+        "test_normalize_username (auth_tests.test_forms.UserCreationFormTest)",
+        "test_password_help_text (auth_tests.test_forms.UserCreationFormTest)",
+        "test_password_verification (auth_tests.test_forms.UserCreationFormTest)",
+        "test_password_whitespace_not_stripped (auth_tests.test_forms.UserCreationFormTest)",
+        "test_success (auth_tests.test_forms.UserCreationFormTest)",
+        "test_unicode_username (auth_tests.test_forms.UserCreationFormTest)",
+        "test_user_already_exists (auth_tests.test_forms.UserCreationFormTest)",
+        "UserCreationForm password validation uses all of the form's data.",
+        "test_username_field_autocapitalize_none (auth_tests.test_forms.UserCreationFormTest)",
+        "test_validates_password (auth_tests.test_forms.UserCreationFormTest)",
+        "test_bug_19349_render_with_none_value (auth_tests.test_forms.ReadOnlyPasswordHashTest)",
+        "test_readonly_field_has_changed (auth_tests.test_forms.ReadOnlyPasswordHashTest)",
+        "test_render (auth_tests.test_forms.ReadOnlyPasswordHashTest)",
+        "test_help_text_translation (auth_tests.test_forms.SetPasswordFormTest)",
+        "test_html_autocomplete_attributes (auth_tests.test_forms.SetPasswordFormTest)",
+        "test_password_verification (auth_tests.test_forms.SetPasswordFormTest)",
+        "test_password_whitespace_not_stripped (auth_tests.test_forms.SetPasswordFormTest)",
+        "test_success (auth_tests.test_forms.SetPasswordFormTest)",
+        "test_validates_password (auth_tests.test_forms.SetPasswordFormTest)",
+        "test_custom_login_allowed_policy (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_get_invalid_login_error (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_html_autocomplete_attributes (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_inactive_user (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_inactive_user_i18n (auth_tests.test_forms.AuthenticationFormTest)",
+        "An invalid login doesn't leak the inactive status of a user.",
+        "test_integer_username (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_invalid_username (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_login_failed (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_password_whitespace_not_stripped (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_success (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_unicode_username (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_username_field_autocapitalize_none (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_username_field_label (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_username_field_label_empty_string (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_username_field_label_not_set (auth_tests.test_forms.AuthenticationFormTest)",
+        "test_cleaned_data (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_custom_email_constructor (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_custom_email_field (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_custom_email_subject (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_html_autocomplete_attributes (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_inactive_user (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_invalid_email (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_nonexistent_email (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_preserve_username_case (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_save_html_email_template_name (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_save_plaintext_email (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_unusable_password (auth_tests.test_forms.PasswordResetFormTest)",
+        "test_bug_14242 (auth_tests.test_forms.UserChangeFormTest)",
+        "test_bug_17944_empty_password (auth_tests.test_forms.UserChangeFormTest)",
+        "test_bug_17944_unknown_password_algorithm (auth_tests.test_forms.UserChangeFormTest)",
+        "test_bug_17944_unmanageable_password (auth_tests.test_forms.UserChangeFormTest)",
+        "The change form does not return the password value",
+        "test_bug_19349_bound_password_field (auth_tests.test_forms.UserChangeFormTest)",
+        "test_custom_form (auth_tests.test_forms.UserChangeFormTest)",
+        "test_password_excluded (auth_tests.test_forms.UserChangeFormTest)",
+        "test_unusable_password (auth_tests.test_forms.UserChangeFormTest)",
+        "test_username_field_autocapitalize_none (auth_tests.test_forms.UserChangeFormTest)",
+        "test_username_validity (auth_tests.test_forms.UserChangeFormTest)"
+      ]
+    }
+  }
+}

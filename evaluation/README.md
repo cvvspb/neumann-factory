@@ -3,9 +3,11 @@
 Compare standalone Codex and one Factory revision, or compare two Factory
 revisions, against the same accepted delivery brief. Each selected case supplies
 its own target, offline environment, public check and independent grading recipe.
-The [Django pilot](cases/django__django-12983/case.json) is a scored case from
-SWE-bench Lite. The [line-count case](cases/fixture-linecount/case.json) is a
-synthetic integration fixture with a different target, image, check and criteria.
+The [slugify case](cases/django__django-12983/case.json) is an unscored
+smoke check from SWE-bench Lite. The [line-count case](cases/fixture-linecount/case.json)
+is a synthetic integration fixture. The active OpenSpec
+[fixture manifest](../openspec/changes/extend-delivery-evaluation-pilot/fixtures.json)
+pins the public Django and Ansible candidates for the six-case scored pilot.
 
 ## Prepare the environments
 
@@ -48,7 +50,71 @@ allocation on the 16 GB development laptop was 4 GiB. Image size is a storage
 figure. To tune the job limit for a different workload, measure peak memory,
 wall time and grading outcomes at the candidate limits.
 
-## Compare solvers
+## Admit and compare the scored suite
+
+Prepare the six registrations in the order in the accepted fixture manifest.
+For each scored case, pull its registered digest with `docker pull --platform
+linux/amd64 IMAGE` and fetch its exact `target_commit` into the ignored
+`source/` using the shallow fetch above. The image includes the upstream
+grading dependencies. The native grader starts a fresh container for each
+replay, with the network disabled and the published verifier unchanged.
+
+`calibrate` runs the reference and empty patch without a model. `admit` adds
+the prepared solver checkouts, archive export and sandbox and public relay
+probes. For every admitted case, review the empty-patch failures against its
+brief. Save a JSON object mapping each case ID to an object whose keys are
+the exact failed test IDs and whose values explain why those failures
+reproduce the brief's defect. Keep that file with the model-free evidence.
+
+```sh
+RESULTS="$PWD/evaluation/results"
+FACTORY_REV=$(git rev-parse HEAD)
+python3 evaluation/delivery.py admit CASE "$RESULTS/checks/CASE" \
+  --factory-repo "$PWD" --factory-revision "$FACTORY_REV"
+```
+
+Create a settings file containing the exact `codex --version` output in
+`runtime`, the concrete `model`, the `effort`, and a `rate_basis` description.
+For an available pinned token rate, add a `rates` object with `currency`,
+`input_per_million`, `cached_input_per_million` and `output_per_million`.
+Usage and cost coverage reflect the records actually available.
+
+```sh
+python3 evaluation/delivery.py freeze "$RESULTS/checks/scored-freeze" \
+  --factory-repo "$PWD" --factory-revision "$FACTORY_REV" \
+  --admission "$RESULTS/checks/CASE1" --admission "$RESULTS/checks/CASE2" \
+  --admission "$RESULTS/checks/CASE3" --admission "$RESULTS/checks/CASE4" \
+  --admission "$RESULTS/checks/CASE5" --admission "$RESULTS/checks/CASE6" \
+  --baseline-review "$RESULTS/checks/baseline-review.json" \
+  --settings "$RESULTS/checks/scored-settings.json"
+```
+
+After freezing, run the live runtime preflight. It exercises the standalone
+session and the Coordinator's native workers, including a repair probe. It
+captures the per-session model, effort, isolation and usage required to qualify
+the runtime. Keep its evidence separate from the scored round.
+
+```sh
+SUITE="$RESULTS/checks/scored-freeze/freeze.json"
+PREFLIGHT="$RESULTS/runtime-preflight"
+python3 evaluation/delivery.py probe-runtime "$PREFLIGHT" --suite "$SUITE" \
+  --factory-repo "$PWD" --factory-revision "$FACTORY_REV"
+python3 evaluation/delivery.py compare "$RESULTS/scored-round-1" --suite "$SUITE" \
+  --runtime-preflight "$PREFLIGHT/runtime-preflight.json" \
+  --driver evaluation/codex_solver.py --factory-repo "$PWD" \
+  --factory-revision "$FACTORY_REV"
+```
+
+A round starts a pair per admitted case. Both attempts get one 30-minute solve
+window. A rejected case prevents a freeze. Asset drift or failed preflight
+blocks scored dispatch. For a repeat, use the same freeze and runtime evidence
+with a new output directory. The report records scores, groups of upstream
+checks, timings, usage coverage, and the completeness, coupling and changed-file
+counts. Treat the results as exploratory across two projects. Public tasks may
+be familiar to models, and a single pair per case cannot establish a causal or
+repeatable advantage.
+
+## Compare solvers on an individual case
 
 The shipped [configuration](config.json) allows two simultaneous jobs across
 the selected cases. Each job can hold case exclusion and calibration or one

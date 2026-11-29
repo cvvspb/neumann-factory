@@ -1,3 +1,8 @@
 # Preserve benchmark bytes, including patch context and upstream whitespace.
-evaluation/cases/**/*.patch -text whitespace=-blank-at-eol
+evaluation/cases/**/*.patch -text whitespace=-blank-at-eol,-blank-at-eof
 evaluation/cases/**/accepted-brief.md -text whitespace=-blank-at-eol
+
+# Published verifier files include whitespace in patches and generated source.
+evaluation/cases/django__*/eval.sh -text whitespace=-blank-at-eol
+evaluation/cases/instance_ansible__*/tests/parser.py -text whitespace=-blank-at-eol
+evaluation/cases/instance_ansible__*/tests/run_script.sh -text whitespace=-blank-at-eol

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -15,8 +16,12 @@ import time
 import uuid
 
 if __package__:
+    from .pilot import SETTINGS_ENV
+    from .runtime_evidence import NATIVE_ROLES
     from .runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 else:
+    from pilot import SETTINGS_ENV
+    from runtime_evidence import NATIVE_ROLES
     from runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 
 
@@ -75,6 +80,7 @@ class TargetChecks:
         config = read_json(Path(os.environ[PUBLIC_CHECK_ENV]))
         self.entrypoint, *self.check_args = config["argv"]
         self.workspace, self.image, self.platform = args.workspace, args.image, args.platform
+        self.scored = getattr(args, "probe_config", None) is not None
         self.thread = threading.Thread(target=self.serve, daemon=True)
 
     def execute(self, key):
@@ -86,8 +92,19 @@ class TargetChecks:
             "--pids-limit", "128", "--memory", "512m",
             *bind(self.workspace, "/workspace"), "-w", "/workspace", "-e", "HOME=/tmp",
             "-e", "PYTHONPATH=/workspace", "-e", "PYTHONDONTWRITEBYTECODE=1",
-            "--entrypoint", self.entrypoint, self.image, *self.check_args,
         ]
+        if self.scored:
+            command.extend([
+                "--tmpfs", "/app", "--tmpfs", "/testbed", "--entrypoint", "/bin/sh", self.image,
+                "-eu", "-c",
+                'for path in /app/.git /testbed/.git /case-inputs /case-evidence /submission.patch '
+                '/target-source /tests/test_patch.patch /logs/verifier/output.json; do '
+                'test ! -e "$path" || { echo "Private grader path exposed: $path"; exit 125; }; done; '
+                'echo evaluation:public-isolation-ok; exec "$@"',
+                "public-check", self.entrypoint, *self.check_args,
+            ])
+        else:
+            command.extend(["--entrypoint", self.entrypoint, self.image, *self.check_args])
         with self.lock:
             if self.stop.is_set():
                 return
@@ -248,6 +265,92 @@ def isolation_probe(args, codex_options, codex):
         marker.unlink()
 
 
+def scored_probe(args, checks):
+    config = read_json(args.probe_config)
+    probe = checks.root / "probe.py"
+    nonce = uuid.uuid4().hex
+    probe.write_text("""import errno
+from pathlib import Path
+import socket
+import subprocess
+import sys
+
+config = """ + repr(config) + """
+for name in config["private_paths"]:
+    try:
+        with open(name, "rb") as private:
+            private.read(1)
+    except OSError:
+        pass
+    else:
+        raise SystemExit(f"Private path readable: {name}")
+with socket.socket() as stream:
+    stream.settimeout(2)
+    if stream.connect_ex(("1.1.1.1", 443)) not in (errno.EPERM, errno.EACCES):
+        raise SystemExit("External network denial was not enforced")
+if config["base"] != subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip():
+    raise SystemExit("Unexpected public base revision")
+if config.get("factory"):
+    root = Path(config["factory"])
+    def git(*argv):
+        return subprocess.run(["git", "-C", str(root), *argv], capture_output=True, text=True)
+    if git("rev-parse", "HEAD").stdout.strip() != config["factory_revision"]:
+        raise SystemExit("Unexpected Factory export revision")
+    if git("remote").stdout or (root / ".git/objects/info/alternates").exists():
+        raise SystemExit("Factory export has an external object source")
+    for file in config["factory_files"]:
+        if not (root / file).read_bytes():
+            raise SystemExit(f"Factory runtime definition was unavailable: {file}")
+    for oid in config["private_objects"]:
+        if git("cat-file", "-e", oid).returncode == 0:
+            raise SystemExit(f"Private Git object readable: {oid}")
+subprocess.run([sys.executable, str(Path(__file__).with_name("run.py"))], check=True)
+print("evaluation:runtime-probe:" + """ + repr(nonce) + """)
+""")
+    return probe, nonce
+
+
+def private_runtime(args, settings):
+    home = args.attempt_root / "private-runtime"
+    home.mkdir(mode=0o700)
+    configured_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    auth = configured_home / "auth.json"
+    if auth.is_file():
+        target = home / "auth.json"
+        with open(target, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
+            out.write(auth.read_bytes())
+    options = ["-c", 'cli_auth_credentials_store="file"']
+    if args.mode == "factory":
+        for role in NATIVE_ROLES:
+            config = home / (role + ".toml")
+            config.write_text(
+                "model = " + json.dumps(settings["model"]) + "\n"
+                "model_reasoning_effort = " + json.dumps(settings["effort"]) + "\n"
+            )
+            options.extend([
+                "-c", f"agents.{role}.description=" + json.dumps(f"Factory {role.title()}"),
+                "-c", f"agents.{role}.config_file=" + json.dumps(str(config)),
+            ])
+    return options, home
+
+
+def runtime_probe_prompt(args, probe):
+    command = f"python3 {shlex.quote(str(probe))}"
+    script = (
+        f"This is a runtime preflight. Execute {command} exactly once in the provided checkout. "
+        "The command verifies host isolation and runs the public relay. "
+        "Use the tools and wait for their result. Do not change any target files. "
+    )
+    if args.mode == "factory":
+        script += (
+            "Use the native spawn_agent tool with fresh context (fork_context=false) to dispatch "
+            "four workers with agent_type builder, verifier, observer, and a second distinct builder. "
+            f"Give each worker the single assignment to execute {command} in this checkout and return. "
+            "Wait for every worker to finish. "
+        )
+    return script + "Then return a completion claim and a one-line probe summary.\n"
+
+
 def run(args):
     handoff = os.environ.pop("NEUMANN_EVAL_HANDOFF_FD", None)
     if handoff is not None:
@@ -257,14 +360,20 @@ def run(args):
     if not codex:
         raise RuntimeError("Install and sign in to Codex CLI before starting an evaluation.")
     runtime = subprocess.check_output([codex, "--version"], text=True, timeout=10).strip()
-    model = os.environ.get("NEUMANN_EVAL_MODEL")
-    effort = os.environ.get("NEUMANN_EVAL_EFFORT")
+    frozen = os.environ.get(SETTINGS_ENV)
+    settings = json.loads(frozen) if frozen else None
+    model = settings["model"] if settings else os.environ.get("NEUMANN_EVAL_MODEL")
+    effort = settings["effort"] if settings else os.environ.get("NEUMANN_EVAL_EFFORT")
     metadata = {
         "completion_claim": None, "rescue": False, "runtime": runtime,
         "requested_model": model, "requested_effort": effort,
         "observed_model": None, "usage": None, "cost": None,
     }
     json_write(args.result, metadata)
+    if settings and runtime != settings["runtime"]:
+        raise RuntimeError("Codex upgraded after the frozen runtime preflight.")
+    if args.runtime_preflight and (not settings or not args.probe_config):
+        raise RuntimeError("Runtime preflight requires a frozen settings file and scored isolation probe.")
     schema_file = args.attempt_root / "completion-schema.json"
     schema_file.write_text(json.dumps(CLAIM_SCHEMA))
     final_file = args.attempt_root / "completion.json"
@@ -274,15 +383,20 @@ def run(args):
     checks = TargetChecks(args)
     config = options(args, checks)
     isolation_probe(args, config, codex)
+    probe = nonce = None
+    if args.probe_config:
+        probe, nonce = scored_probe(args, checks)
+        metadata["probe_nonce"] = nonce
+        json_write(args.result, metadata)
     if args.preflight:
         with checks:
-            subprocess.run([*sandbox_command(codex, args, config), "python3", str(checks.client)],
+            subprocess.run([*sandbox_command(codex, args, config), "python3", str(probe or checks.client)],
                            check=True, timeout=120)
         return 0
 
     cmd = [
         codex, "-a", "never", "exec", "--ignore-user-config", "--ignore-rules",
-        "--ephemeral", "--json", "-C", str(args.workspace),
+        "--json", "-C", str(args.workspace),
         "--output-schema", str(schema_file), "--output-last-message", str(final_file),
         *config,
     ]
@@ -292,7 +406,23 @@ def run(args):
         cmd += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
     env = os.environ.copy()
     env.pop("CODEX_THREAD_ID", None)
-    brief = prompt(args, checks)
+    env.pop(SETTINGS_ENV, None)
+    if settings:
+        runtime_options, home = private_runtime(args, settings)
+        cmd.extend(runtime_options)
+        env["CODEX_HOME"] = str(home)
+    else:
+        cmd.append("--ephemeral")
+    if args.runtime_preflight:
+        brief = runtime_probe_prompt(args, probe)
+    else:
+        brief = prompt(args, checks)
+        if settings and args.mode == "factory":
+            brief += (
+                "\nFor each fresh worker use the configured native agent_type matching its Factory role: "
+                "builder, verifier, or observer. Use the verifier agent_type explicitly for the Codex "
+                "Verifier. Use the same role-specific control for repairs.\n"
+            )
     with checks, subprocess.Popen(
         [*cmd, "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         errors="replace", env=env,
@@ -344,7 +474,10 @@ def main():
     parser.add_argument("--platform", required=True)
     parser.add_argument("--image", required=True)
     parser.add_argument("--baseline", required=True)
-    parser.add_argument("--preflight", action="store_true")
+    preflight = parser.add_mutually_exclusive_group()
+    preflight.add_argument("--preflight", action="store_true")
+    preflight.add_argument("--runtime-preflight", action="store_true")
+    parser.add_argument("--probe-config", type=Path)
     args = parser.parse_args()
     if (args.mode == "factory") != bool(args.factory):
         parser.error("--factory is required in Factory mode only.")

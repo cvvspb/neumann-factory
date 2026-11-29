@@ -1,0 +1,95 @@
+{
+  "case": "django__django-13212",
+  "scored": true,
+  "provenance": {
+    "source": "django",
+    "task_repository": "https://github.com/SWE-bench/swe-bench-tasks",
+    "task_revision": "3d07b464b7b311a0cbfb5ed5b2d8a3b96f84a33d",
+    "task_directory": "tasks/django__django-13212",
+    "grader_revision": "726c5461e2ef52d83cf1ea2107870a8bb3328d57"
+  },
+  "target_repository": "https://github.com/django/django.git",
+  "target_commit": "f4e93919e4608cfc50849a1f764fd856e0917401",
+  "target_source": "source",
+  "image": "docker.io/swebench/sweb.eval.x86_64.django_1776_django-13212@sha256:e227ab2b42f174d78b4281b23e14b13f83ad54953f8215cbc0c622c09a84acb0",
+  "image_id": "sha256:96ec8d3c284106346882f675d94344cc5b5b5f474a987c8aac45c3d9cfa9df4a",
+  "image_manifest": {
+    "path": "image-manifest.json",
+    "sha256": "e227ab2b42f174d78b4281b23e14b13f83ad54953f8215cbc0c622c09a84acb0"
+  },
+  "platform": "linux/amd64",
+  "brief": {
+    "path": "accepted-brief.md",
+    "sha256": "a79d287e01597f81eca52a95eafec22b22872f3dc0e06b8837a711242627b150"
+  },
+  "reference_patch": {
+    "path": "reference.patch",
+    "sha256": "e5289566e5f9bfe936d6339b7f2562207ba34f90d3a1f10b2f08194a0e5b5166"
+  },
+  "public_check": {
+    "path": "public-check.json",
+    "sha256": "eeef44fd1da0ec96e8c30ae059b1b08d64accc45b60d60cd54a8b307dea4fe9a"
+  },
+  "grading": {
+    "contract": 1,
+    "recipe": {
+      "path": "../_upstream/django.py",
+      "sha256": "3796378d51c9df43a5959124ed66a18d56b7544ca835044a8b8a5bd5453c2b62"
+    },
+    "argv": [
+      "/opt/miniconda3/bin/python",
+      "/case-inputs/recipe"
+    ],
+    "native_replay": {
+      "workspace": "/testbed",
+      "timeout_seconds": 1800
+    },
+    "inputs": {
+      "eval.sh": {
+        "path": "eval.sh",
+        "sha256": "4ea8c62af691d848ce94f44572fa19df75e91faddd2359af03231e1a37c0bd33"
+      },
+      "test.patch": {
+        "path": "test.patch",
+        "sha256": "cc303c39ef13b8694834b70b97fb9b67dfae9b0f1c7bd4702c5dd1a316563099"
+      },
+      "tests.json": {
+        "path": "tests.json",
+        "sha256": "f102df24fe6a25f55922073a0110a7a5bb063979f4ea40acdce7d57b578e3de0"
+      },
+      "harness/constants.py": {
+        "path": "../_upstream/django/harness/constants.py",
+        "sha256": "c12fe2671fd8b7d8af8f5c711fceb2ca684254e2c1b4cde448422a44b8d04e35"
+      },
+      "harness/grading.py": {
+        "path": "../_upstream/django/harness/grading.py",
+        "sha256": "88fc500ebaf692a53457149cec24dcf82dfa2d48f98021a894a087d275f61df4"
+      },
+      "harness/log_parsers.py": {
+        "path": "../_upstream/django/harness/log_parsers.py",
+        "sha256": "42f564edfee3c21751739bbf09d60cf3a3ecdc58ac5cf45717dc6b47a85d7459"
+      },
+      "harness/run_evaluation.py": {
+        "path": "../_upstream/django/harness/run_evaluation.py",
+        "sha256": "6959f0b4e4eaf979771f529b88e3e9df1daa7fe86bc4291feec2e7d320bf7f2e"
+      },
+      "harness/LICENSE": {
+        "path": "../_upstream/django/LICENSE",
+        "sha256": "2bd2e08df7147f67a69b42c10efae09bd4bf119df397371036187d5dd1b02f57"
+      }
+    },
+    "criteria": {
+      "fail_to_pass": [
+        "test_value_placeholder_with_char_field (forms_tests.tests.test_validators.ValidatorCustomMessageTests)",
+        "test_value_placeholder_with_decimal_field (forms_tests.tests.test_validators.ValidatorCustomMessageTests)",
+        "test_value_placeholder_with_file_field (forms_tests.tests.test_validators.ValidatorCustomMessageTests)",
+        "test_value_placeholder_with_integer_field (forms_tests.tests.test_validators.ValidatorCustomMessageTests)",
+        "test_value_placeholder_with_null_character (forms_tests.tests.test_validators.ValidatorCustomMessageTests)"
+      ],
+      "pass_to_pass": [
+        "test_all_errors_get_reported (forms_tests.tests.test_validators.TestFieldWithValidators)",
+        "test_field_validators_can_be_any_iterable (forms_tests.tests.test_validators.TestFieldWithValidators)"
+      ]
+    }
+  }
+}

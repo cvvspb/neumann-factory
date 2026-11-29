@@ -14,13 +14,17 @@ import tempfile
 import time
 
 if __package__:
+    from . import pilot
     from .grading import BRIEF, INITIALIZE, Case, calibrate, grade, regrade, sha256
+    from .runtime_evidence import collect_runtime, evidence_ready
     from .runner_resources import (
         ACTIVE_BATCH, BATCH_ENV, EVALUATION_FAILURES, PUBLIC_CHECK_ENV, SETUP_SECONDS,
         Batch, EvaluationError, Interrupted, bind, capture, docker, read_json, require, run, write_json,
     )
 else:
+    import pilot
     from grading import BRIEF, INITIALIZE, Case, calibrate, grade, regrade, sha256
+    from runtime_evidence import collect_runtime, evidence_ready
     from runner_resources import (
         ACTIVE_BATCH, BATCH_ENV, EVALUATION_FAILURES, PUBLIC_CHECK_ENV, SETUP_SECONDS,
         Batch, EvaluationError, Interrupted, bind, capture, docker, read_json, require, run, write_json,
@@ -199,7 +203,151 @@ def read_driver_result(path):
         return {}, str(exc)
 
 
-def attempt(case, folder, driver, mode, factory_repo=None, commit=None):
+def prepare_driver(case, workspace, root, folder, driver, mode, factory_repo, commit, settings=None):
+    brief = prepare(case, workspace, folder)
+    result_path = root / "result.json"
+    public_check = root / "public-check.json"
+    public_check.write_bytes(case.public_check)
+    env = {BATCH_ENV: ACTIVE_BATCH.get().id, PUBLIC_CHECK_ENV: str(public_check)}
+    image = case.image_pin if case.scored else case.image
+    args = [str(driver), "--mode", mode, "--workspace", str(workspace),
+            "--brief", str(brief), "--result", str(result_path), "--attempt-root", str(root),
+            "--baseline", case.target, "--image", image, "--platform", case.platform]
+    installed = None
+    if mode == "factory":
+        installed = root / "factory"
+        factory_install(factory_repo, commit, installed)
+        args.extend(["--factory", str(installed)])
+    if case.scored:
+        marker = root / "grader-canary"
+        marker.write_bytes(b"driver-private grading canary\n")
+        objects = []
+        if installed:
+            relative = "evaluation/cases/django__django-12983/reference.patch"
+            objects = [git(factory_repo, "rev-parse", "--verify", f"{commit}:{relative}").decode().strip()]
+            require(all(re.fullmatch(r"[0-9a-f]{40}", value) for value in objects),
+                    "Pinned Factory revision lacks a private omitted blob for preflight.")
+        probe_config = root / "isolation-probe.json"
+        write_json(probe_config, {
+            "private_paths": [str(marker), *(str(path) for path in case.private_paths)],
+            "base": case.target, "factory": str(installed) if installed else None,
+            "factory_revision": commit, "factory_files": FACTORY_FILES, "private_objects": objects,
+        })
+        args.extend(["--probe-config", str(probe_config)])
+    if settings:
+        env[pilot.SETTINGS_ENV] = json.dumps(settings)
+    return args, env, result_path
+
+
+def public_evidence(root, folder):
+    checks = root / "check-evidence"
+    if checks.is_dir() and not checks.is_symlink():
+        shutil.copytree(checks, folder / "public-checks", symlinks=True)
+
+
+def probe_methods(case, folder, repo, commit, *, settings=None):
+    results = {}
+    for mode in ("standalone", "factory"):
+        destination = folder / mode
+        destination.mkdir(parents=True)
+        root = Path(tempfile.mkdtemp(prefix="probe-", dir=ACTIVE_BATCH.get().scratch))
+        workspace = root / "workspace"
+        args, env, result_path = prepare_driver(case, workspace, root, destination, STOCK_DRIVER,
+                                                mode, repo, commit, settings)
+        flag = "--runtime-preflight" if settings else "--preflight"
+        timeout = ATTEMPT_SECONDS if settings else SETUP_SECONDS
+        process = capture([*args, flag], destination, "driver", timeout, cwd=workspace,
+                          brief_handoff=bool(settings), env=env)
+        public_evidence(root, destination)
+        result, error = read_driver_result(result_path)
+        log = (destination / "driver.stdout").read_text(errors="replace")
+        proof = "evaluation:runtime-probe:" + str(result.get("probe_nonce"))
+        result.update(process=process, error=error,
+                      public_check_passed="evaluation:public-isolation-ok" in log,
+                      isolation_probe_passed=proof in log)
+        if settings:
+            evidence = collect_runtime(root, destination, result, settings, mode, process)
+            result["runtime_evidence"] = evidence
+            result["isolation_probe_passed"] = evidence_ready(evidence, mode)
+            result["public_check_passed"] = any(
+                read_json(check).get("status") == 0
+                and "evaluation:public-isolation-ok" in read_json(check).get("output", "")
+                for check in (destination / "public-checks").glob("*.json")
+            )
+        write_json(destination / "preflight.json", result)
+        results[mode] = result
+    return results
+
+
+def successful_probes(results):
+    return len(results) == 2 and all(
+        result["process"]["exit_code"] == 0 and not result["process"].get("error")
+        and result["error"] is None and result["isolation_probe_passed"]
+        and result["public_check_passed"] for result in results.values()
+    )
+
+
+def admit(case, folder, repo, commit):
+    classification = pilot.checked_registration(case)
+    require(pilot.file_count(case.reference) == classification["reference_file_count"],
+            "Upstream reference file count differs from the accepted manifest.")
+    case.validate_environment(git)
+    calibration = calibrate(case, folder)
+    exclusion = factory_case_exclusion(case, repo, [commit])
+    result = {
+        "eligible": False, "case": case.manifest, "classification": classification,
+        "factory_revision": commit, "calibration": calibration["passed"], "exclusion": exclusion,
+        "environment": None, "error": None,
+    }
+    try:
+        result["environment"] = pilot.runtime_environment()
+        if not exclusion:
+            results = probe_methods(case, folder / "solver-preflight", repo, commit)
+            result["solver_preflight"] = successful_probes(results)
+            result["eligible"] = result["solver_preflight"] and calibration["passed"]
+        if not result["eligible"]:
+            result["error"] = exclusion or "Named calibration or model-free solver preflight did not pass."
+    except EVALUATION_FAILURES as exc:
+        result["error"] = str(exc)
+    write_json(folder / "admission.json", result)
+    return result
+
+
+def frozen_runtime_probe(folder, suite, repo, commit):
+    definitions = []
+    for pin in suite["cases"]:
+        case = Case(case_path(pin["case"]["case"]))
+        pilot.checked_registration(case)
+        case.validate_environment(git)
+        require(case.manifest == pin["case"], f"{case.id} no longer matches its frozen admission.")
+        exclusion = factory_case_exclusion(case, repo, [commit])
+        require(not exclusion, exclusion)
+        definitions.append(case)
+    case = definitions[0]
+    results = probe_methods(case, folder / "sessions", repo, commit, settings=suite["settings"])
+    passed = successful_probes(results)
+    write_json(folder / "runtime-preflight.json", {
+        "freeze_id": suite["freeze_id"], "settings": suite["settings"],
+        "factory_revision": commit, "passed": passed,
+        "evidence": pilot.evidence_hashes(folder / "sessions"),
+    })
+    return passed
+
+
+def verify_runtime_preflight(path, suite):
+    result = read_json(path)
+    require(result.get("passed") is True and result.get("freeze_id") == suite["freeze_id"]
+            and result.get("settings") == suite["settings"]
+            and result.get("factory_revision") == suite["factory_revision"]
+            and result.get("evidence") == pilot.evidence_hashes(path.parent / "sessions"),
+            "Runtime preflight is missing, stale or incomplete for this frozen suite.")
+    for mode in ("standalone", "factory"):
+        results = read_json(path.parent / "sessions" / mode / "preflight.json")
+        require(evidence_ready(results["runtime_evidence"], mode),
+                "Runtime preflight did not demonstrate settings, usage and isolated worker probes.")
+
+
+def attempt(case, folder, driver, mode, factory_repo=None, commit=None, settings=None):
     folder.mkdir()
     batch = ACTIVE_BATCH.get()
     started = time.monotonic()
@@ -214,18 +362,8 @@ def attempt(case, folder, driver, mode, factory_repo=None, commit=None):
     try:
         root = Path(tempfile.mkdtemp(prefix="solver-", dir=batch.scratch))
         workspace = root / "workspace"
-        brief = prepare(case, workspace, folder)
-        result_path = root / "result.json"
-        public_check = root / "public-check.json"
-        public_check.write_bytes(case.public_check)
-        env = {BATCH_ENV: batch.id, PUBLIC_CHECK_ENV: str(public_check)}
-        args = [str(driver), "--mode", mode, "--workspace", str(workspace),
-                "--brief", str(brief), "--result", str(result_path), "--attempt-root", str(root),
-                "--baseline", case.target, "--image", case.image, "--platform", case.platform]
-        if mode == "factory":
-            installed = root / "factory"
-            factory_install(factory_repo, commit, installed)
-            args.extend(["--factory", str(installed)])
+        args, env, result_path = prepare_driver(case, workspace, root, folder, driver, mode,
+                                                factory_repo, commit, settings)
         with tempfile.TemporaryDirectory(prefix="capture-", dir=batch.scratch) as private:
             trusted_git = Path(private) / ".git"
             shutil.copytree(workspace / ".git", trusted_git)
@@ -250,17 +388,28 @@ def attempt(case, folder, driver, mode, factory_repo=None, commit=None):
             if (mode == "factory" and records.is_dir()
                     and not records.is_symlink() and not records.parent.is_symlink()):
                 shutil.copytree(records, folder / "factory-runs", symlinks=True)
-            checks = root / "check-evidence"
-            if checks.is_dir() and not checks.is_symlink():
-                shutil.copytree(checks, folder / "public-checks", symlinks=True)
+            public_evidence(root, folder)
+            if settings:
+                evidence = collect_runtime(root, folder, metadata, settings, mode, process)
+                outcome.update(runtime_evidence=evidence, available_usage=evidence["usage"],
+                               cost=evidence["cost"], match_status=evidence["match_status"])
             if process.get("interrupted"):
                 outcome["status"] = "interrupted"
             elif brief_handoff and process["elapsed_seconds"] is None:
                 outcome["errors"].append(process["error"])
             elif process["timed_out"]:
                 outcome["status"] = "timeout"
+                if settings:
+                    try:
+                        late = freeze(workspace, trusted_git, batch.scratch, mode, case.target)
+                        (folder / "late-submission.patch").write_bytes(late)
+                        outcome["late_submission"] = {"path": "late-submission.patch", "sha256": sha256(late),
+                                                      "file_count": pilot.file_count(late)}
+                    except EVALUATION_FAILURES as exc:
+                        outcome["errors"].append(f"Could not capture diagnostic timeout patch: {exc}")
             elif process["exit_code"] != 0:
-                outcome["status"] = "runtime_error"
+                outcome["status"] = ("agent_failure" if settings and outcome["completion_claim"] is False
+                                     else "runtime_error")
                 outcome["errors"].append(process["error"] or "Driver exited unsuccessfully.")
             else:
                 outcome["status"] = "submission_error"
@@ -272,7 +421,10 @@ def attempt(case, folder, driver, mode, factory_repo=None, commit=None):
                     outcome["recovery_workspace"] = recovery.name
                     raise
                 (folder / "submission.patch").write_bytes(patch)
-                write_json(folder / "submission.json", {"case": case.manifest, "sha256": sha256(patch)})
+                submission = {"case": case.manifest, "sha256": sha256(patch)}
+                if settings:
+                    outcome["submission_file_count"] = submission["file_count"] = pilot.file_count(patch)
+                write_json(folder / "submission.json", submission)
                 outcome["status"] = "submitted"
     except EVALUATION_FAILURES as exc:
         outcome["errors"].append(str(exc))
@@ -283,6 +435,10 @@ def attempt(case, folder, driver, mode, factory_repo=None, commit=None):
         outcome["grade_status"] = grading["status"]
         outcome["grade_error"] = grading["error"]
         outcome["criteria"] = grading["criteria"]
+        if settings:
+            outcome["grade_classification"] = grading.get("classification")
+            outcome["group_counts"] = grading.get("group_counts")
+            outcome["grade_timings"] = grading.get("timings")
         outcome["primary_success"] = grading["status"] == "passed" and outcome["rescue"] is False
         outcome["false_completion"] = outcome["completion_claim"] is True and any(
             status == "failed" for status in grading["criteria"].values())
@@ -291,6 +447,23 @@ def attempt(case, folder, driver, mode, factory_repo=None, commit=None):
     ended = time.monotonic()
     outcome.update(start_monotonic=started, end_monotonic=ended,
                    elapsed_seconds=round(ended - started, 3))
+    if settings:
+        process = outcome["process"] or {}
+        solve = process.get("elapsed_seconds")
+        outcome.setdefault("match_status", "unverified")
+        runtime = outcome.get("runtime_evidence") or {}
+        outcome["usage_coverage"] = runtime.get("usage_coverage", "unknown")
+        outcome["cost_coverage"] = runtime.get("cost_coverage", "unknown")
+        timings = outcome.get("grade_timings") or {}
+        outcome["timings"] = {
+            "setup_seconds": round((process.get("start_monotonic") or ended) - started, 3),
+            "solve_seconds": solve,
+            "post_solve_seconds": round(ended - process["end_monotonic"], 3)
+            if process.get("end_monotonic") is not None else None,
+            "total_seconds": outcome["elapsed_seconds"],
+            "grading_setup_seconds": timings.get("setup_seconds"),
+            "grading_seconds": timings.get("grading_seconds"),
+        }
     write_json(folder / "attempt.json", outcome)
     return outcome
 
@@ -325,6 +498,14 @@ def comparison_summary(result):
                   row["rescue"], row["completion_claim"], row["false_completion"],
                   (row["process"] or {}).get("elapsed_seconds"), row["available_usage"], row["cost"])
         lines.append("| " + " | ".join(display(value) for value in values) + " |")
+    if "classification" in result:
+        lines.extend(["", "| Solver | Match | Total (s) | Usage coverage | Cost coverage | Submission files | Passed checks |",
+                      "| --- | --- | ---: | --- | --- | ---: | --- |"])
+        for row in result["attempts"]:
+            values = (solver_label(row), row.get("match_status"), row["elapsed_seconds"],
+                      row.get("usage_coverage"), row.get("cost_coverage"), row.get("submission_file_count"),
+                      row.get("group_counts"))
+            lines.append("| " + " | ".join(display(value) for value in values) + " |")
     for row in result["attempts"]:
         config = row["driver"]
         lines.extend([
@@ -343,13 +524,18 @@ def case_path(value):
     return path.resolve()
 
 
-def case_gate(case, folder, repo, commits):
+def case_gate(case, folder, repo, commits, frozen=None):
     started = time.monotonic()
     result = {"error": None, "exclusion": None, "calibration": None}
     try:
         case.validate_environment(git)
         result["exclusion"] = factory_case_exclusion(case, repo, commits)
-        if not result["exclusion"]:
+        if not result["exclusion"] and frozen:
+            require(pilot.checked_registration(case) and case.manifest == frozen["case"],
+                    "The current case differs from its frozen admission.")
+            results = probe_methods(case, folder / "solver-preflight", repo, commits[0])
+            require(successful_probes(results), "Frozen-case isolation or public check preflight failed.")
+        elif not result["exclusion"]:
             result["calibration"] = calibrate(case, folder / "calibration")
             if not result["calibration"]["passed"]:
                 result["error"] = "Calibration did not observe the required baseline and reference results."
@@ -360,7 +546,7 @@ def case_gate(case, folder, repo, commits):
     return result
 
 
-def dispatch(batch, cases, solvers, jobs, driver, repo, commits):
+def dispatch(batch, cases, solvers, jobs, driver, repo, commits, suite=None):
     pending = deque((index, None) for index, case in enumerate(cases) if case["definition"])
     ready = deque()
 
@@ -370,12 +556,17 @@ def dispatch(batch, cases, solvers, jobs, driver, repo, commits):
             entry = cases[index]
             case, folder = entry["definition"], entry["folder"]
             if solver is None:
+                if suite:
+                    return case_gate(case, folder, repo, commits, suite["cases"][index])
                 return case_gate(case, folder, repo, commits)
             name, mode, commit = solver
+            if suite:
+                return attempt(case, folder / name, driver, mode, repo, commit, suite["settings"])
             return attempt(case, folder / name, driver, mode, repo, commit)
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         active = {}
+        released = suite is None
         try:
             while pending or ready or active:
                 if batch.interrupted:
@@ -397,17 +588,42 @@ def dispatch(batch, cases, solvers, jobs, driver, repo, commits):
                     entry = cases[index]
                     if solver is None:
                         entry["gate"] = result
-                        if result["eligible"]:
+                        if result["eligible"] and not suite:
                             ready.extend((index, item) for item in solvers)
                     else:
                         entry["attempts"][solver[0]] = result
+                if not released and not (pending or active or ready):
+                    released = True
+                    if all(entry["gate"] and entry["gate"]["eligible"] for entry in cases):
+                        ready.extend((index, item) for index in range(len(cases)) for item in solvers)
         except BaseException:
             batch.stopping = True
             batch.stop_workers()
             raise
 
 
-def write_comparisons(batch, cases, solvers):
+def paired_results(attempts):
+    rows = list(attempts.values())
+    matches = {row.get("match_status") for row in rows}
+    match = ("mismatched" if "mismatched" in matches else "matched"
+             if len(rows) == 2 and matches == {"matched"} else "unverified")
+    complete = len(rows) == 2 and all(
+        row["status"] in ("agent_failure", "timeout") or
+        row["status"] == "submitted" and row["grade_status"] in ("failed", "passed")
+        for row in rows
+    )
+    if complete:
+        wins = [row["mode"] for row in rows if row["primary_success"]]
+        delivery = wins[0] + "_win" if len(wins) == 1 else "tie"
+    else:
+        delivery = "incomplete"
+    return {
+        "match_status": match, "delivery_outcome": delivery,
+        "pair_outcome": delivery if match == "matched" else "incomplete",
+    }
+
+
+def write_comparisons(batch, cases, solvers, suite=None):
     entries = []
     for entry in cases:
         folder = entry["folder"]
@@ -439,6 +655,13 @@ def write_comparisons(batch, cases, solvers):
             "gate_interval": {key: gate[key] for key in ("start_monotonic", "end_monotonic")} if gate else None,
             "attempts": [attempts[name] for name, _, _ in solvers if name in attempts],
         }
+        if suite:
+            item = next(item for item in pilot.candidates()[0] if item["id"] == entry["id"])
+            report.update(paired_results(attempts))
+            report["classification"] = {key: item[key] for key in
+                                        ("completeness", "coverage", "coupling", "dependency", "reference_file_count")}
+            if status != "excluded" and report["delivery_outcome"] != "incomplete":
+                status = report["status"] = "graded"
         write_json(folder / "comparison.json", report)
         (folder / "comparison.md").write_text(comparison_summary(report))
         relative = folder.relative_to(batch.folder)
@@ -449,6 +672,9 @@ def write_comparisons(batch, cases, solvers):
             "solvers": [solver_evidence(attempts.get(name), relative, name, mode, commit)
                         for name, mode, commit in solvers],
         })
+        if suite:
+            entries[-1].update({key: report[key] for key in
+                                ("classification", "match_status", "delivery_outcome", "pair_outcome")})
     return entries
 
 
@@ -460,6 +686,9 @@ def solver_evidence(row, relative, name, mode, commit):
         "primary_success": row.get("primary_success"), "cost": row.get("cost"),
         "elapsed_seconds": (row.get("process") or {}).get("elapsed_seconds"),
         "attempt": str(relative / name / "attempt.json") if row else None,
+        **({key: row.get(key) for key in ("match_status", "usage_coverage", "cost_coverage",
+                                        "available_usage", "submission_file_count", "timings", "group_counts")}
+           if "match_status" in row else {}),
     }
 
 
@@ -469,11 +698,34 @@ def write_batch_summary(batch, entries, jobs, source, started, cleanup, error):
         "wall_seconds": round(time.monotonic() - started, 3), "cases": entries,
         "interrupted": bool(batch.interrupted), "error": error, "cleanup": cleanup["status"],
     }
+    scored = any("pair_outcome" in entry for entry in entries)
+    if scored:
+        result["paired_outcomes"] = {
+            name: sum(entry["pair_outcome"] == name for entry in entries)
+            for name in ("factory_win", "standalone_win", "tie", "incomplete")
+        }
     write_json(batch.folder / "batch.json", result)
     lines = ["# Delivery evaluation batch", "",
              f"{jobs if jobs is not None else 'Unknown'} jobs ({source}), {result['wall_seconds']} s wall time", ""]
     if error:
         lines.extend([display(error), ""])
+    if scored:
+        summary = result["paired_outcomes"]
+        lines.extend([
+            f"Model-matched outcomes include {summary['factory_win']} Factory wins, "
+            f"{summary['standalone_win']} standalone wins, {summary['tie']} ties, "
+            f"and {summary['incomplete']} incomplete pairs.", "",
+            "These exploratory results cover public tasks in two projects. A model may already know a "
+            "public task. One pair per case cannot establish a causal or repeatable performance difference.", "",
+            "| Case | Completeness | Coupling | Reference files | Model match | Paired outcome |",
+            "| --- | --- | --- | ---: | --- | --- |",
+        ])
+        for entry in entries:
+            classification = entry["classification"]
+            values = (entry["case_id"], classification["completeness"], classification["coupling"],
+                      classification["reference_file_count"], entry["match_status"], entry["pair_outcome"])
+            lines.append("| " + " | ".join(display(value) for value in values) + " |")
+        lines.append("")
     lines.extend(["| Case | Outcome | Solver | Attempt | Grade | Passed without rescue | Elapsed (s) | Cost |",
                   "| --- | --- | --- | --- | --- | --- | ---: | --- |"])
     for entry in entries:
@@ -488,9 +740,18 @@ def write_batch_summary(batch, entries, jobs, source, started, cleanup, error):
     (batch.folder / "batch.md").write_text("\n".join(lines) + "\n")
 
 
-def compare(batch, selections, driver, repo, revisions, factory_only, jobs):
+def compare(batch, selections, driver, repo, revisions, factory_only, jobs, suite_path=None, runtime_path=None):
     commits = resolve_factories(repo, revisions, factory_only)
     require(driver.is_file() and os.access(driver, os.X_OK), "Driver must be an executable file.")
+    suite = None
+    candidate_ids = {item["id"] for item in pilot.candidates()[0]} if pilot.fixture_path().is_file() else set()
+    if suite_path:
+        require(driver == STOCK_DRIVER and not factory_only and runtime_path,
+                "The scored suite requires the bundled paired driver and a runtime preflight receipt.")
+        suite = pilot.open_freeze(suite_path, commits[0])
+        verify_runtime_preflight(runtime_path, suite)
+        write_json(batch.folder / "freeze.json", suite)
+        selections = [item["case"]["case"] for item in suite["cases"]]
     solvers = [] if factory_only else [("standalone", "standalone", None)]
     solvers.extend((f"factory-{index}", "factory", commit) for index, commit in enumerate(commits, 1))
     parent = batch.folder / "cases"
@@ -504,15 +765,19 @@ def compare(batch, selections, driver, repo, revisions, factory_only, jobs):
             case = Case(case_path(selection))
         except EVALUATION_FAILURES as exc:
             error = str(exc)
-        name = case.id if case else f"case-error-{index}"
+        if not suite:
+            require(not (case and (getattr(case, "scored", False) or case.id in candidate_ids))
+                    and not (Path(selection).parent.name in candidate_ids or selection in candidate_ids),
+                    "A scored case requires comparison with the full frozen suite.")
+        name = case.id if case else selection if suite else f"case-error-{index}"
         require(name not in names, f"Case selected more than once: {name}.")
         names.add(name)
         folder = parent / name
         folder.mkdir()
         cases.append({"id": name, "definition": case, "folder": folder,
                       "error": error, "gate": None, "attempts": {}})
-    dispatch(batch, cases, solvers, jobs, driver, repo, commits)
-    return write_comparisons(batch, cases, solvers)
+    dispatch(batch, cases, solvers, jobs, driver, repo, commits, suite)
+    return write_comparisons(batch, cases, solvers, suite)
 
 
 def write_setup_error(command, folder, error, case):
@@ -542,7 +807,10 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     compare_args = commands.add_parser("compare")
     compare_args.add_argument("paths", nargs="+", help="OUTPUT, or CASE OUTPUT for a single case")
-    compare_args.add_argument("--case", action="append", help="registered case ID or case manifest")
+    selected = compare_args.add_mutually_exclusive_group()
+    selected.add_argument("--case", action="append", help="registered case ID or manifest")
+    selected.add_argument("--suite", type=Path, help="six-case freeze.json")
+    compare_args.add_argument("--runtime-preflight", type=Path, help="runtime-preflight.json for the freeze")
     compare_args.add_argument("--jobs", type=int, help="positive limit for this batch")
     compare_args.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                               help="configuration JSON with the default job limit")
@@ -556,13 +824,28 @@ def main():
         mode.add_argument("output", type=Path)
         if command == "regrade":
             mode.add_argument("submission", type=Path)
+    for command in ("admit", "freeze", "probe-runtime"):
+        mode = commands.add_parser(command)
+        if command == "admit":
+            mode.add_argument("case", help="accepted scored case ID or manifest")
+        mode.add_argument("output", type=Path)
+        mode.add_argument("--factory-repo", type=Path, required=True)
+        mode.add_argument("--factory-revision", required=True)
+        if command == "freeze":
+            mode.add_argument("--admission", action="append", type=Path, required=True)
+            mode.add_argument("--baseline-review", type=Path, required=True)
+            mode.add_argument("--settings", type=Path, required=True)
+        elif command == "probe-runtime":
+            mode.add_argument("--suite", type=Path, required=True)
     commands.add_parser("cleanup").add_argument("output", type=Path)
     args = parser.parse_args()
 
     command = args.command
     if command == "compare":
-        if len(args.paths) != (1 if args.case else 2):
-            compare_args.error("use OUTPUT with at least one --case, or CASE OUTPUT")
+        if len(args.paths) != (1 if args.case or args.suite else 2):
+            compare_args.error("use OUTPUT with --suite or at least one --case, or CASE OUTPUT")
+        if bool(args.suite) != bool(args.runtime_preflight):
+            compare_args.error("--suite and --runtime-preflight must be used together")
         args.output = Path(args.paths[-1])
         selections = args.case or args.paths[:1]
         if args.jobs is not None and args.jobs < 1:
@@ -588,15 +871,38 @@ def main():
                     source = "override" if args.jobs is not None else "configuration"
                     jobs = positive_jobs(args.jobs if args.jobs is not None else read_json(args.config).get("jobs"))
                     entries = compare(batch, selections, args.driver.resolve(), args.factory_repo.resolve(),
-                                      args.factory_revision, args.factory_only, jobs)
+                                      args.factory_revision, args.factory_only, jobs,
+                                      args.suite.resolve() if args.suite else None,
+                                      args.runtime_preflight.resolve() if args.runtime_preflight else None)
                     if any(entry["status"] == "ungraded" or any(
                         row["status"] in ("setup_error", "runtime_error", "submission_error")
                         or row["status"] == "submitted" and row["grade_status"] == "ungraded"
                         for row in entry["solvers"]
                     ) for entry in entries):
                         code = 2
-                    elif any(entry["status"] != "graded" for entry in entries):
+                    elif any(entry["status"] != "graded" or entry.get("pair_outcome") == "incomplete"
+                             for entry in entries):
                         code = 1
+                elif command in ("admit", "freeze", "probe-runtime"):
+                    repo = args.factory_repo.resolve()
+                    commit, = resolve_factories(repo, [args.factory_revision], False)
+                    if command == "admit":
+                        case = Case(case_path(args.case))
+                        code = 0 if admit(case, output, repo, commit)["eligible"] else 1
+                    elif command == "freeze":
+                        definitions = []
+                        for item in pilot.candidates()[0]:
+                            case = Case(case_path(item["id"]))
+                            pilot.checked_registration(case)
+                            case.validate_environment(git)
+                            exclusion = factory_case_exclusion(case, repo, [commit])
+                            require(not exclusion, exclusion)
+                            definitions.append(case)
+                        pilot.create_freeze(output, args.admission, read_json(args.baseline_review),
+                                            read_json(args.settings), commit, definitions)
+                    else:
+                        suite = pilot.open_freeze(args.suite.resolve(), commit)
+                        code = 0 if frozen_runtime_probe(output, suite, repo, commit) else 1
                 else:
                     case = Case(case_path(args.case))
                     case.validate_environment(git)
@@ -608,8 +914,11 @@ def main():
             except EVALUATION_FAILURES as exc:
                 error = str(exc)
                 code = 2
-                if command != "compare":
+                if command in ("calibrate", "regrade"):
                     write_setup_error(command, output, error, case)
+                elif command == "admit":
+                    write_json(output / "admission.json", {"eligible": False, "error": error,
+                                                           "case": case.manifest if case else None})
             finally:
                 cleanup = batch.cleanup()
             if batch.interrupted:

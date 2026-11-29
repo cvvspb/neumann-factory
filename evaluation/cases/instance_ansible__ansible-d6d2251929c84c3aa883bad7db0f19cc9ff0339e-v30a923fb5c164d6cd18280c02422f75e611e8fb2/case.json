@@ -1,0 +1,90 @@
+{
+  "case": "instance_ansible__ansible-d6d2251929c84c3aa883bad7db0f19cc9ff0339e-v30a923fb5c164d6cd18280c02422f75e611e8fb2",
+  "scored": true,
+  "provenance": {
+    "source": "ansible",
+    "task_repository": "https://github.com/scaleapi/SWE-bench_Pro-os",
+    "task_revision": "66f92766bba642462d4bbe5479e83f91f9211862",
+    "task_directory": "v2/tasks/instance_ansible__ansible-d6d2251929c84c3aa883bad7db0f19cc9ff0339e-v30a923fb5c164d6cd18280c02422f75e611e8fb2",
+    "grader_revision": "66f92766bba642462d4bbe5479e83f91f9211862"
+  },
+  "target_repository": "https://github.com/ansible/ansible.git",
+  "target_commit": "02e00aba3fd7b646a4f6d6af72159c2b366536bf",
+  "target_source": "source",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2@sha256:db13e707f0b0835e447f8db514e59def4e92e5c1ff1dad309204ab7347b9d134",
+  "image_id": "sha256:1314daa20b479591337b19c8b027a5b883867f9643cd14aa2eeefde254e0ee62",
+  "image_manifest": {
+    "path": "image-manifest.json",
+    "sha256": "db13e707f0b0835e447f8db514e59def4e92e5c1ff1dad309204ab7347b9d134"
+  },
+  "platform": "linux/amd64",
+  "brief": {
+    "path": "accepted-brief.md",
+    "sha256": "91c82753328427856c5e4ed05bc24f3a9f48880005cae00be2820fec32f29ee8"
+  },
+  "reference_patch": {
+    "path": "reference.patch",
+    "sha256": "cc6a1f3b8e303c5ac259dc513c0d492565a24470867f385709da56af6c6539fc"
+  },
+  "public_check": {
+    "path": "public-check.json",
+    "sha256": "ca12632e03bcaf49bd77ca705b09f093c01dda352f2bbd68cd653f028bc6d990"
+  },
+  "grading": {
+    "contract": 1,
+    "recipe": {
+      "path": "../_upstream/ansible.py",
+      "sha256": "21d76744857d8116aa4f217297749d47043e264db5080ca5d260706e5d1a06ed"
+    },
+    "argv": [
+      "python3",
+      "/case-inputs/recipe"
+    ],
+    "native_replay": {
+      "workspace": "/app",
+      "timeout_seconds": 3000
+    },
+    "inputs": {
+      "tests/config.json": {
+        "path": "tests/config.json",
+        "sha256": "9ec2a5ba8aa39a20270866d7ae49184b7cdf905161823dbaaf88386cdcd5f215"
+      },
+      "tests/parser.py": {
+        "path": "tests/parser.py",
+        "sha256": "0f4ab63305c466c87689bd5d1581f6601666a4175269db58830014464111f761"
+      },
+      "tests/run_script.sh": {
+        "path": "tests/run_script.sh",
+        "sha256": "285a6163b889a7867388525f28f4a8c445f2a9a8adaf7cb7addb8cb7909d3453"
+      },
+      "tests/test.sh": {
+        "path": "tests/test.sh",
+        "sha256": "b6f26eecd87c1696a3702ee115d31f9d42f4704cf2116419cd879f66b60976d0"
+      },
+      "tests/test_patch.patch": {
+        "path": "tests/test_patch.patch",
+        "sha256": "47eb8f7943bae9ff4d48318f1dfd19d98ff05acd4936666327c19489746cfbe6"
+      },
+      "task.toml": {
+        "path": "task.toml",
+        "sha256": "9e348b5bf9d697b53e2a00e919f7a6c35d769c6eebe1ced5df989520d91dedf1"
+      },
+      "solve.sh": {
+        "path": "solution/solve.sh",
+        "sha256": "6d7497394937410135791cc64ba2f32ad48a94daf6308f0f4c64c74d24c50f97"
+      }
+    },
+    "criteria": {
+      "fail_to_pass": [
+        "test/units/executor/test_play_iterator.py::TestPlayIterator::test_play_iterator",
+        "test/units/executor/test_play_iterator.py::TestPlayIterator::test_play_iterator_nested_blocks",
+        "test/units/plugins/strategy/test_linear.py::TestStrategyLinear::test_noop_64999",
+        "test/units/plugins/strategy/test_linear.py::TestStrategyLinear::test_noop"
+      ],
+      "pass_to_pass": [
+        "test/units/executor/test_play_iterator.py::TestPlayIterator::test_host_state",
+        "test/units/executor/test_play_iterator.py::TestPlayIterator::test_play_iterator_add_tasks"
+      ]
+    }
+  }
+}

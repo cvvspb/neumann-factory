@@ -1,0 +1,152 @@
+{
+  "case": "django__django-11400",
+  "scored": true,
+  "provenance": {
+    "source": "django",
+    "task_repository": "https://github.com/SWE-bench/swe-bench-tasks",
+    "task_revision": "3d07b464b7b311a0cbfb5ed5b2d8a3b96f84a33d",
+    "task_directory": "tasks/django__django-11400",
+    "grader_revision": "726c5461e2ef52d83cf1ea2107870a8bb3328d57"
+  },
+  "target_repository": "https://github.com/django/django.git",
+  "target_commit": "1f8382d34d54061eddc41df6994e20ee38c60907",
+  "target_source": "source",
+  "image": "docker.io/swebench/sweb.eval.x86_64.django_1776_django-11400@sha256:d8321ebabb7ba24e7db20275bba97dfd611fb36d078746ff08524b10225ba366",
+  "image_id": "sha256:c0964d6c07074e768902d18bec32c963ac9a19030ea8e055fd2a4bc6f2a0612a",
+  "image_manifest": {
+    "path": "image-manifest.json",
+    "sha256": "d8321ebabb7ba24e7db20275bba97dfd611fb36d078746ff08524b10225ba366"
+  },
+  "platform": "linux/amd64",
+  "brief": {
+    "path": "accepted-brief.md",
+    "sha256": "3add264d5b3fc0e287b7bfe3c5b1179263d4a811de6caeb2a739b918bb049a21"
+  },
+  "reference_patch": {
+    "path": "reference.patch",
+    "sha256": "15eacae4cdbd410dc9d6d210a565aaf1466679c654974c820c81398886c6a21f"
+  },
+  "public_check": {
+    "path": "public-check.json",
+    "sha256": "eeef44fd1da0ec96e8c30ae059b1b08d64accc45b60d60cd54a8b307dea4fe9a"
+  },
+  "grading": {
+    "contract": 1,
+    "recipe": {
+      "path": "../_upstream/django.py",
+      "sha256": "3796378d51c9df43a5959124ed66a18d56b7544ca835044a8b8a5bd5453c2b62"
+    },
+    "argv": [
+      "/opt/miniconda3/bin/python",
+      "/case-inputs/recipe"
+    ],
+    "native_replay": {
+      "workspace": "/testbed",
+      "timeout_seconds": 1800
+    },
+    "inputs": {
+      "eval.sh": {
+        "path": "eval.sh",
+        "sha256": "8d0364700f520a30ca1ed4ea2c6449bc2cd13edefffb0982c2e1c2a3f9c2da9e"
+      },
+      "test.patch": {
+        "path": "test.patch",
+        "sha256": "a2bb4f19da1563005ccec4a3a767d7bb0822ea7044e5da723ff01bb26a1b5d6a"
+      },
+      "tests.json": {
+        "path": "tests.json",
+        "sha256": "e2c23b642a61b2c82213e8568d80adad7d9f2bcf9c200f1140095fab1aaa14d7"
+      },
+      "harness/constants.py": {
+        "path": "../_upstream/django/harness/constants.py",
+        "sha256": "c12fe2671fd8b7d8af8f5c711fceb2ca684254e2c1b4cde448422a44b8d04e35"
+      },
+      "harness/grading.py": {
+        "path": "../_upstream/django/harness/grading.py",
+        "sha256": "88fc500ebaf692a53457149cec24dcf82dfa2d48f98021a894a087d275f61df4"
+      },
+      "harness/log_parsers.py": {
+        "path": "../_upstream/django/harness/log_parsers.py",
+        "sha256": "42f564edfee3c21751739bbf09d60cf3a3ecdc58ac5cf45717dc6b47a85d7459"
+      },
+      "harness/run_evaluation.py": {
+        "path": "../_upstream/django/harness/run_evaluation.py",
+        "sha256": "6959f0b4e4eaf979771f529b88e3e9df1daa7fe86bc4291feec2e7d320bf7f2e"
+      },
+      "harness/LICENSE": {
+        "path": "../_upstream/django/LICENSE",
+        "sha256": "2bd2e08df7147f67a69b42c10efae09bd4bf119df397371036187d5dd1b02f57"
+      }
+    },
+    "criteria": {
+      "fail_to_pass": [
+        "test_get_choices_default_ordering (model_fields.tests.GetChoicesOrderingTests)",
+        "test_get_choices_reverse_related_field_default_ordering (model_fields.tests.GetChoicesOrderingTests)",
+        "RelatedFieldListFilter ordering respects Model.ordering.",
+        "test_relatedfieldlistfilter_reverse_relationships_default_ordering (admin_filters.tests.ListFiltersTests)",
+        "RelatedOnlyFieldListFilter ordering respects Meta.ordering.",
+        "RelatedOnlyFieldListFilter ordering respects ModelAdmin.ordering."
+      ],
+      "pass_to_pass": [
+        "test_choices_and_field_display (model_fields.tests.GetFieldDisplayTests)",
+        "test_empty_iterator_choices (model_fields.tests.GetFieldDisplayTests)",
+        "A translated display value is coerced to str.",
+        "test_iterator_choices (model_fields.tests.GetFieldDisplayTests)",
+        "test_check (model_fields.tests.ChoicesTests)",
+        "test_choices (model_fields.tests.ChoicesTests)",
+        "test_flatchoices (model_fields.tests.ChoicesTests)",
+        "test_formfield (model_fields.tests.ChoicesTests)",
+        "test_invalid_choice (model_fields.tests.ChoicesTests)",
+        "test_blank_in_choices (model_fields.tests.GetChoicesTests)",
+        "test_blank_in_grouped_choices (model_fields.tests.GetChoicesTests)",
+        "test_empty_choices (model_fields.tests.GetChoicesTests)",
+        "test_lazy_strings_not_evaluated (model_fields.tests.GetChoicesTests)",
+        "Can supply a custom choices form class to Field.formfield()",
+        "deconstruct() uses __qualname__ for nested class support.",
+        "Field instances can be pickled.",
+        "test_field_name (model_fields.tests.BasicFieldTests)",
+        "Fields are ordered based on their creation.",
+        "test_field_repr (model_fields.tests.BasicFieldTests)",
+        "__repr__() uses __qualname__ for nested class support.",
+        "test_field_str (model_fields.tests.BasicFieldTests)",
+        "test_field_verbose_name (model_fields.tests.BasicFieldTests)",
+        "Field.formfield() sets disabled for fields with choices.",
+        "test_show_hidden_initial (model_fields.tests.BasicFieldTests)",
+        "test_get_choices (model_fields.tests.GetChoicesOrderingTests)",
+        "test_get_choices_reverse_related_field (model_fields.tests.GetChoicesOrderingTests)",
+        "test_allvaluesfieldlistfilter (admin_filters.tests.ListFiltersTests)",
+        "test_allvaluesfieldlistfilter_custom_qs (admin_filters.tests.ListFiltersTests)",
+        "test_booleanfieldlistfilter (admin_filters.tests.ListFiltersTests)",
+        "test_booleanfieldlistfilter_nullbooleanfield (admin_filters.tests.ListFiltersTests)",
+        "test_booleanfieldlistfilter_tuple (admin_filters.tests.ListFiltersTests)",
+        "test_choicesfieldlistfilter_has_none_choice (admin_filters.tests.ListFiltersTests)",
+        "test_datefieldlistfilter (admin_filters.tests.ListFiltersTests)",
+        "test_datefieldlistfilter_with_time_zone_support (admin_filters.tests.ListFiltersTests)",
+        "Filtering by an invalid value.",
+        "test_fieldlistfilter_underscorelookup_tuple (admin_filters.tests.ListFiltersTests)",
+        "test_filter_with_failing_queryset (admin_filters.tests.ListFiltersTests)",
+        "test_fk_with_to_field (admin_filters.tests.ListFiltersTests)",
+        "test_list_filter_queryset_filtered_by_default (admin_filters.tests.ListFiltersTests)",
+        "test_listfilter_genericrelation (admin_filters.tests.ListFiltersTests)",
+        "test_listfilter_without_title (admin_filters.tests.ListFiltersTests)",
+        "test_lookup_with_dynamic_value (admin_filters.tests.ListFiltersTests)",
+        "test_lookup_with_non_string_value (admin_filters.tests.ListFiltersTests)",
+        "test_lookup_with_non_string_value_underscored (admin_filters.tests.ListFiltersTests)",
+        "test_parameter_ends_with__in__or__isnull (admin_filters.tests.ListFiltersTests)",
+        "test_relatedfieldlistfilter_foreignkey (admin_filters.tests.ListFiltersTests)",
+        "RelatedFieldListFilter ordering respects ModelAdmin.ordering.",
+        "test_relatedfieldlistfilter_foreignkey_ordering_reverse (admin_filters.tests.ListFiltersTests)",
+        "test_relatedfieldlistfilter_manytomany (admin_filters.tests.ListFiltersTests)",
+        "test_relatedfieldlistfilter_reverse_relationships (admin_filters.tests.ListFiltersTests)",
+        "test_relatedonlyfieldlistfilter_foreignkey (admin_filters.tests.ListFiltersTests)",
+        "test_relatedonlyfieldlistfilter_manytomany (admin_filters.tests.ListFiltersTests)",
+        "test_relatedonlyfieldlistfilter_underscorelookup_foreignkey (admin_filters.tests.ListFiltersTests)",
+        "test_simplelistfilter (admin_filters.tests.ListFiltersTests)",
+        "test_simplelistfilter_with_none_returning_lookups (admin_filters.tests.ListFiltersTests)",
+        "test_simplelistfilter_with_queryset_based_lookups (admin_filters.tests.ListFiltersTests)",
+        "test_simplelistfilter_without_parameter (admin_filters.tests.ListFiltersTests)",
+        "test_two_characters_long_field (admin_filters.tests.ListFiltersTests)"
+      ]
+    }
+  }
+}
