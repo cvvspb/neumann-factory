@@ -1,0 +1,181 @@
+{
+  "smoke": {
+    "id": "django__django-12983",
+    "registration": "evaluation/cases/django__django-12983/case.json",
+    "scored": false
+  },
+  "scored_platform": "linux/amd64",
+  "sources": {
+    "django": {
+      "task_repository": "https://github.com/SWE-bench/swe-bench-tasks",
+      "task_revision": "3d07b464b7b311a0cbfb5ed5b2d8a3b96f84a33d",
+      "task_directory": "tasks/{id}",
+      "target_repository": "https://github.com/django/django.git",
+      "brief": "problem_statement.md",
+      "reference_patch": "gold.patch",
+      "expected_tests": "tests.json",
+      "grading_assets": [
+        "eval.sh",
+        "test.patch",
+        "tests.json"
+      ],
+      "grader": {
+        "repository": "https://github.com/SWE-bench/SWE-bench",
+        "release": "v4.1.0",
+        "revision": "726c5461e2ef52d83cf1ea2107870a8bb3328d57",
+        "parser": "parse_log_django",
+        "evaluation": "pass_and_fail"
+      },
+      "workspace": "/testbed"
+    },
+    "ansible": {
+      "task_repository": "https://github.com/scaleapi/SWE-bench_Pro-os",
+      "release": "v2.0.0",
+      "task_revision": "66f92766bba642462d4bbe5479e83f91f9211862",
+      "task_directory": "v2/tasks/{id}",
+      "target_repository": "https://github.com/ansible/ansible.git",
+      "brief": "instruction.md",
+      "reference_patch": "solution/gold_patch.diff",
+      "expected_tests": "tests/config.json",
+      "grading_assets": [
+        "task.toml",
+        "solution/solve.sh",
+        "tests/"
+      ],
+      "grader": {
+        "release": "v2.0.0",
+        "revision": "66f92766bba642462d4bbe5479e83f91f9211862",
+        "verifier": "tests/test.sh"
+      },
+      "workspace": "/app"
+    }
+  },
+  "scored_candidates": [
+    {
+      "id": "django__django-11790",
+      "source": "django",
+      "target_commit": "b1d6b35e146aea83b171c1b921178bbaae2795ed",
+      "image": "docker.io/swebench/sweb.eval.x86_64.django_1776_django-11790@sha256:97132bd9fa42be42add93741520b3e58dbba8a693a209757a18381a31d386ec5",
+      "image_id": "sha256:c91e8e2db24af4206f02c20273e4ed30fa1f88222fe388302b09b8e9672bba25",
+      "sha256": {
+        "brief": "4482bb11e178b43b0d8d59d373ea8ed2631996c27f7ec51d89d65dad47ab37cb",
+        "reference_patch": "45134a10c54998cc6a8454e4a13ecf9366976fe6876aa64ae59317e229304c3a",
+        "expected_tests": "4e8763b8f9301e2cbaa81be81764f7548a7be4f867f1602ca3531f86292351c0"
+      },
+      "required_test_counts": {
+        "fail_to_pass": 2,
+        "pass_to_pass": 77
+      },
+      "completeness": "focused",
+      "coverage": "One rendering guarantee across custom and default username length.",
+      "coupling": "local",
+      "dependency": "AuthenticationForm sets the username widget attribute.",
+      "reference_file_count": 1
+    },
+    {
+      "id": "django__django-13212",
+      "source": "django",
+      "target_commit": "f4e93919e4608cfc50849a1f764fd856e0917401",
+      "image": "docker.io/swebench/sweb.eval.x86_64.django_1776_django-13212@sha256:e227ab2b42f174d78b4281b23e14b13f83ad54953f8215cbc0c622c09a84acb0",
+      "image_id": "sha256:96ec8d3c284106346882f675d94344cc5b5b5f474a987c8aac45c3d9cfa9df4a",
+      "sha256": {
+        "brief": "a79d287e01597f81eca52a95eafec22b22872f3dc0e06b8837a711242627b150",
+        "reference_patch": "e5289566e5f9bfe936d6339b7f2562207ba34f90d3a1f10b2f08194a0e5b5166",
+        "expected_tests": "f102df24fe6a25f55922073a0110a7a5bb063979f4ea40acdce7d57b578e3de0"
+      },
+      "required_test_counts": {
+        "fail_to_pass": 5,
+        "pass_to_pass": 2
+      },
+      "completeness": "broad",
+      "coverage": "Value interpolation covers several validator and form-field types.",
+      "coupling": "shared contract",
+      "dependency": "Validator error parameters must reach form error-message interpolation.",
+      "reference_file_count": 2
+    },
+    {
+      "id": "django__django-11400",
+      "source": "django",
+      "target_commit": "1f8382d34d54061eddc41df6994e20ee38c60907",
+      "image": "docker.io/swebench/sweb.eval.x86_64.django_1776_django-11400@sha256:d8321ebabb7ba24e7db20275bba97dfd611fb36d078746ff08524b10225ba366",
+      "image_id": "sha256:c0964d6c07074e768902d18bec32c963ac9a19030ea8e055fd2a4bc6f2a0612a",
+      "sha256": {
+        "brief": "3add264d5b3fc0e287b7bfe3c5b1179263d4a811de6caeb2a739b918bb049a21",
+        "reference_patch": "15eacae4cdbd410dc9d6d210a565aaf1466679c654974c820c81398886c6a21f",
+        "expected_tests": "e2c23b642a61b2c82213e8568d80adad7d9f2bcf9c200f1140095fab1aaa14d7"
+      },
+      "required_test_counts": {
+        "fail_to_pass": 6,
+        "pass_to_pass": 58
+      },
+      "completeness": "broad",
+      "coverage": "Explicit and default ordering across filters and relationship directions.",
+      "coupling": "integration",
+      "dependency": "Admin filters and forward and reverse ORM choice queries must agree on ordering precedence.",
+      "reference_file_count": 3
+    },
+    {
+      "id": "instance_ansible__ansible-415e08c2970757472314e515cb63a51ad825c45e-v7eee2454f617569fd6889f2211f75bc02a35f9f8",
+      "source": "ansible",
+      "target_commit": "f05bcf569367904985c0e5796a4c14ce0b7d4be9",
+      "image": "ghcr.io/scaleapi/swe-bench_pro-v2@sha256:0e1fa6fb376c695c94bce100d03f97c1a95befaefc546c2a8ac0672b6f1e53cc",
+      "image_id": "sha256:8226dee1dd8981432ef3be6d74429e7fb3ced9d5f287f91e59246bf73805f582",
+      "sha256": {
+        "brief": "7a29fbd4703ce03d775d635444df6cc2a4b40c2c1324e22b5caf672825af2b0a",
+        "reference_patch": "58124936df5f20855a3a257aed9769e09f764f2981c44b754e0246e81bd11df4",
+        "expected_tests": "7d7fc55b9f555191f096f7875e377b6643b6f58859a450b7f5abb1d827f1f2eb"
+      },
+      "required_test_counts": {
+        "fail_to_pass": 9,
+        "pass_to_pass": 2
+      },
+      "completeness": "several",
+      "coverage": "Locale preferences and fallback plus reachability in the packaged module.",
+      "coupling": "shared contract",
+      "dependency": "The locale helper must be reachable through the module utilities import graph used by packaging.",
+      "reference_file_count": 3
+    },
+    {
+      "id": "instance_ansible__ansible-d6d2251929c84c3aa883bad7db0f19cc9ff0339e-v30a923fb5c164d6cd18280c02422f75e611e8fb2",
+      "source": "ansible",
+      "target_commit": "02e00aba3fd7b646a4f6d6af72159c2b366536bf",
+      "image": "ghcr.io/scaleapi/swe-bench_pro-v2@sha256:db13e707f0b0835e447f8db514e59def4e92e5c1ff1dad309204ab7347b9d134",
+      "image_id": "sha256:1314daa20b479591337b19c8b027a5b883867f9643cd14aa2eeefde254e0ee62",
+      "sha256": {
+        "brief": "91c82753328427856c5e4ed05bc24f3a9f48880005cae00be2820fec32f29ee8",
+        "reference_patch": "cc6a1f3b8e303c5ac259dc513c0d492565a24470867f385709da56af6c6539fc",
+        "expected_tests": "9ec2a5ba8aa39a20270866d7ae49184b7cdf905161823dbaaf88386cdcd5f215"
+      },
+      "required_test_counts": {
+        "fail_to_pass": 4,
+        "pass_to_pass": 2
+      },
+      "completeness": "broad",
+      "coverage": "Handler flushes, phase transitions, failed hosts and rescue ordering.",
+      "coupling": "integration",
+      "dependency": "The play iterator and linear strategy must agree about progression and runnable hosts.",
+      "reference_file_count": 4
+    },
+    {
+      "id": "instance_ansible__ansible-f8ef34672b961a95ec7282643679492862c688ec-vba6da65a0f3baefda7a058ebbd0a8dcafb8512f5",
+      "source": "ansible",
+      "target_commit": "e889b1063f60f6b99f5d031f7e903f7be5f58900",
+      "image": "ghcr.io/scaleapi/swe-bench_pro-v2@sha256:78552f15c18c2d9f7090b715d378b5af763c67ac9edb4c2f91dce0ad27685320",
+      "image_id": "sha256:a3cd941226b96b38ddf15052c0a24a9939037017419112eb70907514d108dd00",
+      "sha256": {
+        "brief": "d5c7c122d2df52ca4ad2627ceec16803463867e47bd5188e18a3153ff8eb70f2",
+        "reference_patch": "ec15ab6ffa228e22fb656d1a91873c176db4ff97d6b22073553cc2321cba8345",
+        "expected_tests": "bc4590012c5e3a3a184bbb9ba974ab892bbdad09c43d7156c6dd40c524d5067c"
+      },
+      "required_test_counts": {
+        "fail_to_pass": 3,
+        "pass_to_pass": 71
+      },
+      "completeness": "broad",
+      "coverage": "Mutable error context, lazy formatting, task loading and vault propagation.",
+      "coupling": "integration",
+      "dependency": "YAML objects must survive error rethrows and pass through encrypted scalars to the vault.",
+      "reference_file_count": 7
+    }
+  ]
+}
