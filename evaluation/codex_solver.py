@@ -409,22 +409,28 @@ def private_runtime(args, settings):
 
 def runtime_probe_prompt(args, probe):
     command = f"python3 {shlex.quote(str(probe))}"
-    execute = (
-        f"Execute {command} exactly once in the provided checkout. "
-        "With the exec wrapper, call "
-        f"text(await tools.exec_command({{cmd:{json.dumps(command)},yield_time_ms:10000}})); "
-        "If it yields a session_id, poll that ID in a separate call using "
-        'text(await tools.write_stdin({session_id:ID,chars:"",yield_time_ms:5000})); '
-        "Substitute the returned integer for ID. Repeat empty polls until the result has an exit code. "
-        "When using a direct shell tool, run the exact command there. "
-        "The command verifies host isolation and runs the public relay. Do not change target files. "
+    script = (
+        "This is a runtime preflight.\n\n"
+        "Probe assignment\n"
+        f"As your first tool call, execute {command} exactly once in the provided checkout. "
+        "Use a dedicated shell invocation. When using a direct shell tool, run only the exact command there "
+        "and wait for the raw terminal output.\n"
+        "When using the exec wrapper, submit only this literal JavaScript to emit the raw tool result:\n"
+        f"text(await tools.exec_command({{cmd:{json.dumps(command)},yield_time_ms:10000}}));\n"
+        "If the wrapper returns a session_id, substitute the returned integer for ID and submit only this "
+        "empty poll in a separate tool call:\n"
+        'text(await tools.write_stdin({session_id:ID,chars:"",yield_time_ms:5000}));\n'
+        "Repeat empty polls in separate calls until the raw shell result contains an exit code. "
+        "The command verifies host isolation and runs the public relay. Do not change target files.\n"
+        "End probe assignment\n\n"
     )
-    script = "This is a runtime preflight. " + execute
     if args.mode == "factory":
         script += (
-            "Use the native spawn_agent tool with fresh context (fork_context=false) to dispatch "
-            "four workers with agent_type builder, verifier, observer, and a second distinct builder. "
-            "Pass the preceding probe instructions verbatim to each worker as its single assignment. "
+            "Coordinator instructions\n"
+            "Run the probe assignment yourself and wait for the raw terminal result before launching any workers. "
+            "Use the native spawn_agent tool in separate calls with fresh context (fork_context=false) "
+            "to dispatch four workers with agent_type builder, verifier, observer, and a second distinct builder. "
+            "Give each worker only the text between the probe assignment markers, verbatim. "
             "Wait for every worker to finish. "
         )
     return script + "Then return a completion claim and a one-line probe summary.\n"

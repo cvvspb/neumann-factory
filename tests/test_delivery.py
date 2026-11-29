@@ -500,6 +500,7 @@ else:
             import json
             import os
             from pathlib import Path
+            import shlex
             import sys
 
             if sys.argv[1:] == ["--version"]:
@@ -527,8 +528,23 @@ else:
             result = Path(option("--output-last-message"))
             transport = result.parent / "test-command"
             if "This is a runtime preflight." in brief:
-                assert str(transport / "probe.py") in brief
-                assert "agent_type builder, verifier, observer" in brief
+                _, assignment = brief.split("\\nProbe assignment\\n")
+                assignment, coordinator = assignment.split("\\nEnd probe assignment\\n")
+                command = "python3 " + shlex.quote(str(transport / "probe.py"))
+                assert f"As your first tool call, execute {command} exactly once" in assignment
+                assert "Use a dedicated shell invocation." in assignment
+                assert "submit only this literal JavaScript to emit the raw tool result" in assignment
+                wrapper = "text(await tools.exec_command({cmd:" + json.dumps(command) + ",yield_time_ms:10000}));"
+                assert wrapper in assignment.splitlines()
+                poll = 'text(await tools.write_stdin({session_id:ID,chars:"",yield_time_ms:5000}));'
+                assert poll in assignment.splitlines()
+                assert "Repeat empty polls in separate calls until the raw shell result contains an exit code." in assignment
+                assert coordinator.index("wait for the raw terminal result before launching any workers") < coordinator.index(
+                    "native spawn_agent tool in separate calls"
+                )
+                assert "agent_type builder, verifier, observer" in coordinator
+                assert "only the text between the probe assignment markers, verbatim" in coordinator
+                assert "spawn_agent" not in assignment
             else:
                 assert "configured native agent_type" in brief
                 for flag, filename in [("--role-overrides", "role-overrides.json"),
