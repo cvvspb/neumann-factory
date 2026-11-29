@@ -8,7 +8,7 @@
 - [x] 2.1 Apply the settings through existing peer-chat, automated Coordinator and worker launch paths. Document manual launch and recovery after a rejected pinned selection. Exercise both user-confirmed adoption of an already-open Coordinator and fresh launch when a setting cannot be confirmed.
 - [x] 2.2 Record requested and observed settings in the local session evidence. Exercise the shipped Codex and Claude Code selections, a caller runtime override, lower-layer settings and rejected or incomplete launch choices. Check matching observations, a reported mismatch and missing effort evidence.
 - [x] 2.3 In the Coordinator instructions, use the existing Claude launcher with the saved settings. Check the exact model and effort arguments with a fixture and demonstrate a live Codex-to-Claude Verifier dispatch through the existing capture path.
-- [ ] 2.4 Verify the agreed scenarios with strict OpenSpec validation and the helper suite. Record real peer-chat, automated Coordinator and worker demonstrations separately from fixture checks.
+- [x] 2.4 Verify the agreed scenarios with strict OpenSpec validation and the helper suite. Record real peer-chat, automated Coordinator and worker demonstrations separately from fixture checks.
 
 ## Delivery evidence
 
@@ -23,14 +23,17 @@ validation and the project Git check are captured separately.
 
 ### Live sessions
 
-The 29 November 2026 demonstrations used Factory revision `6263eec`. Local
+The 29 November 2026 automated and worker demonstrations used Factory
+revision `6263eec`. The fresh peer demonstration used `ae6fb3e`. Local
 captures are in the delivery run's `artifacts/role-settings-live/`.
 
 - The actual Codex Desktop peer Coordinator supplied host observations of
   `gpt-6.2-sol` at `high` to the new already-open check in
   `peer-saved-settings`. The peer chat had opened before this implementation.
-  A fresh peer launch with the pre-launch selection still needs its own
-  capture.
+- A fresh Codex Desktop peer opened with `gpt-6.2-sol` at `medium` from
+  a pre-launch selection. The host observed both settings and the
+  Coordinator saved the same choices in `fresh-peer-saved-settings`.
+  The launch receipt, turn and run record identify the same session.
 - The same Coordinator read the saved Verifier selection and dispatched
   `capture-claude --role verifier --model claude-opus-5-5 --effort high`.
   Claude Code reported `claude-opus-5-5` and omitted effective effort. The
