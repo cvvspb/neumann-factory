@@ -2,18 +2,30 @@
 
 from collections import Counter
 import json
+from pathlib import Path
+import re
 import shlex
 import shutil
 import uuid
 
 if __package__:
     from .grading import sha256
+    from .runner_resources import require
 else:
     from grading import sha256
+    from runner_resources import require
 
 
 NATIVE_ROLES = ("builder", "verifier", "observer")
 REQUIRED_TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens")
+PUBLIC_REQUEST = "evaluation:public-check-request:"
+PUBLIC_ISOLATION = "evaluation:public-isolation-ok"
+PUBLIC_RELAY_SCRIPT = (
+    'for path in /app/.git /testbed/.git /case-inputs /case-evidence /submission.patch '
+    '/target-source /tests/test_patch.patch /logs/verifier/output.json; do '
+    'test ! -e "$path" || { echo "Private grader path exposed: $path"; exit 125; }; done; '
+    f'echo {PUBLIC_ISOLATION}; exec "$@"'
+)
 
 
 def token_usage(value):
@@ -34,16 +46,50 @@ def is_probe_command(body, probe):
     return argv == ["python3", str(probe)]
 
 
+def session_id(value):
+    if isinstance(value, str):
+        try:
+            return str(uuid.UUID(value))
+        except ValueError:
+            pass
+    return None
+
+
+def spawn_outcome(output):
+    try:
+        value = json.loads(output)
+    except ValueError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    if "agent_id" in value or "thread_id" in value:
+        child = session_id(value.get("agent_id", value.get("thread_id")))
+        if "agent_id" in value and "thread_id" in value and session_id(value["thread_id"]) != child:
+            return None
+        return ("session_id", child) if child else None
+    task = value.get("task_name")
+    if isinstance(task, str) and re.fullmatch(r"/root(?:/[A-Za-z0-9_-]+)+", task):
+        return "agent_path", task
+    if isinstance(value.get("error"), str) and value["error"].strip() and "task_name" not in value:
+        return "error", None
+    return None
+
+
 def inspect_rollout(path, nonce, probe):
-    result = {"session_id": None, "parent_session_id": None, "role": None, "runtime": None,
+    result = {"session_id": None, "parent_session_id": None, "agent_path": None,
+              "role": None, "runtime": None,
               "applied": [], "usage": None, "completed": False, "probe_passed": False,
+              "public_check_request": None,
               "parse_error": False, "expected_children": 0, "expected_child_ids": [],
+              "expected_child_paths": [],
               "unresolved_spawn_calls": 0}
     open_turns = set()
     work = False
     spawn_calls = set()
-    answered_spawn_calls = set()
+    spawn_results = {}
     probe_calls = set()
+    probe_requests = []
+    metadata_seen = False
     for line in path.read_bytes().splitlines():
         try:
             event = json.loads(line)
@@ -57,21 +103,30 @@ def inspect_rollout(path, nonce, probe):
         if kind == "session_meta":
             source = body.get("source")
             native = source.get("subagent") if isinstance(source, dict) else None
-            spawn = native.get("thread_spawn", {}) if isinstance(native, dict) else {}
-            result.update(session_id=body.get("id"), runtime=body.get("cli_version"),
-                          parent_session_id=body.get("parent_thread_id") or spawn.get("parent_thread_id"),
-                          role=body.get("agent_role") or spawn.get("agent_role"))
+            spawn = native.get("thread_spawn") if isinstance(native, dict) else None
+            spawn = spawn if isinstance(spawn, dict) else {}
+            parent = body.get("parent_thread_id") or spawn.get("parent_thread_id")
+            own = session_id(body.get("id"))
+            linked_parent = session_id(parent)
+            if metadata_seen or own is None or parent is not None and linked_parent is None:
+                result["parse_error"] = True
+            metadata_seen = True
+            role = body.get("agent_role") or spawn.get("agent_role")
+            result.update(session_id=own, runtime=body.get("cli_version"),
+                          parent_session_id=linked_parent, agent_path=spawn.get("agent_path"),
+                          role=role if isinstance(role, str) else None)
         elif kind == "turn_context":
             settings = {"model": body.get("model"), "effort": body.get("effort")}
             if settings not in result["applied"]:
                 result["applied"].append(settings)
         elif kind == "event_msg":
             event_type = body.get("type")
-            if event_type in ("task_started", "turn_started"):
+            turn_id = body.get("turn_id")
+            if event_type in ("task_started", "turn_started") and isinstance(turn_id, str) and turn_id:
                 work = True
-                open_turns.add(body.get("turn_id"))
-            elif event_type in ("task_complete", "turn_complete", "turn_aborted"):
-                open_turns.discard(body.get("turn_id"))
+                open_turns.add(turn_id)
+            elif event_type in ("task_complete", "turn_complete", "turn_aborted") and isinstance(turn_id, str):
+                open_turns.discard(turn_id)
             elif event_type == "token_count" and isinstance(body.get("info"), dict):
                 usage = token_usage(body["info"].get("total_token_usage"))
                 if usage is not None:
@@ -79,7 +134,11 @@ def inspect_rollout(path, nonce, probe):
         elif kind == "response_item":
             event_type = body.get("type")
             call = body.get("call_id")
-            if event_type in ("function_call", "custom_tool_call") and call:
+            if not isinstance(call, str) or not call:
+                if body.get("name") == "spawn_agent":
+                    result["parse_error"] = True
+                continue
+            if event_type in ("function_call", "custom_tool_call"):
                 if body.get("name") == "spawn_agent":
                     spawn_calls.add(call)
                 if nonce and body.get("name") in ("exec_command", "shell", "shell_command") and is_probe_command(body, probe):
@@ -87,23 +146,22 @@ def inspect_rollout(path, nonce, probe):
             elif event_type in ("function_call_output", "custom_tool_call_output"):
                 output = body.get("output")
                 if isinstance(output, str):
-                    if call in probe_calls and "evaluation:runtime-probe:" + nonce in output:
-                        result["probe_passed"] = True
+                    if call in probe_calls:
+                        lines = output.splitlines()
+                        requests = [line.removeprefix(PUBLIC_REQUEST) for line in lines
+                                    if line.startswith(PUBLIC_REQUEST)]
+                        if ("evaluation:runtime-probe:" + nonce in lines and PUBLIC_ISOLATION in lines
+                                and len(requests) == 1 and re.fullmatch(r"[0-9a-f]{32}", requests[0])):
+                            probe_requests.append(requests[0])
                     if call in spawn_calls:
-                        answered_spawn_calls.add(call)
-                        try:
-                            child = json.loads(output)
-                        except ValueError:
-                            child = None
-                        if isinstance(child, dict) and any(child.get(key) for key in ("agent_id", "task_name", "thread_id")):
-                            result["expected_children"] += 1
-                            child_id = child.get("agent_id") or child.get("thread_id")
-                            if child_id:
-                                try:
-                                    result["expected_child_ids"].append(str(uuid.UUID(child_id)))
-                                except (AttributeError, TypeError, ValueError):
-                                    pass
-    result["unresolved_spawn_calls"] = len(spawn_calls - answered_spawn_calls)
+                        spawn_results[call] = None if call in spawn_results else spawn_outcome(output)
+    for kind, child in filter(None, spawn_results.values()):
+        if kind != "error":
+            result["expected_children"] += 1
+            result["expected_child_ids" if kind == "session_id" else "expected_child_paths"].append(child)
+    result["unresolved_spawn_calls"] = sum(spawn_results.get(call) is None for call in spawn_calls)
+    if len(probe_requests) == 1:
+        result.update(probe_passed=True, public_check_request=probe_requests[0])
     result["completed"] = work and not open_turns
     return result
 
@@ -139,29 +197,60 @@ def collect_runtime(root, folder, metadata, settings, mode, process):
             record = inspect_rollout(saved, metadata.get("probe_nonce"), root / "test-command" / "probe.py")
             records.append(record | {"rollout": str(saved.relative_to(folder)),
                                      "sha256": sha256(saved.read_bytes())})
-    root_id = metadata.get("session_id")
+    return summarize_runtime(records, metadata, settings, mode, process)
+
+
+def verify_runtime_records(folder, saved, metadata, settings, mode, process, attempt_root):
+    paths = sorted((folder / "runtime-records").glob("*.jsonl"))
+    require(paths and all(path.is_file() and not path.is_symlink() for path in paths),
+            f"{mode} runtime preflight is missing its saved rollouts.")
+    probe = Path(attempt_root) / "test-command" / "probe.py"
+    records = [inspect_rollout(path, metadata.get("probe_nonce"), probe)
+               | {"rollout": str(path.relative_to(folder)), "sha256": sha256(path.read_bytes())}
+               for path in paths]
+    observed = summarize_runtime(records, metadata, settings, mode, process)
+    require(observed == saved and evidence_ready(observed, mode),
+            f"{mode} runtime rollouts do not establish linked sessions, settings, usage and isolated probes.")
+    return observed
+
+
+def linked_children(record, children):
+    ids = {child["session_id"] for child in children}
+    by_path = {}
+    for child in children:
+        path = child["agent_path"]
+        if isinstance(path, str):
+            by_path.setdefault(path, []).append(child["session_id"])
+    paths = record["expected_child_paths"]
+    if any(len(by_path.get(path, ())) != 1 for path in paths):
+        return False
+    linked = set(record["expected_child_ids"]) | {by_path[path][0] for path in paths}
+    return len(linked) == record["expected_children"] and linked <= ids
+
+
+def summarize_runtime(records, metadata, settings, mode, process):
+    root_id = session_id(metadata.get("session_id"))
     ids = [record["session_id"] for record in records]
     known = set(ids)
     children = {}
     for record in records:
-        children.setdefault(record["parent_session_id"], set()).add(record["session_id"])
+        children.setdefault(record["parent_session_id"], []).append(record)
     reached = set()
     pending = [root_id] if root_id else []
     while pending:
         current = pending.pop()
         if current not in reached:
             reached.add(current)
-            pending.extend(children.get(current, ()))
-    inventory = bool(root_id and reached == known and len(known) == len(records)
-                     and children.get(None) == {root_id})
+            pending.extend(child["session_id"] for child in children.get(current, ()))
+    inventory = bool(root_id and None not in known and reached == known and len(known) == len(records)
+                     and [child["session_id"] for child in children.get(None, ())] == [root_id])
     inventory = inventory and all(
         not record["parse_error"] and not record["unresolved_spawn_calls"]
-        and len(actual := children.get(record["session_id"], set())) >= record["expected_children"]
-        and set(record["expected_child_ids"]) <= actual
+        and linked_children(record, children.get(record["session_id"], ()))
         for record in records
     )
-    complete_process = process.get("exit_code") == 0 and not any(
-        process.get(key) for key in ("timed_out", "interrupted")
+    complete_process = type(process.get("exit_code")) is int and process["exit_code"] == 0 and not any(
+        process.get(key) for key in ("timed_out", "interrupted", "error")
     )
     if not complete_process:
         inventory = False
@@ -216,8 +305,10 @@ def collect_runtime(root, folder, metadata, settings, mode, process):
 
 def evidence_ready(evidence, mode):
     sessions = evidence["sessions"]
-    if (evidence["match_status"] != "matched" or evidence["usage_coverage"] != "whole_attempt"
-            or not all(record["probe_passed"] for record in sessions)):
+    requests = {record["public_check_request"] for record in sessions}
+    if (evidence["match_status"] != "matched" or not evidence["inventory_complete"]
+            or evidence["usage_coverage"] != "whole_attempt" or None in requests
+            or len(requests) != len(sessions) or not all(record["probe_passed"] for record in sessions)):
         return False
     if mode == "standalone":
         return len(sessions) == 1

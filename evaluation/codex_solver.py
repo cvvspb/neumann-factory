@@ -17,11 +17,11 @@ import uuid
 
 if __package__:
     from .pilot import SETTINGS_ENV
-    from .runtime_evidence import NATIVE_ROLES
+    from .runtime_evidence import NATIVE_ROLES, PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST
     from .runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 else:
     from pilot import SETTINGS_ENV
-    from runtime_evidence import NATIVE_ROLES
+    from runtime_evidence import NATIVE_ROLES, PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST
     from runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 
 
@@ -43,6 +43,8 @@ if not result.exists():
     sys.exit("Target check did not return.")
 output = json.loads(result.read_text())
 print(output["output"], end="")
+if sys.argv[1:] == ["--report-request"]:
+    print("\\n" + """ + repr(PUBLIC_REQUEST) + """ + key)
 sys.exit(output["status"])
 """
 
@@ -97,10 +99,7 @@ class TargetChecks:
             command.extend([
                 "--tmpfs", "/app", "--tmpfs", "/testbed", "--entrypoint", "/bin/sh", self.image,
                 "-eu", "-c",
-                'for path in /app/.git /testbed/.git /case-inputs /case-evidence /submission.patch '
-                '/target-source /tests/test_patch.patch /logs/verifier/output.json; do '
-                'test ! -e "$path" || { echo "Private grader path exposed: $path"; exit 125; }; done; '
-                'echo evaluation:public-isolation-ok; exec "$@"',
+                PUBLIC_RELAY_SCRIPT,
                 "public-check", self.entrypoint, *self.check_args,
             ])
         else:
@@ -269,6 +268,7 @@ def scored_probe(args, checks):
     config = read_json(args.probe_config)
     probe = checks.root / "probe.py"
     nonce = uuid.uuid4().hex
+    relay_args = ["--report-request"] if args.runtime_preflight else []
     probe.write_text("""import errno
 from pathlib import Path
 import socket
@@ -304,7 +304,7 @@ if config.get("factory"):
     for oid in config["private_objects"]:
         if git("cat-file", "-e", oid).returncode == 0:
             raise SystemExit(f"Private Git object readable: {oid}")
-subprocess.run([sys.executable, str(Path(__file__).with_name("run.py"))], check=True)
+subprocess.run([sys.executable, str(Path(__file__).with_name("run.py")), *""" + repr(relay_args) + """], check=True)
 print("evaluation:runtime-probe:" + """ + repr(nonce) + """)
 """)
     return probe, nonce

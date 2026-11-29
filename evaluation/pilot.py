@@ -1,24 +1,31 @@
 """Admission and freeze receipts for the accepted six-case comparison."""
 
 import ast
+from enum import Enum
 import json
 from pathlib import Path
 import math
 import re
 import shutil
+from typing import Any
 
 if __package__:
-    from .grading import identity_digest, sha256
+    from .cases._upstream.django import named_failures
+    from .grading import Case, identity_digest, observations, result_status, sha256
     from .runner_resources import SETUP_SECONDS, read_json, require, run, write_json
+    from .runtime_evidence import PUBLIC_ISOLATION, PUBLIC_RELAY_SCRIPT
 else:
-    from grading import identity_digest, sha256
+    from cases._upstream.django import named_failures
+    from grading import Case, identity_digest, observations, result_status, sha256
     from runner_resources import SETUP_SECONDS, read_json, require, run, write_json
+    from runtime_evidence import PUBLIC_ISOLATION, PUBLIC_RELAY_SCRIPT
 
 
 EVALUATION = Path(__file__).resolve().parent
 FIXTURES = EVALUATION.parent / "openspec/changes/extend-delivery-evaluation-pilot/fixtures.json"
 SUITE_SIZE = 6
 SETTINGS_ENV = "NEUMANN_EVAL_FROZEN_SETTINGS"
+SOLVER_MODES = ("standalone", "factory")
 
 
 def checked(argv):
@@ -159,9 +166,259 @@ def runner_pins():
     return {name: sha256((EVALUATION / name).read_bytes()) for name in names}
 
 
+def required_file(folder, relative, *, nonempty=True):
+    path = folder / relative
+    require(path.is_file() and path.resolve() == folder.resolve() / relative
+            and (not nonempty or path.stat().st_size), f"Missing or invalid evaluation evidence: {path}")
+    return path
+
+
+def nonnegative(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def process_argv(record, context):
+    require(isinstance(record, dict) and type(record.get("exit_code")) is int
+            and record["exit_code"] == 0 and record.get("timed_out") is False
+            and not record.get("error") and not record.get("interrupted")
+            and nonnegative(record.get("elapsed_seconds")),
+            f"{context} did not record a successful process with elapsed time.")
+    argv = record.get("argv")
+    require(isinstance(argv, list) and argv and all(isinstance(arg, str) for arg in argv),
+            f"{context} did not record its command arguments.")
+    return argv
+
+
+def flag_value(argv, flag):
+    if flag in argv and argv.index(flag) + 1 < len(argv):
+        return argv[argv.index(flag) + 1]
+    return None
+
+
+def docker_pins(argv, case):
+    return (argv[:2] == ["docker", "run"] and flag_value(argv, "--platform") == case["platform"]
+            and flag_value(argv, "--network") == "none" and case["image_pin"] in argv)
+
+
+def django_results(case, raw, report, evidence, resolved):
+    scope = {"Any": Any, "Enum": Enum, "re": re, "TestSpec": object}
+    definitions = []
+    for file, required in (
+        ("constants.py", {"EvalType", "ResolvedStatus", "TestStatus", "FAIL_TO_PASS", "PASS_TO_PASS",
+                          "FAIL_TO_FAIL", "PASS_TO_FAIL", "START_TEST_OUTPUT", "END_TEST_OUTPUT"}),
+        ("log_parsers.py", {"parse_log_django"}),
+        ("grading.py", {"test_passed", "test_failed", "get_eval_tests_report", "compute_fail_to_pass",
+                        "compute_pass_to_pass", "get_resolution_status"}),
+    ):
+        for node in ast.parse(case.inputs["harness/" + file]).body:
+            name = getattr(node, "name", None)
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                name = getattr(node.targets[0], "id", None)
+            if name in required:
+                definitions.append(node)
+    exec(compile(ast.Module(body=definitions, type_ignores=[]), "<pinned Django parser>", "exec"), scope)
+    _, begin, after = raw.partition(scope["START_TEST_OUTPUT"])
+    tests, end, _ = after.partition(scope["END_TEST_OUTPUT"])
+    require(begin and end and evidence.get("exit_code") == report.get("exit_code") == 0,
+            f"{case.id} replay lacks complete Django test output.")
+    parser = scope["parse_log_django"]
+    statuses = parser(tests, None) or parser(raw, None)
+    failures = named_failures(tests, case.checks)
+    groups = scope["get_eval_tests_report"](statuses, json.loads(case.inputs["tests.json"]))
+    resolution = scope["get_resolution_status"](groups)
+    require(statuses == report.get("status_map") and failures == report.get("named_failure_headers")
+            and evidence["commands"] == report.get("commands") and groups == report.get("reports")
+            and resolution == report.get("resolution")
+            and (resolution == scope["ResolvedStatus"].FULL.value) is resolved,
+            f"{case.id} Django verdict disagrees with the captured test output.")
+    return statuses, failures
+
+
+def ansible_results(case, folder, raw, evidence, resolved):
+    verifier = "upstream/verifier/"
+    parsed = read_json(required_file(folder, verifier + "output.json"))
+    reward = required_file(folder, verifier + "reward.txt").read_text().strip()
+    required_file(folder, verifier + "run-script-stdout.txt")
+    required_file(folder, verifier + "run-script-stderr.txt", nonempty=False)
+    rows = parsed.get("tests")
+    verdict = "PASSED" if resolved else "FAILED"
+    require(evidence.get("verifier") == "upstream/verifier" and reward == ("1" if resolved else "0")
+            and type(evidence.get("exit_code")) is int and evidence["exit_code"] == (0 if resolved else 1)
+            and [line for line in raw.splitlines() if line.startswith("RESULT: ")] == ["RESULT: " + verdict]
+            and isinstance(rows, list)
+            and all(isinstance(row, dict) and isinstance(row.get("name"), str)
+                    and isinstance(row.get("status"), str) for row in rows),
+            f"{case.id} Ansible replay lacks a consistent verifier verdict and named results.")
+    return {row["name"]: row["status"] for row in rows}, {}
+
+
+def replay_vector(folder, case, manifest, resolved):
+    replay = "reference" if resolved else "baseline"
+    context = f"{case.id} {replay} replay"
+    grade = read_json(required_file(folder, "grade.json"))
+    status = "passed" if resolved else "failed"
+    submission = sha256(case.reference if resolved else b"")
+    require(grade.get("case") == manifest and grade.get("submission_sha256") == submission
+            and grade.get("classification") == grade.get("status") == status
+            and grade.get("upstream_resolved") is resolved and grade.get("error") is None,
+            f"{context} has a stale case, patch or upstream outcome.")
+    process = grade.get("process")
+    argv = process_argv(process, context)
+    native_args = [case.native["workspace"], case.target, *case.recipe_argv]
+    require(docker_pins(argv, manifest) and argv[-len(native_args) - 1:] == ["delivery-evaluation", *native_args],
+            f"{context} command did not use the pinned grader, image and base.")
+    stdout = required_file(folder, "grader.stdout").read_text(errors="replace")
+    required_file(folder, "grader.stderr", nonempty=False)
+    checks, error, record = observations(stdout, case.checks, native=True)
+    evidence = grade.get("upstream_evidence")
+    timings = grade.get("timings")
+    elapsed = record.get("grading_seconds")
+    total = process["elapsed_seconds"]
+    require("evaluation:setup-ready" in stdout.splitlines() and error is None
+            and record.get("upstream_resolved") is resolved and not record.get("candidate_rejected")
+            and isinstance(evidence, dict) and record.get("evidence") == evidence
+            and checks == grade.get("checks") and checks.keys() == set(case.checks)
+            and nonnegative(elapsed) and elapsed <= total + 0.001
+            and timings == {"setup_seconds": round(max(0, total - elapsed), 3),
+                            "grading_seconds": round(elapsed, 3)},
+            f"{context} is missing recorded named observations, upstream verdict or timings.")
+    commands = evidence.get("commands")
+    is_django = case.native["workspace"] == "/testbed"
+    test_command = ["/bin/bash", "/case-inputs/eval.sh" if is_django else "/tests/test.sh"]
+    require(isinstance(commands, list) and bool(commands) and commands[-1] == test_command
+            and all(isinstance(cmd, list) and "/submission.patch" in cmd for cmd in commands[:-1])
+            and (len(commands) > 1) is resolved and evidence.get("output") == "upstream/test-output.txt",
+            f"{context} did not record the expected patch replay and upstream command.")
+    if resolved:
+        required_file(folder, "upstream/patch-apply.txt")
+    raw = required_file(folder, evidence["output"]).read_text(errors="replace")
+    if is_django:
+        require(evidence.get("report") == "upstream/report.json", f"{context} did not record a Django report.")
+        report = read_json(required_file(folder, evidence["report"]))
+        statuses, failures = django_results(case, raw, report, evidence, resolved)
+        check_source = evidence["output"]
+    else:
+        statuses, failures = ansible_results(case, folder, raw, evidence, resolved)
+        check_source = "upstream/verifier/output.json"
+    vector = {}
+    for name, observed in checks.items():
+        upstream = statuses.get(name)
+        status = "failed" if name in failures else {"PASSED": "passed", "FAILED": "failed"}.get(upstream)
+        require(status is not None and observed.get("executed") is True and observed.get("status") == status
+                and observed.get("upstream_status") == upstream and observed.get("evidence") == check_source
+                and observed.get("unittest_result") == failures.get(name),
+                f"{context} lacks raw execution evidence for {name}.")
+        vector[name] = status
+    groups = {group: result_status([vector[name] for name in names]) for group, names in case.criteria.items()}
+    require(grade.get("criteria") == groups, f"{context} criteria disagree with the named results.")
+    return vector, timings
+
+
+def saved_solver_probe(folder, case, manifest, runtime, mode, *, native=False):
+    context = f"{case.id} {mode} preflight"
+    result = read_json(required_file(folder, "preflight.json"))
+    prepared = read_json(required_file(folder, "prepare.json"))
+    prepare_argv = process_argv(prepared, context + " workspace setup")
+    process = result.get("process")
+    argv = process_argv(process, context)
+    stdout = required_file(folder, "driver.stdout").read_text(errors="replace")
+    required_file(folder, "driver.stderr", nonempty=False)
+    required_file(folder, "prepare.stdout", nonempty=False)
+    required_file(folder, "prepare.stderr", nonempty=False)
+    nonce = result.get("probe_nonce")
+    root = flag_value(argv, "--attempt-root")
+    require(docker_pins(prepare_argv, manifest) and prepare_argv[-2:] == ["delivery-evaluation", case.target]
+            and prepared.get("head") == case.target
+            and prepared.get("clean") is True and prepared.get("reachable_commits") == 1
+            and prepared.get("remotes") == []
+            and result.get("runtime") == runtime and result.get("error") is None
+            and result.get("isolation_probe_passed") is True and result.get("public_check_passed") is True
+            and isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{32}", nonce)
+            and "brief readable; public network and private paths unavailable" in stdout.splitlines()
+            and root and Path(root).is_absolute() and Path(argv[0]).name == "codex_solver.py"
+            and argv[-1] == ("--runtime-preflight" if native else "--preflight")
+            and flag_value(argv, "--mode") == mode and flag_value(argv, "--baseline") == case.target
+            and flag_value(argv, "--image") == manifest["image_pin"]
+            and flag_value(argv, "--platform") == manifest["platform"]
+            and flag_value(argv, "--workspace") == str(Path(root) / "workspace")
+            and flag_value(argv, "--probe-config") == str(Path(root) / "isolation-probe.json")
+            and flag_value(argv, "--factory") == (str(Path(root) / "factory") if mode == "factory" else None),
+            f"{context} lacks evidence of isolation in the pinned workspace.")
+    if not native:
+        require("evaluation:runtime-probe:" + nonce in stdout.splitlines()
+                and PUBLIC_ISOLATION in stdout.splitlines(),
+                f"{context} lacks the model-free probe and public relay markers.")
+    return result, Path(root), stdout
+
+
+def public_checks(folder, case, manifest, process, attempt_root):
+    checks = {}
+    public_argv = json.loads(case.public_check)["argv"]
+    expected_tail = ["--tmpfs", "/app", "--tmpfs", "/testbed", "--entrypoint", "/bin/sh",
+                     manifest["image_pin"], "-eu", "-c", PUBLIC_RELAY_SCRIPT, "public-check", *public_argv]
+    checks_folder = folder / "public-checks"
+    for path in sorted(checks_folder.glob("*.json")):
+        saved = read_json(required_file(checks_folder, path.name))
+        argv = saved.get("argv")
+        start, end = saved.get("start_monotonic"), saved.get("end_monotonic")
+        if (re.fullmatch(r"[0-9a-f]{32}", path.stem) and type(saved.get("status")) is int
+                and saved["status"] == 0 and saved.get("timed_out") is False
+                and isinstance(saved.get("output"), str) and PUBLIC_ISOLATION in saved["output"].splitlines()
+                and isinstance(argv, list) and docker_pins(argv, manifest)
+                and argv[-len(expected_tail):] == expected_tail and "--read-only" in argv
+                and flag_value(argv, "--mount") ==
+                f"type=bind,source={attempt_root / 'workspace'},target=/workspace,readonly"
+                and nonnegative(start) and nonnegative(end)
+                and nonnegative(process.get("dispatch_monotonic")) and nonnegative(process.get("end_monotonic"))
+                and process["dispatch_monotonic"] <= start <= end <= process["end_monotonic"]):
+            checks[path.stem] = saved
+    require(checks, f"{case.id} {folder.name} preflight lacks a successful saved public relay check.")
+    return checks
+
+
+def verify_admission(folder, case, manifest, commit, environment):
+    context = f"Missing, rejected, stale or out-of-order admission for {case.id}."
+    evidence = evidence_hashes(folder)
+    admitted = read_json(required_file(folder, "admission.json"))
+    calibration = read_json(required_file(folder, "calibration.json"))
+    require(admitted.get("eligible") is True and admitted.get("case") == manifest
+            and admitted.get("factory_revision") == commit and admitted.get("environment") == environment
+            and calibration.get("passed") is True and calibration.get("case") == manifest
+            and manifest["case"] == case.id and manifest["reference_patch_sha256"] == sha256(case.reference)
+            and manifest["public_check_sha256"] == sha256(case.public_check), context)
+    require(admitted.get("calibration") is True and admitted.get("solver_preflight") is True
+            and admitted.get("exclusion") is None and admitted.get("error") is None
+            and calibration.get("criteria") == case.criteria and calibration.get("expected_baseline") == case.baseline
+            and calibration.get("baseline") == "failed" and calibration.get("reference") == "passed",
+            f"{case.id} admission is missing complete calibration and model-free preflight summaries.")
+    baseline, baseline_times = replay_vector(folder / "baseline", case, manifest, False)
+    reference, reference_times = replay_vector(folder / "reference", case, manifest, True)
+    require(baseline == calibration.get("observed_baseline") and reference == calibration.get("observed_reference")
+            and calibration.get("timings") == {"baseline": baseline_times, "reference": reference_times}
+            and (case.baseline is None or baseline == case.baseline)
+            and any(baseline[name] == "failed" for name in case.criteria["fail_to_pass"])
+            and all(baseline[name] == "passed" for name in case.criteria["pass_to_pass"])
+            and all(status == "passed" for status in reference.values()),
+            f"{case.id} calibration does not establish the pinned baseline and pristine reference outcomes.")
+    for mode in SOLVER_MODES:
+        probe = folder / "solver-preflight" / mode
+        result, root, stdout = saved_solver_probe(probe, case, manifest, environment["codex"], mode)
+        checks = public_checks(probe, case, manifest, result["process"], root)
+        require(any(check["output"].strip() in stdout for check in checks.values()),
+                f"{case.id} {mode} model-free probe is missing its linked public relay output.")
+    return baseline, evidence
+
+
+def verify_failure_review(case_id, baseline, explanations):
+    failures = {name for name, status in baseline.items() if status == "failed"}
+    require(isinstance(explanations, dict) and set(explanations) == failures
+            and all(isinstance(value, str) and value.strip() for value in explanations.values()),
+            f"The review for {case_id} must explain every baseline failure against the brief.")
+
+
 def create_freeze(folder, admission_folders, review, settings, commit, current_cases):
     fixtures, _, _ = candidates()
-    require(len(admission_folders) == SUITE_SIZE, "Provide six ordered admission directories.")
+    require(len(admission_folders) == len(current_cases) == SUITE_SIZE, "Provide six ordered admission directories.")
     require(set(review) == {item["id"] for item in fixtures},
             "Baseline review must cover the six cases in the accepted fixture manifest.")
     pins = []
@@ -169,23 +426,13 @@ def create_freeze(folder, admission_folders, review, settings, commit, current_c
     for item, source, case in zip(fixtures, admission_folders, current_cases):
         source = source.resolve()
         case_id = item["id"]
-        admitted = read_json(source / "admission.json")
-        calibration = read_json(source / "calibration.json")
-        require(admitted.get("eligible") is True and admitted.get("case", {}).get("case") == case_id
-                and admitted.get("factory_revision") == commit
-                and calibration.get("passed") is True
-                and calibration.get("case") == admitted["case"] == case.manifest
-                and admitted.get("environment") == environment,
-                f"Missing, rejected, stale or out-of-order admission for {case_id}.")
-        baseline = calibration["observed_baseline"]
-        failures = {name for name, status in baseline.items() if status == "failed"}
+        require(case.id == case_id, f"Missing, rejected, stale or out-of-order admission for {case_id}.")
+        baseline, evidence = verify_admission(source, case, case.manifest, commit, environment)
         explanations = review[case_id]
-        require(isinstance(explanations, dict) and set(explanations) == failures
-                and all(isinstance(value, str) and value.strip() for value in explanations.values()),
-                f"The review for {case_id} must explain every baseline failure against the brief.")
+        verify_failure_review(case_id, baseline, explanations)
         pins.append({
-            "case": admitted["case"], "environment": admitted["environment"],
-            "admission_directory": str(source), "admission_evidence": evidence_hashes(source),
+            "case": case.manifest, "environment": environment,
+            "admission_directory": str(source), "admission_evidence": evidence,
             "baseline": baseline, "failure_review": explanations,
         })
     settings = validate_settings(settings)
@@ -213,8 +460,15 @@ def open_freeze(path, commit):
     require([item["case"]["case"] for item in pins] == [item["id"] for item in fixtures],
             "The freeze must contain the full ordered six-case suite.")
     environment = runtime_environment()
+    require(receipt["settings"]["runtime"] == environment["codex"],
+            "The suite freeze is stale for the evaluation runtime.")
     for pin in pins:
         require(pin["environment"] == environment, "The suite freeze is stale for the evaluation runtime.")
-        require(evidence_hashes(Path(pin["admission_directory"])) == pin["admission_evidence"],
-                f"Admission evidence has changed for {pin['case']['case']}.")
+        case_id = pin["case"]["case"]
+        source = Path(pin["admission_directory"])
+        require(evidence_hashes(source) == pin["admission_evidence"], f"Admission evidence has changed for {case_id}.")
+        case = Case(EVALUATION / "cases" / case_id / "case.json")
+        baseline, _ = verify_admission(source, case, pin["case"], commit, environment)
+        require(baseline == pin.get("baseline"), f"The frozen baseline differs from the evidence for {case_id}.")
+        verify_failure_review(case_id, baseline, pin.get("failure_review"))
     return receipt | {"freeze_id": freeze_id}

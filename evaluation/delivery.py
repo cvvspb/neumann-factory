@@ -16,7 +16,7 @@ import time
 if __package__:
     from . import pilot
     from .grading import BRIEF, INITIALIZE, Case, calibrate, grade, regrade, sha256
-    from .runtime_evidence import collect_runtime, evidence_ready
+    from .runtime_evidence import PUBLIC_ISOLATION, collect_runtime, evidence_ready, session_id, verify_runtime_records
     from .runner_resources import (
         ACTIVE_BATCH, BATCH_ENV, EVALUATION_FAILURES, PUBLIC_CHECK_ENV, SETUP_SECONDS,
         Batch, EvaluationError, Interrupted, bind, capture, docker, read_json, require, run, write_json,
@@ -24,7 +24,7 @@ if __package__:
 else:
     import pilot
     from grading import BRIEF, INITIALIZE, Case, calibrate, grade, regrade, sha256
-    from runtime_evidence import collect_runtime, evidence_ready
+    from runtime_evidence import PUBLIC_ISOLATION, collect_runtime, evidence_ready, session_id, verify_runtime_records
     from runner_resources import (
         ACTIVE_BATCH, BATCH_ENV, EVALUATION_FAILURES, PUBLIC_CHECK_ENV, SETUP_SECONDS,
         Batch, EvaluationError, Interrupted, bind, capture, docker, read_json, require, run, write_json,
@@ -263,7 +263,7 @@ def probe_methods(case, folder, repo, commit, *, settings=None):
         log = (destination / "driver.stdout").read_text(errors="replace")
         proof = "evaluation:runtime-probe:" + str(result.get("probe_nonce"))
         result.update(process=process, error=error,
-                      public_check_passed="evaluation:public-isolation-ok" in log,
+                      public_check_passed=PUBLIC_ISOLATION in log.splitlines(),
                       isolation_probe_passed=proof in log)
         if settings:
             evidence = collect_runtime(root, destination, result, settings, mode, process)
@@ -271,7 +271,7 @@ def probe_methods(case, folder, repo, commit, *, settings=None):
             result["isolation_probe_passed"] = evidence_ready(evidence, mode)
             result["public_check_passed"] = any(
                 read_json(check).get("status") == 0
-                and "evaluation:public-isolation-ok" in read_json(check).get("output", "")
+                and PUBLIC_ISOLATION in read_json(check).get("output", "").splitlines()
                 for check in (destination / "public-checks").glob("*.json")
             )
         write_json(destination / "preflight.json", result)
@@ -326,12 +326,43 @@ def frozen_runtime_probe(folder, suite, repo, commit):
     case = definitions[0]
     results = probe_methods(case, folder / "sessions", repo, commit, settings=suite["settings"])
     passed = successful_probes(results)
+    error = None
+    if passed:
+        try:
+            for mode in pilot.SOLVER_MODES:
+                verify_saved_runtime_probe(folder / "sessions" / mode, case, case.manifest, suite["settings"], mode)
+        except EVALUATION_FAILURES as exc:
+            passed, error = False, str(exc)
     write_json(folder / "runtime-preflight.json", {
         "freeze_id": suite["freeze_id"], "settings": suite["settings"],
         "factory_revision": commit, "passed": passed,
-        "evidence": pilot.evidence_hashes(folder / "sessions"),
+        "error": error, "evidence": pilot.evidence_hashes(folder / "sessions"),
     })
     return passed
+
+
+def verify_saved_runtime_probe(folder, case, manifest, settings, mode):
+    result, root, stdout = pilot.saved_solver_probe(folder, case, manifest, settings["runtime"], mode, native=True)
+    root_ids = []
+    for line in stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "thread.started":
+            root_ids.append(session_id(event.get("thread_id")))
+    root_id = session_id(result.get("session_id"))
+    require(root_id and root_ids == [root_id] and result.get("requested_model") == settings["model"]
+            and result.get("requested_effort") == settings["effort"],
+            f"{mode} runtime preflight has no linked root launch with the frozen settings.")
+    metadata = {key: result[key] for key in ("runtime", "session_id", "probe_nonce")}
+    evidence = verify_runtime_records(folder, result.get("runtime_evidence"), metadata, settings,
+                                      mode, result["process"], root)
+    checks = pilot.public_checks(folder, case, manifest, result["process"], root)
+    require({record["public_check_request"] for record in evidence["sessions"]} <= checks.keys(),
+            f"{mode} runtime sessions lack their linked, successful saved public relay checks.")
 
 
 def verify_runtime_preflight(path, suite):
@@ -341,10 +372,10 @@ def verify_runtime_preflight(path, suite):
             and result.get("factory_revision") == suite["factory_revision"]
             and result.get("evidence") == pilot.evidence_hashes(path.parent / "sessions"),
             "Runtime preflight is missing, stale or incomplete for this frozen suite.")
-    for mode in ("standalone", "factory"):
-        results = read_json(path.parent / "sessions" / mode / "preflight.json")
-        require(evidence_ready(results["runtime_evidence"], mode),
-                "Runtime preflight did not demonstrate settings, usage and isolated worker probes.")
+    manifest = suite["cases"][0]["case"]
+    case = Case(case_path(manifest["case"]))
+    for mode in pilot.SOLVER_MODES:
+        verify_saved_runtime_probe(path.parent / "sessions" / mode, case, manifest, suite["settings"], mode)
 
 
 def attempt(case, folder, driver, mode, factory_repo=None, commit=None, settings=None):
