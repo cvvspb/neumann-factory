@@ -29,6 +29,12 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
   Verifier model.
   [OpenSpec change: configure-role-models](openspec/changes/configure-role-models/proposal.md).
 
+- [ ] **NF-4 — Separate Claude worker launch from vendor tracing.** Keep worker
+  launch and local capture in the launcher. Move LangSmith-specific setup,
+  saved-capture publication and trace-link retries behind the integration.
+  The same adapter currently behaves differently when selected by name or
+  executable path. [OpenSpec change: adopt-opentelemetry-tracing](openspec/changes/adopt-opentelemetry-tracing/proposal.md).
+
 ## Resolved issues
 
 - [x] **NF-1 — Trim repeated interview instructions in the Designer role.** The grilling skill owns interview rounds. The Designer owns early drafting, acceptance and handoff.
@@ -43,6 +49,7 @@ These are triggers for reconsideration, not a roadmap to implement after v0.2.
 | Scheduler, parallel builders, worktree management | Serial execution is a measured bottleneck and integration ownership is clear. |
 | Database or remote run storage | Real transactional concurrency, cross-machine access or substantial queries are needed. |
 | Full runtime hooks and transcript ingestion | Useful diagnoses repeatedly lack specific available evidence. |
+| Separate Codex turn lookup from the Claude launcher | Codex session log changes repeatedly break trace links or another caller needs the lookup. Prefer a host-provided turn ID when available. |
 | Continuous observer or automatic actions | Advisory findings are demonstrably accurate and allowed actions can be bounded. |
 | Observer calibration / false positives / framing comparisons | The advisory observer is useful enough to consider broader authority. One demonstration is not calibration. |
 | Automatic prompt/playbook optimisation | Recurring failure classes and representative independent evaluations exist. |
