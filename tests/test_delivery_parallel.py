@@ -79,7 +79,9 @@ class BatchDispatchTests(unittest.TestCase):
         self.assertFalse((self.output / ".scratch").exists())
         return code, result
 
-    def test_default_shares_two_slots_and_ready_case_can_fill_free_slot(self):
+    def test_ready_case_can_fill_a_free_slot_with_two_configured_jobs(self):
+        config = self.root / "config.json"
+        resources.write_json(config, {"jobs": 2})
         both_gating = threading.Barrier(2)
         first_running = threading.Event()
         second_case_running = threading.Event()
@@ -106,7 +108,7 @@ class BatchDispatchTests(unittest.TestCase):
             self.leave()
             return self.attempt_result(folder, mode, commit)
 
-        code, result = self.compare(["first", "second"], gate, attempt)
+        code, result = self.compare(["first", "second"], gate, attempt, "--config", str(config))
         self.assertEqual(code, 0)
         self.assertEqual(self.peak, 2)
         self.assertEqual((result["jobs"], result["jobs_source"]), (2, "configuration"))
@@ -145,10 +147,8 @@ class BatchDispatchTests(unittest.TestCase):
                                   ("eligible", "standalone"), ("eligible", "factory")])
         self.assertEqual([case["status"] for case in result["cases"]], ["ungraded", "graded"])
 
-    def test_changed_configuration_drives_the_limit(self):
-        concurrent = threading.Barrier(3)
-        config = self.root / "config.json"
-        resources.write_json(config, {"jobs": 3})
+    def test_default_allows_five_concurrent_jobs(self):
+        concurrent = threading.Barrier(5)
 
         def gate(*_):
             self.enter()
@@ -160,10 +160,10 @@ class BatchDispatchTests(unittest.TestCase):
         def attempt(case, folder, driver, mode, repo, commit):
             return self.attempt_result(folder, mode, commit)
 
-        code, result = self.compare(["first", "second", "third"], gate, attempt, "--config", str(config))
+        code, result = self.compare(["first", "second", "third", "fourth", "fifth"], gate, attempt)
         self.assertEqual(code, 0)
-        self.assertEqual(self.peak, 3)
-        self.assertEqual((result["jobs"], result["jobs_source"]), (3, "configuration"))
+        self.assertEqual(self.peak, 5)
+        self.assertEqual((result["jobs"], result["jobs_source"]), (5, "configuration"))
 
     def test_interrupt_withdraws_queued_work_and_preserves_completed_attempt(self):
         first_complete = threading.Event()
@@ -193,7 +193,7 @@ class BatchDispatchTests(unittest.TestCase):
                 os.kill(os.getpid(), signal.SIGTERM)
             return self.attempt_result(folder, mode, commit, status="interrupted")
 
-        code, result = self.compare(["first", "second"], gate, attempt)
+        code, result = self.compare(["first", "second"], gate, attempt, "--jobs", "2")
         self.assertEqual(code, 128 + signal.SIGTERM)
         self.assertTrue(result["interrupted"])
         self.assertEqual([case["status"] for case in result["cases"]], ["incomplete"] * 2)

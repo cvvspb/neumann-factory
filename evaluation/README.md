@@ -127,7 +127,7 @@ repeatable advantage.
 
 ## Compare solvers on an individual case
 
-The shipped [configuration](config.json) allows two simultaneous jobs across
+The shipped [configuration](config.json) allows five simultaneous jobs across
 the selected cases. Each job can hold case exclusion and calibration or one
 attempt from fresh checkout through grading. A case becomes eligible after its
 own gates pass. Use `--jobs N` to change the limit for one batch or

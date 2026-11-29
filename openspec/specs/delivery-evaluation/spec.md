@@ -56,7 +56,7 @@ The comparison SHALL report whether each solver satisfied all required outcomes 
 
 The evaluation runner SHALL compare the same solvers across selected cases.
 Calibration and attempts SHALL share one configurable limit with a shipped
-default of two jobs. A positive `--jobs` value SHALL override that limit for
+default of five jobs. A positive `--jobs` value SHALL override that limit for
 one invocation. The batch report SHALL record the effective limit and whether
 it came from configuration or an override.
 
@@ -68,10 +68,10 @@ it came from configuration or an override.
 
 #### Scenario: Ready attempts overlap across cases and solvers by default
 
-- **GIVEN** two calibrated cases, two selected solvers and the shipped two-job default
-- **WHEN** one of two attempts on the first case finishes while the other is still active
-- **THEN** an attempt from the second case can take the free slot
-- **AND** at most two attempts are active
+- **GIVEN** three calibrated cases, two selected solvers and the shipped five-job default
+- **WHEN** one of five active attempts finishes
+- **THEN** the sixth attempt can take the free slot while the other four continue
+- **AND** at most five attempts are active
 - **AND** each attempt has its own checkout, writable resources and evidence
 - **AND** waiting and independent grading do not count against an attempt's solve budget
 
