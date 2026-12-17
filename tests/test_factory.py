@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1]
+VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
 
 
 def git(root, *args):
@@ -229,7 +230,182 @@ class FactoryTests(unittest.TestCase):
         with (self.framework / "neumann-factory").open("a") as helper:
             helper.write("\n# New helper\n")
         commit(self.framework)
-        self.assertIn("Helper differs from pinned revision", self.call(*lookup, expected=2).stderr)
+        self.assertIn(f"Helper differs from selected Factory revision {self.config['framework_ref']}",
+                      self.call(*lookup, expected=2).stderr)
+
+    def test_latest_fresh_selection_and_snapshot_read_committed_main(self):
+        target = self.area / "unattached"
+        make_repo(target)
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        role = "roles/builder.md"
+        main_role = "Builder instructions on local main.\n"
+        (self.framework / role).write_text(main_role)
+        commit(self.framework)
+        main = git(self.framework, "rev-parse", "refs/heads/main")
+        git(self.framework, "switch", "-c", "other", self.config["framework_ref"])
+        (self.framework / role).write_text("Builder instructions on another branch.\n")
+        commit(self.framework)
+        head = git(self.framework, "rev-parse", "HEAD")
+        (self.framework / role).write_text("Uncommitted instructions.\n")
+        path = self.root / ".agent/project.json"
+        original = path.read_bytes()
+        git(self.framework, "config", "--local", VERSION_POLICY_KEY, "latest")
+        for name in ("explorer", "designer", "coordinator"):
+            with self.subTest(role=name):
+                self.assertEqual(self.call("role-settings", "--role", name)["framework_revision"], main)
+        self.assertEqual(self.call("role-settings", "--role", "explorer", root=target)["framework_revision"], main)
+        self.assertFalse((target / ".agent").exists())
+        selection = self.call("role-settings", "--role", "coordinator")
+        receipt = self.area / "selection.json"
+        receipt.write_text(json.dumps(selection))
+        self.start("--coordinator-selection", str(receipt))
+        state = self.state()
+        self.assertEqual(state["framework_revision"], main)
+        self.assertEqual(state["role_settings"], selection["role_settings"])
+        self.assertEqual(state["config"]["framework_ref"], self.config["framework_ref"])
+        snapshots = {entry["source"]: self.directory / entry["path"] for entry in state["inputs"]}
+        self.assertEqual(snapshots[role].read_text(), main_role)
+        self.assertEqual(snapshots[".agent/project.json"].read_bytes(), original)
+        self.assertEqual(path.read_bytes(), original)
+        files = sorted([item["role"], item["source"], item["sha256"]] for item in state["inputs"])
+        fingerprint = hashlib.sha256(json.dumps({"framework_revision": main, "files": files},
+                                               sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self.assertEqual(state["accepted_input_fingerprint"], fingerprint)
+        git(self.framework, "config", "--local", "--unset", VERSION_POLICY_KEY)
+        self.assertEqual(self.call("role-settings")["framework_revision"], self.config["framework_ref"])
+        self.assertEqual(self.call("role-settings", root=target)["framework_revision"], head)
+
+    def test_start_refuses_stale_latest_preflight_even_if_new_main_changes_helper(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        git(self.framework, "config", "--local", VERSION_POLICY_KEY, "latest")
+        (self.framework / "roles/coordinator.md").write_text("Coordinator instructions at B.\n")
+        commit(self.framework)
+        receipt = self.area / "selection.json"
+        selection = self.call("role-settings", "--role", "coordinator")
+        receipt.write_text(json.dumps(selection))
+        previous = self.area / "factory-at-b"
+        git(self.framework, "worktree", "add", "--detach", previous, selection["framework_revision"])
+        with (self.framework / "neumann-factory").open("a") as helper:
+            helper.write("\n# New helper at C\n")
+        commit(self.framework)
+        use_selection = ("--coordinator-selection", str(receipt))
+        begin = ("start", "--run", "risk", "--change", "requirements.md", "--assignment",
+                 str(self.assignment), "--next", "Build R1")
+        for framework in (self.framework, previous):
+            with self.subTest(framework=framework), patch.object(self, "framework", framework):
+                result = self.call(*begin, *use_selection, expected=2)
+                self.assertIn("Factory revision changed since pre-launch", result.stderr)
+                self.assertIn("Resolve again with role-settings --role coordinator", result.stderr)
+                self.assertFalse(self.directory.exists())
+        fresh = self.call("role-settings", "--role", "coordinator")
+        self.assertNotEqual(fresh["framework_revision"], selection["framework_revision"])
+        receipt.write_text(json.dumps(fresh))
+        self.start(*use_selection)
+        self.assertEqual(self.state()["framework_revision"], fresh["framework_revision"])
+
+    def test_latest_policy_rejects_ambiguity_missing_main_and_mismatched_helper(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        begin = ("start", "--run", "risk", "--change", "requirements.md", "--assignment",
+                 str(self.assignment), "--next", "Build R1")
+        lookups = (("role-settings", "--role", "designer"), begin)
+
+        def refuse_lookups(message):
+            for args in lookups:
+                self.assertIn(message, self.call(*args, expected=2).stderr)
+            self.assertFalse(self.directory.exists())
+
+        for value in ("", "pinned", "Latest"):
+            with self.subTest(value=value):
+                git(self.framework, "config", "--local", VERSION_POLICY_KEY, value)
+                refuse_lookups(f"Set exactly one {VERSION_POLICY_KEY}=latest")
+        git(self.framework, "config", "--local", VERSION_POLICY_KEY, "latest")
+        git(self.framework, "config", "--local", "--add", VERSION_POLICY_KEY, "latest")
+        refuse_lookups(f"Set exactly one {VERSION_POLICY_KEY}=latest")
+        git(self.framework, "config", "--local", "--unset-all", VERSION_POLICY_KEY)
+        git(self.framework, "config", "--local", VERSION_POLICY_KEY, "latest")
+
+        git(self.framework, "switch", "-c", "other")
+        git(self.framework, "branch", "-D", "main")
+        git(self.framework, "tag", "main")
+        git(self.framework, "tag", "refs/heads/main")
+        refuse_lookups("requires a local refs/heads/main commit")
+        git(self.framework, "branch", "main")
+        with (self.framework / "neumann-factory").open("a") as helper:
+            helper.write("\n# Uncommitted helper change\n")
+        refuse_lookups(f"Helper differs from selected Factory revision {self.config['framework_ref']}")
+
+    def test_version_policy_is_read_only_from_the_installation_git_config(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        (self.framework / "roles/designer.md").write_text("New Designer instructions.\n")
+        commit(self.framework)
+        # A setting on the target project or in global Git configuration cannot opt in.
+        git(self.root, "config", "--local", VERSION_POLICY_KEY, "latest")
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(self.area / "global-config")}):
+            git(self.framework, "config", "--global", VERSION_POLICY_KEY, "latest")
+            self.assertEqual(self.call("role-settings")["framework_revision"], self.config["framework_ref"])
+        self.start()
+        git(self.framework, "config", "--local", VERSION_POLICY_KEY, "latest")
+        self.assertNotEqual(self.call("role-settings")["framework_revision"], self.config["framework_ref"])
+        self.assertEqual(self.call("role-settings", "--run", "risk")["framework_revision"],
+                         self.config["framework_ref"])
+        self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+        self.cp("--reconcile")
+        self.assertEqual(self.state()["framework_revision"], self.config["framework_ref"])
+
+    def test_latest_run_survives_new_main_and_retains_project_drift_checks(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        role = "roles/builder.md"
+        (self.framework / role).write_text("Builder instructions at B.\n")
+        commit(self.framework)
+        original = git(self.framework, "rev-parse", "HEAD")
+        git(self.framework, "config", "--local", VERSION_POLICY_KEY, "latest")
+        self.start()
+        saved = self.state()
+        self.assertEqual(saved["framework_revision"], original)
+        (self.framework / role).write_text("Builder instructions at C.\n")
+        with (self.framework / "neumann-factory").open("a") as helper:
+            helper.write("\n# Helper at C\n")
+        commit(self.framework)
+        current = git(self.framework, "rev-parse", "HEAD")
+        git(self.framework, "config", "--local", VERSION_POLICY_KEY, "invalid")
+        launch = self.call("role-settings", "--run", "risk", "--role", "coordinator")
+        self.assertEqual(launch["framework_revision"], original)
+        self.assertEqual(launch["role_settings"], saved["role_settings"])
+        mismatches = self.call("resume", "--run", "risk")["mismatches"]
+        self.assertIn(f"Helper differs from selected Factory revision {original}", mismatches[0])
+        self.assertIn("git worktree add --detach", mismatches[0])
+        self.assertIn(original, self.check(expected=2).stderr)
+        self.assertIn(original, self.cp("--reconcile", expected=2).stderr)
+        self.assertEqual(self.state(), saved)
+
+        previous = self.area / "factory-at-b"
+        git(self.framework, "worktree", "add", "--detach", previous, original)
+        self.framework = previous
+        self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+        self.assertTrue(self.check()["eligible"])
+        self.report()
+        project = self.root / ".agent/project.json"
+        config = json.loads(project.read_bytes())
+        config["framework_ref"] = current
+        config["roles"] = {"builder": {"runtime": "codex", "effort": "low"}}
+        project.write_text(json.dumps(config))
+        commit(self.root)
+        drift = "Accepted documents/configuration/framework inputs changed."
+        self.assertIn(drift, self.call("resume", "--run", "risk")["mismatches"])
+        self.assertIn(drift, self.call("complete", "--run", "risk", expected=2).stderr)
+        self.cp("--reconcile", "--phase", "verifying")
+        state = self.state()
+        self.assertEqual(state["framework_revision"], original)
+        self.assertEqual(state["role_settings"], saved["role_settings"])
+        self.assertEqual(state["config"]["framework_ref"], current)
+        self.assertNotEqual(state["accepted_input_fingerprint"], saved["accepted_input_fingerprint"])
+        for source, expected in ((role, b"Builder instructions at B.\n"),
+                                 (".agent/project.json", project.read_bytes())):
+            entry = next(item for item in state["inputs"] if item["source"] == source)
+            self.assertEqual((self.directory / entry["path"]).read_bytes(), expected)
+        self.assertTrue(self.check()["eligible"])
+        self.report()
+        self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
 
     def test_explorer_overrides_are_independent_of_designer(self):
         lookup = ("role-settings", "--role", "explorer")

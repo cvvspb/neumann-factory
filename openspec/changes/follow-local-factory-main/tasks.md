@@ -1,8 +1,8 @@
 ## 1. Delivery
 
-- [ ] 1.1 Implement fresh selection and keep saved runs on their recorded revision.
-- [ ] 1.2 Document opt-in, rollback, preflight and resuming after an update.
-- [ ] 1.3 Cover fresh launches, saved runs, drift and failure cases in temporary Git repositories.
+- [x] 1.1 Implement fresh selection and keep saved runs on their recorded revision.
+- [x] 1.2 Document opt-in, rollback, preflight and resuming after an update.
+- [x] 1.3 Cover fresh launches, saved runs, drift and failure cases in temporary Git repositories.
 
 ## 2. Verification
 

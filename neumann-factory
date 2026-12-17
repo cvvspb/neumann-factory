@@ -27,6 +27,9 @@ ROLE_FIELDS = ("runtime", "model", "effort")
 RUNTIMES = {"codex", "claude-code"}
 MODEL_ALIASES = {"default", "best", "opus", "sonnet", "haiku", "opusplan"}
 ROLE_DEFAULTS_KEY = "neumannFactory.roleDefaultsFile"
+VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
+STALE_SELECTION = ("Role settings or Factory revision changed since pre-launch resolution. Resolve again "
+                   "with role-settings --role coordinator and open a fresh Coordinator before starting.")
 DEFINITIONS = ["neumann-factory", "AGENTS.md", "workflows/change.md"] + [
     "roles/" + role + ".md" for role in RUN_ROLES
 ]
@@ -225,7 +228,7 @@ def role_lookup(args, root, framework):
     else:
         path = local(root, ".agent/project.json")
         config = config_valid(root, settings_json(path, "project configuration")) if path.exists() else {}
-        revision = config.get("framework_ref") or accepted_commit(framework, "HEAD")
+        revision = fresh_framework_revision(framework, config)
         pinned_helper(framework, revision)
         caller = role_file(args.overrides, "caller overrides") if args.overrides else {}
         selections = resolve_roles(config.get("roles", {}), installation_roles(framework), caller, roles)
@@ -430,21 +433,39 @@ def change_inputs(root, agreement):
     return entries
 
 
-def pinned_helper(framework, ref):
-    require(re.fullmatch(r"[0-9a-f]{40,64}", ref), "Pin framework_ref to a full commit using init.")
-    git(framework, "rev-parse", "--verify", ref + "^{commit}")
-    data = git(framework, "show", ref + ":neumann-factory").stdout
+def fresh_framework_revision(framework, config):
+    setting = git(framework, "config", "--local", "--null", "--get-all", VERSION_POLICY_KEY, ok=False)
+    if setting.returncode == 1 and not setting.stderr:
+        return config.get("framework_ref") or accepted_commit(framework, "HEAD")
+    require(setting.returncode == 0 and setting.stdout == b"latest\0",
+            f"Set exactly one {VERSION_POLICY_KEY}=latest in the Factory checkout {framework}, "
+            "or unset the key to restore the default.")
+    main = git(framework, "show-ref", "--verify", "--hash", "refs/heads/main", ok=False)
+    revision = main.stdout.decode().strip()
+    require(main.returncode == 0 and git(framework, "cat-file", "-t", revision, ok=False).stdout == b"commit\n",
+            f"{VERSION_POLICY_KEY}=latest requires a local refs/heads/main commit in {framework}.")
+    return revision
+
+
+def pinned_helper(framework, revision):
+    require(re.fullmatch(r"[0-9a-f]{40,64}", revision), "Pin framework_ref to a full commit using init.")
+    git(framework, "rev-parse", "--verify", revision + "^{commit}")
+    data = git(framework, "show", revision + ":neumann-factory").stdout
     require(Path(__file__).read_bytes() == data,
-            "Helper differs from pinned revision. Use that committed helper checkout, or commit "
-            "the intended framework change and explicitly update the project pin.")
+            f"Helper differs from selected Factory revision {revision}. In the Factory checkout, run "
+            f"'git worktree add --detach /path/to/factory-at-revision {revision}' and invoke that "
+            "worktree's neumann-factory with the same project and run arguments.")
     return data
 
 
-def inputs(root, framework, agreement):
+def project_configuration(root):
     raw = local(root, ".agent/project.json").read_bytes()
-    config = config_valid(root, json.loads(raw))
-    ref = config["framework_ref"]
-    helper = pinned_helper(framework, ref)
+    return config_valid(root, json.loads(raw)), raw
+
+
+def inputs(root, framework, agreement, revision, configuration=None):
+    config, raw = configuration if configuration is not None else project_configuration(root)
+    helper = pinned_helper(framework, revision)
     entries = [("configuration", ".agent/project.json", raw)]
     paths = {p for group in config["documents"].values() for p in group}
     if local(root, "AGENTS.md").exists():
@@ -453,10 +474,10 @@ def inputs(root, framework, agreement):
         entries.append(("document", path, local(root, path).read_bytes()))
     entries.extend(change_inputs(root, agreement))
     for path in DEFINITIONS:
-        data = helper if path == "neumann-factory" else git(framework, "show", ref + ":" + path).stdout
+        data = helper if path == "neumann-factory" else git(framework, "show", revision + ":" + path).stdout
         entries.append(("framework", path, data))
     manifest = sorted([role, path, digest(data)] for role, path, data in entries)
-    fingerprint = digest(encoded({"framework_revision": ref, "files": manifest}))
+    fingerprint = digest(encoded({"framework_revision": revision, "files": manifest}))
     return config, entries, fingerprint
 
 
@@ -636,7 +657,7 @@ def load_run(root, run_id):
 def mismatches(root, framework, run, state):
     problems = []
     try:
-        config, _, fingerprint = inputs(root, framework, state)
+        config, _, fingerprint = inputs(root, framework, state, state["framework_revision"])
         if config["project_id"] != state["project_id"]:
             problems.append("Project identity changed.")
         if fingerprint != state["accepted_input_fingerprint"]:
@@ -699,7 +720,14 @@ def start(args, root, framework):
         require(len(set(paths)) == len(paths), "The selected change and binding files must be unique.")
         agreement.update(change=paths[0], binding_files=paths[1:],
                          accepted_revision=accepted_commit(root, args.accepted_revision))
-    config, entries, fingerprint = inputs(root, framework, agreement)
+    configuration = project_configuration(root)
+    config, _ = configuration
+    revision = fresh_framework_revision(framework, config)
+    if args.coordinator_selection:
+        preflight = settings_json(args.coordinator_selection, "Coordinator pre-launch selection")
+        require(isinstance(preflight, dict) and preflight.get("framework_revision") == revision,
+                STALE_SELECTION)
+    _, entries, fingerprint = inputs(root, framework, agreement, revision, configuration)
     caller = role_file(args.role_overrides, "caller overrides") if args.role_overrides else {}
     installation = installation_roles(framework)
     values = observed(args)
@@ -720,16 +748,13 @@ def start(args, root, framework):
     if args.coordinator_open and confirmed is None:
         verify_open_coordinator(selections["coordinator"], values)
     if args.coordinator_selection:
-        preflight = settings_json(args.coordinator_selection, "Coordinator pre-launch selection")
-        require(isinstance(preflight, dict) and preflight.get("framework_revision") == config["framework_ref"]
-                and preflight.get("role") == "coordinator"
+        require(preflight.get("role") == "coordinator"
                 and preflight.get("argv") == runtime_arguments(selections["coordinator"])
                 and isinstance(preflight.get("role_settings"), dict)
                 and preflight["role_settings"].keys() == selections.keys()
                 and all(isinstance(entry, dict) and all(entry.get(field) == selections[role][field]
                           for field in ROLE_FIELDS) for role, entry in preflight["role_settings"].items()),
-                "Role settings or Factory revision changed since pre-launch resolution. Resolve again "
-                "with role-settings --role coordinator and open a fresh Coordinator before starting.")
+                STALE_SELECTION)
     required = select_checks(config, args.required, args.reason)
     require(Path(args.assignment).read_bytes().strip(), "Empty assignment.")
     current = candidate(root)
@@ -739,7 +764,7 @@ def start(args, root, framework):
     state = {"format_version": 1, "run_id": run_id, "project_id": config["project_id"],
              **agreement, "change_id": args.change_id or args.change,
              "checkout_root": str(root), "created_at": now(), "updated_at": now(),
-             "framework_revision": config["framework_ref"], "accepted_input_fingerprint": fingerprint,
+             "framework_revision": revision, "accepted_input_fingerprint": fingerprint,
              "inputs": snapshot(run, entries), "config": config, "required_check_ids": required,
              "required_check_reason": args.reason or "All configured checks are mandatory.",
              "starting_commit": current["commit"], "candidate": current, "phase": "ready",
@@ -791,7 +816,7 @@ def checkpoint(args, root, framework, run, state):
         if args.accepted_revision is not None:
             revision = accepted_commit(root, args.accepted_revision)
             agreement = dict(state, accepted_revision=revision)
-        config, entries, fingerprint = inputs(root, framework, agreement)
+        config, entries, fingerprint = inputs(root, framework, agreement, state["framework_revision"])
         require(config["project_id"] == state["project_id"], "Stable project ID cannot change within a run.")
         require(all(intact(run, a) for a in state["assignments"]), "Assignment changed; preserve and inspect it.")
         required = select_checks(config, args.required, args.reason)
@@ -807,7 +832,7 @@ def checkpoint(args, root, framework, run, state):
             })
             state["accepted_revision"] = agreement["accepted_revision"]
         state.update(config=config, inputs=snapshot(run, entries), accepted_input_fingerprint=fingerprint,
-                     framework_revision=config["framework_ref"], candidate=candidate(root),
+                     candidate=candidate(root),
                      required_check_ids=required, required_check_reason=args.reason)
     elif args.phase != "cancelled":
         problems = mismatches(root, framework, run, state)
@@ -1021,7 +1046,7 @@ def check(args, root, framework, run, state):
             record.update(outcome="capture_failed", error=str(error))
     try:
         record["after"] = candidate(root)
-        _, _, fingerprint = inputs(root, framework, state)
+        _, _, fingerprint = inputs(root, framework, state, state["framework_revision"])
         record["eligible"] = (record["outcome"] == "passed" and len(record["outputs"]) == 2
                               and not record["before"]["status"] and not record["after"]["status"]
                               and record["before"] == record["after"]

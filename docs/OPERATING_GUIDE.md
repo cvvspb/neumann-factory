@@ -20,11 +20,11 @@ opening a fresh chat.
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings --role explorer
 ```
 
-This read-only lookup uses the Factory's committed HEAD for an unattached
-project. An attached project needs a pin that supports Explorer and a matching
-helper. If they differ, use the pinned checkout or explicitly adopt a
-supporting revision. Keep the role and skills together at the returned
-`framework_revision`.
+By default, this read-only lookup uses the attached project's pin or the
+Factory's committed HEAD for an unattached project. It also honours the
+[local Factory version policy](#follow-the-latest-local-factory-main).
+Use a selected revision that supports Explorer and keep the helper, role
+and skills at the returned `framework_revision`.
 
 Apply `role_settings.explorer` with the host's controls or pass `argv` to the
 selected runtime. Start in `PROJECT`. Substitute the Factory path, revision
@@ -83,10 +83,10 @@ before starting the run. Either way, the Coordinator
 ### Choose role settings before launch
 
 Each role has a runtime, concrete model ID and explicit reasoning effort.
-The pinned Factory revision supplies Codex `gpt-6.2-sol` at `high` for
-Explorer, Designer, Coordinator, Builder and advisory Observer. It supplies
-Claude Code `claude-opus-5-5` at `high` for Verifier. An existing attachment
-adopts these defaults when you update its Factory pin to a supporting revision.
+The selected Factory revision supplies the shipped settings. The current
+defaults are Codex `gpt-6.2-sol` at `high` for Explorer, Designer,
+Coordinator, Builder and advisory Observer, and Claude Code
+`claude-opus-5-5` at `high` for Verifier.
 
 Explorer has its own settings. For a one-off effort change, pass
 `--overrides "$OVERRIDES"` to the [Explorer lookup](#explore-an-existing-project)
@@ -135,6 +135,34 @@ operator selects the runtime or settings manually, give them the choices and
 role opening before the chat starts. The Designer handoff carries the
 Coordinator selection and override paths when supplied.
 
+#### Follow the latest local Factory main
+
+To use the newest committed Factory revision on this installation's local
+`main` for fresh role lookups and new runs, run this in a Factory checkout
+with a helper that supports the setting.
+
+```sh
+git -C "$FACTORY" config --local neumannFactory.versionPolicy latest
+```
+
+This setting applies to every project using this Factory repository, including
+its linked worktrees. Selection uses `refs/heads/main` and only local Git
+objects. The project pin stays available for rollback. Use the returned
+`framework_revision` to load the role and skills. When the helper reports a
+byte mismatch, [use a worktree at the selected revision](#use-a-matching-factory-helper).
+
+Restore project pins for attached projects and committed Factory HEAD for
+unattached projects by removing the setting.
+
+```sh
+git -C "$FACTORY" config --local --unset neumannFactory.versionPolicy
+```
+
+If a project still pins an older helper after the update, use a worktree at
+its `framework_ref`. This also applies to the Factory's own project attachment
+when you use it to maintain the Factory.
+[Create a worktree for the pinned helper](#use-a-matching-factory-helper).
+
 #### Automated Coordinator launch
 
 The same lookup works in an unattached project using the installed Factory
@@ -142,8 +170,11 @@ revision. The caller owns runtime launch and permissions. Put the role and
 bounded task in `OPENING` and tell the Coordinator to use
 `--coordinator-selection "$SELECTION"` and the same caller file via
 `--role-overrides "$OVERRIDES"` when it invokes `start`. If setting up a new
-attachment, initialize it with the same Factory pin. The helper checks agreement
-at `start` before recording settings.
+attachment, initialise it before starting the run. With the default policy its
+pin must agree with the selection. With `latest` the committed local `main`
+must still agree with the selection. If the effective revision has changed,
+`start` refuses to create the run. Repeat `role-settings --role coordinator`
+and open a fresh Coordinator with the new selection.
 
 Use the selected runtime's binary and the `argv` from the pre-launch output.
 This example sends the opening on standard input and retains each runtime's
@@ -195,8 +226,8 @@ Record its observations with `checkpoint --session-role coordinator`.
 
 ### Load skills for a role or task
 
-Give a fresh agent its role and task. On direct entry, it opens the selected
-role under `roles/` in the named Factory checkout. On dispatch or fresh-session
+Give a fresh agent its role and task. On direct entry, it reads the role under
+`roles/` at the selected Factory revision. On dispatch or fresh-session
 resume, use that role's pinned snapshot. The agent reads the role's base skills
 before starting work and its conditional skills when their stated triggers
 occur. The caller supplies no startup skill list.
@@ -588,11 +619,10 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-
   --reason 'Assignment ready for the builder' --phase building
 ```
 
-Use the run's **pinned role snapshots** under `inputs/`, not whatever instructions
-are now at framework HEAD. `start` reads definitions from the pinned Git commit.
-The executed helper must match its pinned committed bytes. Commit intentional
-framework changes and update the project pin explicitly, or use a checkout of the
-existing pinned revision. The helper never commits changes for you.
+Use the run's **pinned role snapshots** under `inputs/`. `start` saves the
+effective Factory revision and reads its committed definitions. The executing
+helper must match the committed helper at the run's recorded revision. The run
+keeps that revision for the rest of delivery.
 
 All configured checks are required by default. A narrower `--required unit,lint`
 selection needs `--reason`. Reconciliation defaults to all currently configured
@@ -634,6 +664,28 @@ and a new report. Report references name accepted document paths (optional `#anc
 Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
 
 ## Pause, resume and repair
+
+### Use a matching Factory helper
+
+If the installed helper has changed, use an existing Factory checkout at the
+required commit or create a detached worktree. Use `framework_revision` from
+the saved run's `run.json` or `role-settings --run "$RUN" --role coordinator`
+for a saved run. For a fresh launch, use the selected commit in the helper's
+diagnostic, or the project's `framework_ref` under the default policy.
+
+```sh
+git -C "$FACTORY" worktree add --detach "$MATCHING_FACTORY" "$FRAMEWORK_REV"
+python3 "$MATCHING_FACTORY/neumann-factory" --project "$PROJECT" resume --run "$RUN"
+```
+
+Set `MATCHING_FACTORY` to a new absolute worktree path and `FRAMEWORK_REV` to
+the required commit. For a fresh launch, use `role-settings --role coordinator`
+in place of `resume --run "$RUN"`. For a saved run, keep the same project
+checkout and run ID for subsequent checkpoints and checks. Updating local
+`main`, changing the installation policy or reconciling project inputs leaves
+the run's Factory revision and role choices fixed.
+
+### Resume a run
 
 Before pausing, checkpoint completed work in `--reason`, blockers via repeated
 `--blocker`, and a concrete `--next`. Record observable session information with
