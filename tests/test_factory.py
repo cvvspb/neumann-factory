@@ -208,6 +208,98 @@ class FactoryTests(unittest.TestCase):
         self.assertIn(".builder.runtime is required", self.call("role-settings", expected=2).stderr)
         self.assertFalse(self.directory.exists())
 
+    def test_explorer_uses_the_selected_revision_without_attaching_or_bypassing_a_pin(self):
+        lookup = ("role-settings", "--role", "explorer")
+        target = self.area / "unattached"
+        make_repo(target)
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        (self.framework / "roles/explorer.md").write_text("Later instructions.\n")
+        commit(self.framework)
+        direct = self.call(*lookup, root=target)
+        self.assertEqual(direct["framework_revision"], git(self.framework, "rev-parse", "HEAD"))
+        self.assertEqual(direct["role"], "explorer")
+        self.assertEqual(direct["role_settings"], {"explorer": {
+            "runtime": "codex", "model": "gpt-6.2-sol", "effort": "high",
+            "sources": dict.fromkeys(("runtime", "model", "effort"), "shipped"),
+        }})
+        self.assertEqual(direct["argv"], ["--model", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"'])
+        self.assertFalse((target / ".agent").exists())
+        self.assertEqual(git(target, "status", "--porcelain"), "")
+        self.assertEqual(self.call(*lookup)["framework_revision"], self.config["framework_ref"])
+        with (self.framework / "neumann-factory").open("a") as helper:
+            helper.write("\n# New helper\n")
+        commit(self.framework)
+        self.assertIn("Helper differs from pinned revision", self.call(*lookup, expected=2).stderr)
+
+    def test_explorer_overrides_are_independent_of_designer(self):
+        lookup = ("role-settings", "--role", "explorer")
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        installed = self.role_file({
+            "designer": {"runtime": "codex", "model": "gpt-6-luna", "effort": "low"},
+            "explorer": {"runtime": "codex", "effort": "xhigh"},
+        }, "installation.json")
+        git(self.framework, "config", "--local", "neumannFactory.roleDefaultsFile", installed)
+        self.assertEqual(self.call(*lookup)["role_settings"]["explorer"]["model"], "gpt-6.2-sol")
+        self.project_roles({"explorer": {"runtime": "codex", "model": "gpt-6.2-astra"}})
+        launch = self.call(*lookup)
+        designer = self.call("role-settings", "--role", "designer")
+        self.assertEqual(launch["role_settings"]["explorer"]["effort"], "xhigh")
+        override = self.role_file({"explorer": {"effort": "medium"}})
+        choice = self.call(*lookup, "--overrides", override)
+        self.assertEqual(choice["role_settings"]["explorer"], {
+            "runtime": "codex", "model": "gpt-6.2-astra", "effort": "medium",
+            "sources": {"runtime": "project", "model": "project", "effort": "caller"},
+        })
+        self.assertEqual(self.call("role-settings", "--role", "designer", "--overrides", override), designer)
+        switch = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
+        override = self.role_file({"explorer": switch})
+        self.assertEqual(self.call(*lookup, "--overrides", override)["argv"],
+                         ["--model", "claude-opus-5-5", "--effort", "high"])
+        self.assertEqual(self.call(*lookup), launch)
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+
+    def test_explorer_rejects_invalid_settings_before_launch(self):
+        lookup = ("role-settings", "--role", "explorer")
+        for entry, message in (
+            ({"runtime": "claude-code"}, "requires a concrete model ID"),
+            ({"runtime": "claude-code", "model": "claude-opus-5-5"}, "supply an explicit effort"),
+            ({"model": "opus"}, "concrete model ID"),
+        ):
+            with self.subTest(entry=entry):
+                override = self.role_file({"explorer": entry})
+                refused = self.call(*lookup, "--overrides", override, expected=2)
+                self.assertIn("explorer", refused.stderr)
+                self.assertIn(message, refused.stderr)
+        self.project_roles({"explorer": {"effort": "high"}})
+        self.assertIn(".explorer.runtime is required", self.call(*lookup, expected=2).stderr)
+
+    def test_explorer_stays_out_of_preflight_snapshots_dispatch_and_resume(self):
+        roles = {"designer", "coordinator", "builder", "verifier", "observer"}
+        self.project_roles({"explorer": {"runtime": "codex", "effort": "low"}})
+        selection = self.call("role-settings", "--role", "coordinator")
+        self.assertEqual(set(selection["role_settings"]), roles)
+        receipt = self.area / "selection.json"
+        receipt.write_text(json.dumps(selection))
+        self.start("--coordinator-selection", str(receipt))
+        state = self.state()
+        self.assertEqual(state["role_settings"], selection["role_settings"])
+        self.assertEqual({item["source"] for item in state["inputs"] if item["source"].startswith("roles/")},
+                         {f"roles/{role}.md" for role in roles})
+        self.assertIn("invalid choice", self.cp("--session-role", "explorer", expected=2).stderr)
+        self.assertIn("invalid choice", self.dispatch("--role", "explorer", "--local-only", expected=2).stderr)
+        direct = ("role-settings", "--role", "explorer")
+        self.assertIn("Open Explorer directly", self.call(*direct, "--coordinator-open", expected=2).stderr)
+        self.assertEqual(self.call(*direct)["role_settings"]["explorer"]["effort"], "low")
+        for saved in (selection["role_settings"], None):
+            if saved is None:
+                self.legacy_run()
+            before = self.state()
+            refused = self.call(*direct, "--run", "risk", expected=2)
+            self.assertIn("Open Explorer directly", refused.stderr)
+            self.assertEqual(self.call("role-settings", "--run", "risk")["role_settings"], saved)
+            self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+            self.assertEqual(self.state(), before)
+
     def test_already_open_coordinator_requires_evidence_or_confirmation(self):
         begin = ("start", "--run", "risk", "--change", "requirements.md", "--assignment",
                  str(self.assignment), "--next", "Build R1", "--coordinator-open")

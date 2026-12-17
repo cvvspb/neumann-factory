@@ -5,6 +5,10 @@ to working code with the coding agent you already use. You agree what success
 looks like. A Coordinator manages implementation, review and repairs, so you
 can step away without having to pass instructions between agents.
 
+If you're still figuring out how the system works, [open Explorer directly](docs/OPERATING_GUIDE.md#explore-an-existing-project).
+It traces behaviour through the project and helps you predict what a change
+would affect. You can start without attaching the project or proposing a change.
+
 ## Why give coding agents constraints?
 
 A coding agent can make a reasonable guess about an ambiguous request, write a
@@ -69,10 +73,15 @@ pass belonged to an older commit.
 
 You'll need local Git checkouts of Neumann Factory and your project, Python
 3.10 or later on macOS or Linux, and a coding agent that can start fresh
-sessions. The [operating guide](docs/OPERATING_GUIDE.md#attach-a-project) shows
-how to attach your project and name its documents and checks.
+sessions. For example, you can [start an Explorer chat](docs/OPERATING_GUIDE.md#explore-an-existing-project)
+with a question about the existing export.
 
-Resolve the Designer's launch settings and open that agent in your project.
+> Use the Explorer role from Neumann Factory at [Factory path]. Where does
+> the invoice export get its filters, and does it share the table's page limit?
+
+For delivery, [attach your project](docs/OPERATING_GUIDE.md#attach-a-project)
+and name its documents and checks. To design a change, resolve the Designer's
+launch settings and open that agent in your project.
 Substitute the path to your Factory checkout and describe the problem as you
 would to a colleague. [Choose role settings before launch](docs/OPERATING_GUIDE.md#choose-role-settings-before-launch)
 

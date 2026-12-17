@@ -9,6 +9,41 @@ The Python helper uses the standard library. Use an installed agent runtime to
 launch fresh workers. Factory contributors use a project-local OpenSpec CLI for
 substantive changes. [Contributor setup and strict validation](OPENSPEC.md)
 
+## Explore an existing project
+
+Open [Explorer](../roles/explorer.md) for orientation, a focused question or
+a return to an earlier discussion. Set `FACTORY` and `PROJECT` to the absolute
+paths of the Factory and target Git checkouts. Resolve the launch before
+opening a fresh chat.
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings --role explorer
+```
+
+This read-only lookup uses the Factory's committed HEAD for an unattached
+project. An attached project needs a pin that supports Explorer and a matching
+helper. If they differ, use the pinned checkout or explicitly adopt a
+supporting revision. Keep the role and skills together at the returned
+`framework_revision`.
+
+Apply `role_settings.explorer` with the host's controls or pass `argv` to the
+selected runtime. Start in `PROJECT`. Substitute the Factory path, revision
+and resolved settings in this example.
+
+> Use roles/explorer.md from Neumann Factory at [Factory path], revision
+> [framework_revision]. I'm using Codex with gpt-6.2-sol at high effort.
+> Walk me through one invoice export. Where do filtering and pagination
+> happen and which parts would a new export format affect?
+
+Redirect the walkthrough at any point or ask for the answer directly. On
+return, share any earlier context you want rechecked. Explorer keeps no
+private record. To save a view, specify the artefact and destination, for
+example “Save just the export sequence in `docs/export.md`.”
+
+Take a proposed change to the Designer or an accepted one to the Coordinator.
+Explorer opens independently of delivery. Omit `--run` and
+`--coordinator-open`. No attachment or run is created.
+
 ## Start with an idea or an accepted spec
 
 Bring a vague idea to a Designer chat. The Designer inspects the project and
@@ -49,9 +84,15 @@ before starting the run. Either way, the Coordinator
 
 Each role has a runtime, concrete model ID and explicit reasoning effort.
 The pinned Factory revision supplies Codex `gpt-6.2-sol` at `high` for
-Designer, Coordinator, Builder and advisory Observer. It supplies Claude Code
-`claude-opus-5-5` at `high` for Verifier. An existing attachment adopts these
-defaults when you update its Factory pin to a revision with role settings.
+Explorer, Designer, Coordinator, Builder and advisory Observer. It supplies
+Claude Code `claude-opus-5-5` at `high` for Verifier. An existing attachment
+adopts these defaults when you update its Factory pin to a supporting revision.
+
+Explorer has its own settings. For a one-off effort change, pass
+`--overrides "$OVERRIDES"` to the [Explorer lookup](#explore-an-existing-project)
+with `{"roles":{"explorer":{"effort":"medium"}}}` in that file. Designer
+overrides have no effect on Explorer. Only an explicit `--role explorer`
+selects it. Coordinator preflight and saved runs keep the original five roles.
 
 An installation file or the optional `roles` object in `.agent/project.json`
 can provide only the roles and fields you need. Each project or installation
@@ -161,11 +202,18 @@ before starting work and its conditional skills when their stated triggers
 occur. The caller supplies no startup skill list.
 
 The Factory installs each skill once under `skills/`, outside runtime discovery
-paths. The lock and upstream licence are alongside the skill directories. Paths
-in a role refer to the Factory even when the agent runs in a consumer checkout.
-For a run, use a clean Factory checkout at its framework revision or read a
+paths. The lock and licence for upstream skills are alongside the directories.
+Paths in a role refer to the Factory even in a consumer checkout.
+Use a clean Factory checkout at the selected framework revision or read a
 named file with `git -C "$FACTORY" show "$FRAMEWORK_REV:skills/<skill>/SKILL.md"`.
 Use the same revision for companion files referenced by the skill.
+
+Only Explorer starts with [architectural-investigation](../skills/architectural-investigation/SKILL.md)
+and [architectural-explanation](../skills/architectural-explanation/SKILL.md).
+Use investigation alone with a repository and a factual question for findings
+without a walkthrough. Explorer reads existing glossaries directly and loads
+`domain-modeling` only for explicit requests to shape terminology or record a
+domain decision. A diagram request authorises just the diagram.
 
 The Designer starts by reading `grilling`. It consults the project glossary
 directly for established terms and reads `domain-modeling` when shaping terms,

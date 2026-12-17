@@ -30,6 +30,9 @@ The **Designer**’s transfer of the existing feature worktree to a fresh **Coor
 **Role**:
 A defined set of responsibilities and limits on an agent’s authority. Two agents using the same model can hold different **Roles**.
 
+**Explorer**:
+The **Role** an engineer opens directly to understand an existing system and predict the effects of a change. Exploration stays in conversation unless the engineer requests an artefact. It requires neither an **Accepted change** nor a **Run**.
+
 **Designer**:
 The optional **Role** that helps the user resolve an open design question. When a change is needed, the **Designer** drafts it in a dedicated feature worktree and records the user's acceptance on that branch before handoff.
 

@@ -477,6 +477,8 @@ else:
         state = resources.read_json(self.repo / ".agent/runs/fixture/run.json")
         metadata = resources.read_json(folder / "result.json")
         self.assertEqual(state["role_settings"], selection["role_settings"])
+        self.assertNotIn("explorer", state["role_settings"])
+        self.assertNotIn("roles/explorer.md", delivery.FACTORY_FILES)
         self.assertEqual(state["role_settings"]["builder"]["effort"], "low")
         self.assertEqual(state["role_settings"]["verifier"]["runtime"], "codex")
         self.assertEqual((metadata["requested_model"], metadata["requested_effort"]), ("gpt-6-luna", "medium"))

@@ -17,9 +17,10 @@ import tempfile
 import uuid
 
 VERSION = "0.2"
+RUN_ROLES = ("designer", "coordinator", "builder", "verifier", "observer")
 ROLE_DEFAULTS = {
     role: {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
-    for role in ("designer", "coordinator", "builder", "observer")
+    for role in ("designer", "coordinator", "builder", "observer", "explorer")
 }
 ROLE_DEFAULTS["verifier"] = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
 ROLE_FIELDS = ("runtime", "model", "effort")
@@ -27,7 +28,7 @@ RUNTIMES = {"codex", "claude-code"}
 MODEL_ALIASES = {"default", "best", "opus", "sonnet", "haiku", "opusplan"}
 ROLE_DEFAULTS_KEY = "neumannFactory.roleDefaultsFile"
 DEFINITIONS = ["neumann-factory", "AGENTS.md", "workflows/change.md"] + [
-    "roles/" + role + ".md" for role in ("designer", "coordinator", "builder", "verifier", "observer")
+    "roles/" + role + ".md" for role in RUN_ROLES
 ]
 TERMINAL = {"complete", "cancelled"}
 PHASES = {"ready", "building", "verifying", "blocked", "complete", "cancelled"}
@@ -156,14 +157,14 @@ def installation_roles(framework):
     return role_file(path, ROLE_DEFAULTS_KEY, require_runtime=True)
 
 
-def resolve_roles(project, installation, caller):
+def resolve_roles(project, installation, caller, roles=RUN_ROLES):
     result = {}
-    for role, shipped in ROLE_DEFAULTS.items():
+    for role in roles:
         override = caller.get(role, {})
         defaults = [
             ("project", project.get(role, {})),
             ("installation", installation.get(role, {})),
-            ("shipped", shipped),
+            ("shipped", ROLE_DEFAULTS[role]),
         ]
         default_runtime = next(entry["runtime"] for _, entry in defaults if "runtime" in entry)
         runtime = override.get("runtime", default_runtime)
@@ -211,6 +212,11 @@ def verify_open_coordinator(selection, observations):
 
 
 def role_lookup(args, root, framework):
+    roles = RUN_ROLES
+    if args.role == "explorer":
+        require(args.run is None and not args.coordinator_open,
+                "Open Explorer directly with role-settings --role explorer, without --run or --coordinator-open.")
+        roles = (args.role,)
     if args.run:
         require(args.overrides is None, "A saved run keeps its role choices; overrides require a new run.")
         _, state = load_run(root, args.run)
@@ -222,7 +228,7 @@ def role_lookup(args, root, framework):
         revision = config.get("framework_ref") or accepted_commit(framework, "HEAD")
         pinned_helper(framework, revision)
         caller = role_file(args.overrides, "caller overrides") if args.overrides else {}
-        selections = resolve_roles(config.get("roles", {}), installation_roles(framework), caller)
+        selections = resolve_roles(config.get("roles", {}), installation_roles(framework), caller, roles)
     if args.coordinator_open and selections:
         verify_open_coordinator(selections["coordinator"], observed(args))
     result = {"framework_revision": revision, "role_settings": selections}
@@ -1133,7 +1139,7 @@ def parser():
     cp.add_argument("--required")
     cp.add_argument("--repair", action="store_true")
     cp.add_argument("--new-assignment")
-    cp.add_argument("--session-role", choices=sorted(ROLE_DEFAULTS))
+    cp.add_argument("--session-role", choices=sorted(RUN_ROLES))
     cp.add_argument("--session-capture", type=Path, metavar="FILE", help="Import a completed Claude invocation.json.")
     cp.add_argument("--launch-failure", help="Record a native launcher rejection for the selected session role.")
     cp.add_argument("--report-kind", choices=["builder", "verifier", "observer"])
