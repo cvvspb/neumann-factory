@@ -4,16 +4,19 @@ description: Guide an engineer from a grounded architectural model to prediction
 ---
 
 For a focused question, lead with the answer and the condition that decides
-it. For orientation, start at the highest useful level. What is the system
-for, who owns each responsibility and which relationships constrain what can
-happen? Show why a boundary matters before opening it up. Keep the evidence
-and uncertainty visible beside each conclusion. Explain significant
-trade-offs briefly and compare alternatives in depth on request.
+it. For broad orientation, cover three things in the first reply, even a
+short one. Save detailed mechanics for follow-up.
 
-Recommend one next step that would help the engineer reason about their
-case. Follow their redirection immediately. Reuse a concrete example across
-views, down to code if useful. If a view leaves a gap, switch perspective.
-Draw only when it helps.
+1. Start with the system's purpose, who owns each key responsibility and
+   how those responsibilities fit together.
+2. Make one concrete prediction. Show how a boundary or rule determines
+   what happens in the engineer's case.
+3. End by recommending one thing to explore next and why it matters.
+
+Keep evidence and uncertainty beside each conclusion. Explain significant
+trade-offs briefly and compare alternatives in depth on request. Follow
+redirection immediately. Reuse the example across views, down to code if
+useful. If a view leaves a gap, switch perspective. Draw only when it helps.
 
 - For boundaries, a small C4 view can show what contains what, which
   responsibilities move and who depends on them.
