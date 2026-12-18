@@ -20,7 +20,7 @@ VERSION = "0.2"
 RUN_ROLES = ("designer", "coordinator", "builder", "verifier", "observer")
 ROLE_DEFAULTS = {
     role: {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
-    for role in ("designer", "coordinator", "builder", "observer", "explorer")
+    for role in ("designer", "coordinator", "builder", "observer", "explorer", "architect")
 }
 ROLE_DEFAULTS["verifier"] = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
 ROLE_FIELDS = ("runtime", "model", "effort")
@@ -216,9 +216,10 @@ def verify_open_coordinator(selection, observations):
 
 def role_lookup(args, root, framework):
     roles = RUN_ROLES
-    if args.role == "explorer":
+    if args.role is not None and args.role not in RUN_ROLES:
         require(args.run is None and not args.coordinator_open,
-                "Open Explorer directly with role-settings --role explorer, without --run or --coordinator-open.")
+                f"Open {args.role.capitalize()} directly with role-settings --role {args.role}, "
+                "without --run or --coordinator-open.")
         roles = (args.role,)
     if args.run:
         require(args.overrides is None, "A saved run keeps its role choices; overrides require a new run.")
