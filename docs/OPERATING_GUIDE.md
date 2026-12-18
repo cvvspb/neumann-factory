@@ -54,10 +54,14 @@ Open [Architect](../roles/architect.md) directly in the project. Set
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings --role architect
 ```
 
-Use a supporting Factory revision. Apply `role_settings.architect` in the
-host or pass `argv` to the selected runtime. Read the role and both skills
-from the returned `framework_revision`. As with Explorer, omit `--run` and
-`--coordinator-open`. No project attachment or delivery run is needed.
+For an attached project pinned to a revision without Architect, the
+[latest local version policy](#follow-the-latest-local-factory-main) works
+once the Factory's local `main` includes the role. The project pin stays intact.
+
+Apply `role_settings.architect` in the host or pass `argv` to the selected
+runtime. Use the returned `framework_revision` for the role and both skills.
+As with Explorer, omit `--run` and `--coordinator-open`. No project attachment
+or delivery run is needed.
 
 > Use roles/architect.md from Neumann Factory at [Factory path], revision
 > [framework_revision]. I'm using Codex with gpt-6.2-sol at high effort.

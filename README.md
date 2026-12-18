@@ -9,7 +9,7 @@ If you're still figuring out how the system works, [open Explorer directly](docs
 It traces behaviour through the project and helps you predict what a change
 would affect. You can start without attaching the project or proposing a change.
 
-If you’re deciding what to refactor, [ask Architect to review the design](docs/OPERATING_GUIDE.md#review-modules-and-interfaces).
+If you're deciding what to refactor, [ask Architect to review the design](docs/OPERATING_GUIDE.md#review-modules-and-interfaces).
 It shows where callers need to know too much, compares alternative interfaces
 and suggests how to check whether the next change gets easier.
 
