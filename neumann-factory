@@ -673,15 +673,7 @@ def mismatches(root, framework, run, state):
     for artifact in state["inputs"] + state["assignments"]:
         if not intact(run, artifact):
             problems.append("Snapshot/assignment altered or missing: " + artifact["path"])
-    for check in state["checks"]:
-        if check["eligible"]:
-            for output in check["outputs"]:
-                if not intact(run, output):
-                    problems.append("Check output altered or missing: " + output["path"])
-    if state["active_verifier"]:
-        report = next(r for r in state["reports"] if r["id"] == state["active_verifier"])
-        if not intact(run, report):
-            problems.append("Verifier report altered or missing: " + report["path"])
+    problems.extend(Evidence.find_integrity_problems(run, state))
     return problems
 
 
@@ -1061,6 +1053,62 @@ def check(args, root, framework, run, state):
             "outputs": record["outputs"], "exit_code": 0 if record["outcome"] == "passed" else 1}
 
 
+class Evidence:
+    """Read-only integrity and completion rules for recorded evidence."""
+
+    @staticmethod
+    def _active_verifier_report(state):
+        return next(r for r in state["reports"] if r["id"] == state["active_verifier"])
+
+    @staticmethod
+    def find_integrity_problems(run, state):
+        """Inspect every eligible check output, then the active report if present."""
+        problems = []
+        for check in state["checks"]:
+            if check["eligible"]:
+                for output in check["outputs"]:
+                    if not intact(run, output):
+                        problems.append("Check output altered or missing: " + output["path"])
+        if state["active_verifier"]:
+            report = Evidence._active_verifier_report(state)
+            if not intact(run, report):
+                problems.append("Verifier report altered or missing: " + report["path"])
+        return problems
+
+    @staticmethod
+    def validate_for_completion(run, state):
+        require(state["active_verifier"], "Missing current verifier report.")
+        metadata = Evidence._active_verifier_report(state)
+        if "session_index" in metadata:
+            problem = session_problem(run, state, state["sessions"][metadata["session_index"]])
+            require(not problem, problem)
+        require(intact(run, metadata), "Verifier report hash mismatch.")
+        report = read_json(local(run, metadata["path"]))
+        verifier_shape(report)
+        require(report["verdict"] == "pass", "Verifier is " + report["verdict"] + ", not pass.")
+        require(not any(o["blocking"] for o in report["omissions"]), "Verifier lists an acceptance-blocking omission.")
+        require(report["candidate_commit"] == state["candidate"]["commit"], "Verifier candidate is stale.")
+        require(report["accepted_input_fingerprint"] == state["accepted_input_fingerprint"], "Verifier inputs are stale.")
+        required = set(state["required_check_ids"])
+        require(set(report["required_check_ids"]) == required, "Verifier required-check set differs.")
+        sources = {x["source"] for x in state["inputs"] if x["role"] in {"document", "change", "binding"}}
+        for reference in report["requirement_references"]:
+            require(reference in sources or any(reference.startswith(path + "#") for path in sources),
+                    "Verifier requirement references must name accepted canonical inputs: " + reference)
+        latest = {c["check_id"]: c for c in state["checks"] if c["check_id"] in required}
+        require(set(latest) == required, "Missing required checks: " + ", ".join(sorted(required - set(latest))))
+        require(set(report["evidence_ids"]) == {c["id"] for c in latest.values()},
+                "Verifier evidence must identify the latest result for every required check.")
+        for record in latest.values():
+            require(record["outcome"] == "passed" and record["exit_status"] == 0 and record["eligible"],
+                    "Required evidence is failed, unfinished or ineligible: " + record["id"])
+            require(record["before"] == state["candidate"] == record["after"] and
+                    record["accepted_input_fingerprint"] == state["accepted_input_fingerprint"] and
+                    set(record["required_check_ids"]) == required, "Required evidence is stale: " + record["id"])
+            require(len(record["outputs"]) == 2 and all(intact(run, x) for x in record["outputs"]),
+                    "Check output hash mismatch: " + record["id"])
+
+
 def gate(root, framework, run, state):
     problems = mismatches(root, framework, run, state)
     require(not problems, "; ".join(problems))
@@ -1069,36 +1117,7 @@ def gate(root, framework, run, state):
             "Preserve these paths and deliberately commit authorized work or start a new run in a clean checkout:\n" +
             candidate(root)["status"])
     require(not any(c["outcome"] == "running" for c in state["checks"]), "Unfinished checks cannot complete.")
-    require(state["active_verifier"], "Missing current verifier report.")
-    metadata = next(r for r in state["reports"] if r["id"] == state["active_verifier"])
-    if "session_index" in metadata:
-        problem = session_problem(run, state, state["sessions"][metadata["session_index"]])
-        require(not problem, problem)
-    require(intact(run, metadata), "Verifier report hash mismatch.")
-    report = read_json(local(run, metadata["path"]))
-    verifier_shape(report)
-    require(report["verdict"] == "pass", "Verifier is " + report["verdict"] + ", not pass.")
-    require(not any(o["blocking"] for o in report["omissions"]), "Verifier lists an acceptance-blocking omission.")
-    require(report["candidate_commit"] == state["candidate"]["commit"], "Verifier candidate is stale.")
-    require(report["accepted_input_fingerprint"] == state["accepted_input_fingerprint"], "Verifier inputs are stale.")
-    required = set(state["required_check_ids"])
-    require(set(report["required_check_ids"]) == required, "Verifier required-check set differs.")
-    sources = {x["source"] for x in state["inputs"] if x["role"] in {"document", "change", "binding"}}
-    for reference in report["requirement_references"]:
-        require(reference in sources or any(reference.startswith(path + "#") for path in sources),
-                "Verifier requirement references must name accepted canonical inputs: " + reference)
-    latest = {c["check_id"]: c for c in state["checks"] if c["check_id"] in required}
-    require(set(latest) == required, "Missing required checks: " + ", ".join(sorted(required - set(latest))))
-    require(set(report["evidence_ids"]) == {c["id"] for c in latest.values()},
-            "Verifier evidence must identify the latest result for every required check.")
-    for record in latest.values():
-        require(record["outcome"] == "passed" and record["exit_status"] == 0 and record["eligible"],
-                "Required evidence is failed, unfinished or ineligible: " + record["id"])
-        require(record["before"] == state["candidate"] == record["after"] and
-                record["accepted_input_fingerprint"] == state["accepted_input_fingerprint"] and
-                set(record["required_check_ids"]) == required, "Required evidence is stale: " + record["id"])
-        require(len(record["outputs"]) == 2 and all(intact(run, x) for x in record["outputs"]),
-                "Check output hash mismatch: " + record["id"])
+    Evidence.validate_for_completion(run, state)
 
 
 def complete(root, framework, run, state):

@@ -1355,6 +1355,149 @@ class FactoryTests(unittest.TestCase):
         self.cp("--phase", "cancelled", "--next", "Inspect any remaining worker")
         self.cp("--phase", "verifying", expected=2)
 
+    def assert_evidence_context_unchanged(self, initial):
+        state = self.state()
+        self.assertFalse(initial["candidate"]["status"])
+        for field in ("candidate", "accepted_input_fingerprint", "required_check_ids"):
+            self.assertEqual(state[field], initial[field])
+        for check in state["checks"]:
+            self.assertEqual(check["before"], initial["candidate"])
+            self.assertEqual(check["after"], initial["candidate"])
+            self.assertEqual(check["accepted_input_fingerprint"], initial["accepted_input_fingerprint"])
+            self.assertEqual(check["required_check_ids"], initial["required_check_ids"])
+
+    def assert_completion_refused(self, reason):
+        refusal = self.call("complete", "--run", "risk", expected=2)
+        self.assertEqual(refusal.stdout, "")
+        self.assertEqual(refusal.stderr, "Refused: " + reason + "\n")
+
+    def start_toggleable_evidence_check(self):
+        # Change the command's outcome without touching its configuration or the candidate.
+        failure_flag = Path(".agent/runs/fail-unit")
+        self.change_command("from pathlib import Path; "
+                            f"raise SystemExit(7 if Path({str(failure_flag)!r}).exists() else 0)")
+        self.start()
+        return self.root / failure_flag
+
+    def test_evidence_validation_completes_with_latest_eligible_results(self):
+        config_path = self.root / ".agent/project.json"
+        config = json.loads(config_path.read_text())
+        config["checks"].append(dict(config["checks"][0], id="second"))
+        config_path.write_text(json.dumps(config))
+        commit(self.root)
+        self.start()
+        initial = self.state()
+        earlier = self.check()
+        second = self.check(identity="second")
+        latest = self.check()
+        self.assertEqual(initial["required_check_ids"], ["second", "unit"])
+        self.assertTrue(all(result["eligible"] for result in (earlier, second, latest)))
+        self.assertNotEqual(earlier["id"], latest["id"])
+        self.report(evidence_ids=[second["id"], latest["id"]])
+        report_id = self.state()["active_verifier"]
+        self.assertIsNotNone(report_id)
+        completed = self.call("complete", "--run", "risk")
+        self.assertEqual(completed["phase"], "complete")
+        self.assertEqual(completed["candidate_commit"], initial["candidate"]["commit"])
+        self.assertEqual(completed["verifier_report"], report_id)
+        self.assert_evidence_context_unchanged(initial)
+
+    def test_evidence_validation_refuses_latest_failure_despite_earlier_pass(self):
+        failure_flag = self.start_toggleable_evidence_check()
+        initial = self.state()
+        earlier = self.check()
+        failure_flag.touch()
+        latest = json.loads(self.check(expected=1).stdout)
+        self.assertTrue(earlier["eligible"])
+        self.assertEqual(latest["outcome"], "failed")
+        self.assertFalse(latest["eligible"])
+        self.report(evidence_ids=[latest["id"]])
+        self.assert_completion_refused("Required evidence is failed, unfinished or ineligible: " + latest["id"])
+        self.assert_evidence_context_unchanged(initial)
+
+    def test_evidence_validation_imports_then_refuses_superseded_citation(self):
+        self.start()
+        initial = self.state()
+        earlier = self.check()
+        latest = self.check()
+        self.assertTrue(earlier["eligible"])
+        self.assertTrue(latest["eligible"])
+        self.assertNotEqual(earlier["id"], latest["id"])
+        imported = self.report(evidence_ids=[earlier["id"]])
+        self.assertEqual(imported["phase"], "verifying")
+        state = self.state()
+        metadata = state["reports"][-1]
+        self.assertEqual(state["active_verifier"], metadata["id"])
+        stored = json.loads((self.directory / metadata["path"]).read_text())
+        self.assertEqual(stored["evidence_ids"], [earlier["id"]])
+        self.assert_completion_refused("Verifier evidence must identify the latest result for every required check.")
+        self.assert_evidence_context_unchanged(initial)
+
+    def test_evidence_validation_reports_earlier_output_before_active_report(self):
+        self.start()
+        initial = self.state()
+        earlier = self.check()
+        latest = self.check()
+        self.assertTrue(earlier["eligible"])
+        self.assertTrue(latest["eligible"])
+        self.assertNotEqual(earlier["id"], latest["id"])
+        self.report(evidence_ids=[latest["id"]])
+        output_path = earlier["outputs"][0]["path"]
+        output = self.directory / output_path
+        original_output = output.read_bytes()
+        report_path = self.state()["reports"][-1]["path"]
+        report = self.directory / report_path
+        output_problem = "Check output altered or missing: " + output_path
+        report_problem = "Verifier report altered or missing: " + report_path
+        output.write_bytes(original_output + b"tampered")
+        self.assertEqual(self.call("resume", "--run", "risk")["mismatches"], [output_problem])
+        self.assert_completion_refused(output_problem)
+
+        output.write_bytes(original_output)
+        self.cp("--phase", "verifying")
+        output.write_bytes(original_output + b"tampered")
+        report.write_bytes(report.read_bytes() + b"tampered")
+        self.assertEqual(self.call("resume", "--run", "risk")["mismatches"], [output_problem, report_problem])
+        self.assert_completion_refused(output_problem + "; " + report_problem)
+        self.assert_evidence_context_unchanged(initial)
+
+    def test_evidence_validation_saves_blocker_and_clears_it_after_recovery(self):
+        failure_flag = self.start_toggleable_evidence_check()
+        initial = self.state()
+        failure_flag.touch()
+        failed = json.loads(self.check(expected=1).stdout)
+        self.report(evidence_ids=[failed["id"]])
+        failed_report = self.state()["active_verifier"]
+        self.assertIsNotNone(failed_report)
+        reason = "Required evidence is failed, unfinished or ineligible: " + failed["id"]
+        self.assert_completion_refused(reason)
+        blocked = self.state()
+        self.assertEqual(blocked["phase"], "blocked")
+        self.assertEqual(blocked["blockers"], [reason])
+        self.assertEqual(blocked["history"][-1]["event"], "completion-blocked")
+        self.assertEqual(blocked["history"][-1]["reason"], reason)
+        self.assertEqual(blocked["next_action"],
+                         "Inspect the blocker; reconcile changes, capture required checks, and obtain a fresh verifier.")
+        handoff = (self.directory / "handoff.md").read_text()
+        self.assertIn("\nPhase: blocked\n", handoff)
+        self.assertIn(f"\n{reason}\n{blocked['next_action']}\n", handoff)
+
+        self.assertEqual(self.cp("--phase", "verifying")["phase"], "verifying")
+        failure_flag.unlink()
+        latest = self.check()
+        self.assertTrue(latest["eligible"])
+        self.assertIsNone(self.state()["active_verifier"])
+        self.report(evidence_ids=[latest["id"]])
+        completed = self.call("complete", "--run", "risk")
+        state = self.state()
+        self.assertEqual(completed["verifier_report"], state["active_verifier"])
+        self.assertNotEqual(completed["verifier_report"], failed_report)
+        self.assertEqual(state["phase"], "complete")
+        self.assertEqual(state["blockers"], [])
+        self.assertEqual(state["history"][-1]["event"], "complete")
+        self.assertIn(blocked["history"][-1], state["history"])
+        self.assert_evidence_context_unchanged(initial)
+
     def test_pass_gate_and_ignored_test_byproducts(self):
         self.change_command("from pathlib import Path; p=Path('__pycache__'); p.mkdir(exist_ok=True); (p/'result').write_text('ignored'); print('pass')")
         self.start()
