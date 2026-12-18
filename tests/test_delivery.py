@@ -395,6 +395,7 @@ else:
             "coordinator": {"runtime": "codex", "model": "gpt-6-luna", "effort": "medium"},
             "builder": {"effort": "low"},
             "verifier": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+            "architect": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"},
         }}))
         codex = self.root / "codex"
         codex.write_text(f"#!{sys.executable}\n" + dedent("""\
@@ -477,8 +478,10 @@ else:
         state = resources.read_json(self.repo / ".agent/runs/fixture/run.json")
         metadata = resources.read_json(folder / "result.json")
         self.assertEqual(state["role_settings"], selection["role_settings"])
-        self.assertNotIn("explorer", state["role_settings"])
-        self.assertNotIn("roles/explorer.md", delivery.FACTORY_FILES)
+        roles = {"designer", "coordinator", "builder", "verifier", "observer"}
+        self.assertEqual(set(state["role_settings"]), roles)
+        self.assertEqual({path for path in delivery.FACTORY_FILES if path.startswith("roles/")},
+                         {f"roles/{role}.md" for role in roles})
         self.assertEqual(state["role_settings"]["builder"]["effort"], "low")
         self.assertEqual(state["role_settings"]["verifier"]["runtime"], "codex")
         self.assertEqual((metadata["requested_model"], metadata["requested_effort"]), ("gpt-6-luna", "medium"))
