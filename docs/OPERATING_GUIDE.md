@@ -44,6 +44,32 @@ Take a proposed change to the Designer or an accepted one to the Coordinator.
 Explorer opens independently of delivery. Omit `--run` and
 `--coordinator-open`. No attachment or run is created.
 
+## Review modules and interfaces
+
+Open [Architect](../roles/architect.md) directly in the project. Set
+`FACTORY` and `PROJECT` to the absolute checkout paths, then resolve the
+[launch settings](#choose-role-settings-before-launch).
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings --role architect
+```
+
+Use a supporting Factory revision. Apply `role_settings.architect` in the
+host or pass `argv` to the selected runtime. Read the role and both skills
+from the returned `framework_revision`. As with Explorer, omit `--run` and
+`--coordinator-open`. No project attachment or delivery run is needed.
+
+> Use roles/architect.md from Neumann Factory at [Factory path], revision
+> [framework_revision]. I'm using Codex with gpt-6.2-sol at high effort.
+> We keep changing the invoice filters. Which interface makes that hard?
+
+A broad review recommends where to start. To go deeper, pick a finding or
+start with a focused question such as “How could Export use the same
+filters as the table without knowing about pagination?” Architect compares
+the existing design and alternatives, including what might break and how
+to test the benefit. It can recommend keeping the design. The review stays
+in chat. Take a recommendation to Designer to shape a change.
+
 ## Start with an idea or an accepted spec
 
 Bring a vague idea to a Designer chat. The Designer inspects the project and
@@ -84,15 +110,15 @@ before starting the run. Either way, the Coordinator
 
 Each role has a runtime, concrete model ID and explicit reasoning effort.
 The selected Factory revision supplies the shipped settings. The current
-defaults are Codex `gpt-6.2-sol` at `high` for Explorer, Designer,
+defaults are Codex `gpt-6.2-sol` at `high` for Explorer, Architect, Designer,
 Coordinator, Builder and advisory Observer, and Claude Code
 `claude-opus-5-5` at `high` for Verifier.
 
-Explorer has its own settings. For a one-off effort change, pass
-`--overrides "$OVERRIDES"` to the [Explorer lookup](#explore-an-existing-project)
-with `{"roles":{"explorer":{"effort":"medium"}}}` in that file. Designer
-overrides have no effect on Explorer. Only an explicit `--role explorer`
-selects it. Coordinator preflight and saved runs keep the original five roles.
+Explorer and Architect each have independent settings. For example, pass
+`--overrides "$OVERRIDES"` to the [Architect lookup](#review-modules-and-interfaces)
+with `{"roles":{"architect":{"effort":"medium"}}}` in that file. This changes
+only that launch. Each standalone role requires explicit selection with
+`--role`. Coordinator preflight and saved runs keep the original five roles.
 
 An installation file or the optional `roles` object in `.agent/project.json`
 can provide only the roles and fields you need. Each project or installation
@@ -239,8 +265,12 @@ Use a clean Factory checkout at the selected framework revision or read a
 named file with `git -C "$FACTORY" show "$FRAMEWORK_REV:skills/<skill>/SKILL.md"`.
 Use the same revision for companion files referenced by the skill.
 
-Only Explorer starts with [architectural-investigation](../skills/architectural-investigation/SKILL.md)
-and [architectural-explanation](../skills/architectural-explanation/SKILL.md).
+Explorer and Architect both start with
+[architectural-investigation](../skills/architectural-investigation/SKILL.md).
+Explorer also reads [architectural-explanation](../skills/architectural-explanation/SKILL.md)
+to guide a walkthrough. Architect instead reads
+[module-review](../skills/module-review/SKILL.md) to assess interface costs.
+
 Use investigation alone with a repository and a factual question for findings
 without a walkthrough. Explorer reads existing glossaries directly and loads
 `domain-modeling` only for explicit requests to shape terminology or record a

@@ -33,6 +33,9 @@ A defined set of responsibilities and limits on an agent’s authority. Two agen
 **Explorer**:
 The **Role** an engineer opens directly to understand an existing system and predict the effects of a change. Exploration stays in conversation unless the engineer requests an artefact. It requires neither an **Accepted change** nor a **Run**.
 
+**Architect**:
+The **Role** that reviews modules and interfaces and advises whether a refactoring would make a likely change easier. Its recommendations stay in conversation and carry no authority to start a **Run**.
+
 **Designer**:
 The optional **Role** that helps the user resolve an open design question. When a change is needed, the **Designer** drafts it in a dedicated feature worktree and records the user's acceptance on that branch before handoff.
 
