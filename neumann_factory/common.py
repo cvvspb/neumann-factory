@@ -1,0 +1,104 @@
+"""File, process and Git operations shared by the Factory commands."""
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import tempfile
+
+FACTORY_ROOT = Path(__file__).resolve().parents[1]
+
+
+class Refused(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Refused(message)
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def slug(value):
+    require(isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", value),
+            "IDs must be 1–80 letters, digits, underscores or hyphens.")
+    return value
+
+
+def local(root, relative):
+    """Refuse escape paths and symlinks, including intermediate components."""
+    p = Path(relative)
+    require(str(relative) and not p.is_absolute() and ".." not in p.parts,
+            "Expected a project-relative path: " + str(relative))
+    cursor = root
+    for part in p.parts:
+        cursor = cursor / part
+        require(not cursor.is_symlink(), "Symlink is not a managed path: " + str(cursor))
+    return cursor
+
+
+def git(root, *args, ok=True):
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    if ok:
+        require(result.returncode == 0, result.stderr.decode(errors="replace").strip())
+    return result
+
+
+def checkout(path):
+    root = Path(path).resolve(strict=True)
+    top = Path(git(root, "rev-parse", "--show-toplevel").stdout.decode().strip()).resolve()
+    require(root == top, "--project/--framework must name the Git checkout root.")
+    return root
+
+
+def atomic(path, data):
+    require(not path.is_symlink(), "Refusing to replace a symlink: " + str(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".save-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def read_json(path):
+    return json.loads(path.read_bytes())
+
+
+def intact(run, artifact):
+    try:
+        return digest(local(run, artifact["path"]).read_bytes()) == artifact["sha256"]
+    except (OSError, Refused):
+        return False
+
+
+def stop_group(process):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+    process.wait(timeout=1)

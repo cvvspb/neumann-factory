@@ -170,9 +170,11 @@ Repeat `--case` with case IDs or manifest paths in the order you want them
 reported. The single-case syntax `compare CASE OUTPUT` uses the same batch
 runner. To compare two Factory revisions, pass `--factory-only` and two
 distinct `--factory-revision` values. Revision names are resolved once before
-dispatch. Each Factory attempt receives the pinned helper, roles and workflow
-in a shallow installation. The runner excludes a case if it finds a private
-patch fragment in the exported files.
+dispatch. Each Factory attempt receives a shallow installation of the pinned
+helper, roles and workflow. For revisions that use the Python package, this
+includes the allowlisted runtime modules in `neumann_factory/`. The runner
+uses the same file list for isolation probes and excludes a case if it finds
+a private patch fragment in any exported file.
 
 The following command exercises both Docker environments and the common grader
 without launching a model. The trusted fixture driver runs each public check

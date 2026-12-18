@@ -1,0 +1,179 @@
+"""Record session observations and link reports to launches in the right attempt."""
+import json
+from pathlib import Path
+
+from .common import Refused, digest, intact, local, now, require, slug
+from .role import ROLE_FIELDS, get_observed_settings, get_requested_settings, find_setting_mismatches
+
+
+def _describe_launch(state, role, session_id, observations, **evidence):
+    selection = state.get("role_settings", {}).get(role)
+    metadata = {"role": role, "session_id": session_id, "at": now(), **evidence}
+    if selection is None:
+        return {**metadata, "runtime": observations["runtime"], "model": observations["model"]}
+    assignment = state["assignments"][-1]
+    return {**metadata, "assignment_id": assignment["id"], "attempt": assignment["attempt"],
+            "requested": get_requested_settings(selection), "observed": observations,
+            "mismatches": find_setting_mismatches(selection, observations)}
+
+
+def _list_attempt_sessions(state, role):
+    assignment = state["assignments"][-1]
+    return [session for session in state["sessions"] if session["role"] == role and
+            (role == "coordinator" or (session.get("assignment_id"), session.get("attempt")) ==
+             (assignment["id"], assignment["attempt"]))]
+
+
+def _find_latest_session(state, role):
+    sessions = _list_attempt_sessions(state, role)
+    return sessions[-1] if sessions else None
+
+
+def _find_session_problem(run, state, session):
+    if session is None:
+        return None
+    role, session_id = session["role"], session["session_id"]
+    related = [session]
+    if session_id != "unknown":
+        related = [item for item in state["sessions"] if item["role"] == role and item["session_id"] == session_id]
+    for item in related:
+        if item.get("mismatches"):
+            return f"{role} session {session_id} reported a settings mismatch: " + "; ".join(item["mismatches"])
+        if item.get("launch_failure"):
+            return f"{role} session {session_id} failed with settings {item['requested']}: {item['launch_failure']}"
+        if item.get("capture") and not intact(run, item["capture"]):
+            return f"{role} session {session_id} capture was altered or removed."
+    return None
+
+
+def require_coordinator_settings(run, state):
+    """Refuse a state change if the latest Coordinator session has an unresolved problem."""
+    problem = _find_session_problem(run, state, _find_latest_session(state, "coordinator"))
+    if problem:
+        raise Refused(problem + " Record a fresh Coordinator using the saved settings.")
+
+
+def _import_session(run, state, args):
+    path = args.session_capture
+    if path:
+        require(not args.session_role and not args.launch_failure and args.session_id == "unknown" and
+                all(value == "unknown" for value in get_observed_settings(args).values()),
+                "A captured session supplies its own role, session ID and observations.")
+        require(path.absolute().is_relative_to(run), "Capture must be in this run's artifacts.")
+        relative = str(path.absolute().relative_to(run))
+        raw = local(run, relative).read_bytes()
+        capture = json.loads(raw)
+        session_id = slug(capture["claude_session_id"])
+        require(relative == f"artifacts/claude-{session_id}/invocation.json",
+                "Use a Claude invocation.json from this run's artifacts.")
+        assignment = state["assignments"][-1]
+        require(capture["run_id"] == state["run_id"] and capture["project_root"] == state["checkout_root"]
+                and capture["assignment_id"] == assignment["id"] and capture["attempt"] == assignment["attempt"]
+                and capture["assignment_sha256"] == assignment["sha256"] and capture.get("finished_at"),
+                "Capture must be finished and belong to the current run, assignment and attempt.")
+        role = capture["worker_role"]
+        selection = state.get("role_settings", {}).get(role)
+        require(selection is not None and selection["runtime"] == "claude-code"
+                and capture.get("requested") == get_requested_settings(selection),
+                f"{role}: capture does not apply the saved Claude Code selection.")
+        values = capture["observed"]
+        require(isinstance(values, dict) and values.keys() == set(ROLE_FIELDS) and
+                all(isinstance(value, str) and value for value in values.values()),
+                f"{role}: capture has invalid observations.")
+        evidence = {"capture": {"path": relative, "sha256": digest(raw)}}
+        if capture["exit_status"] != 0:
+            failure = capture.get("launch_error") or (
+                "interrupted" if capture.get("interrupted") else f"exit status {capture['exit_status']}"
+            )
+            evidence["launch_failure"] = failure + ". See " + str(Path(relative).with_name("stderr.log"))
+        return _describe_launch(state, role, session_id, values, **evidence)
+    if args.session_role:
+        evidence = {"launch_failure": args.launch_failure} if args.launch_failure and state.get("role_settings") else {}
+        return _describe_launch(state, args.session_role, args.session_id, get_observed_settings(args), **evidence)
+    require(not args.launch_failure, "--launch-failure requires --session-role.")
+    return None
+
+
+def _resolve_producer(state, role, imported, session_id, report):
+    if not state.get("role_settings"):
+        require(session_id is None, "--report-session-id requires saved role settings.")
+        return None
+    supplied = report.get("session")
+    nested_id = supplied.get("session_id") if isinstance(supplied, dict) else None
+    claims = [claim for claim in (report.get("session_id"), nested_id) if claim not in (None, "unknown")]
+    require(all(isinstance(claim, str) and claim for claim in claims),
+            "Verifier report session IDs must be concrete IDs or unknown.")
+    require(len(set(claims)) <= 1, "Verifier report contains conflicting session IDs.")
+    claimed_id = claims[0] if claims else None
+    require(session_id is None or session_id and session_id != "unknown",
+            "--report-session-id requires a concrete runtime session ID.")
+    require(session_id is None or claimed_id is None or claimed_id == session_id,
+            "Verifier report session ID differs from --report-session-id.")
+    producer_id = session_id or claimed_id
+    sessions = _list_attempt_sessions(state, role)
+    prior_mismatch = any(entry.get("mismatches") for entry in sessions[:-1])
+    if imported is not None:
+        imported_id = imported["session_id"]
+        require(producer_id is None or producer_id == imported_id,
+                "Report session ID differs from the imported session.")
+        require(not prior_mismatch or imported_id.strip() and imported_id != "unknown",
+                f"A {role} session reported a settings mismatch in this assignment attempt. "
+                "Import the report with a concrete --session-id or a capture from the producing session.")
+        return imported
+    if producer_id is not None:
+        producer = next((entry for entry in reversed(sessions) if entry["session_id"] == producer_id), None)
+        require(producer is not None,
+                f"Report session {producer_id} has no recorded {role} session in this assignment attempt.")
+        return producer
+    latest = sessions[-1] if sessions else None
+    if latest is not None and not latest.get("mismatches"):
+        require(not prior_mismatch,
+                f"A {role} session reported a settings mismatch in this assignment attempt. "
+                "Supply --report-session-id for the producing session or import its evidence with the report.")
+    return latest
+
+
+def record_coordinator(run, state, session_id, observations, confirmation):
+    """Retain the initial Coordinator observations, including mismatches."""
+    details = {"user_confirmed": confirmation} if confirmation else {}
+    session = _describe_launch(state, "coordinator", session_id, observations, **details)
+    state["sessions"].append(session)
+    return _find_session_problem(run, state, session)
+
+
+def record_launch(run, state, request):
+    """Append a native observation or finished capture before evaluating that session."""
+    session = _import_session(run, state, request)
+    if session:
+        state["sessions"].append(session)
+    return session, _find_session_problem(run, state, session)
+
+
+def identify_producer(run, state, role, imported, session_id, report):
+    """Return the session reference to store with a report and any reason to refuse it."""
+    session = _resolve_producer(state, role, imported, session_id, report)
+    if session is None:
+        return None, None
+    index = next(i for i, item in enumerate(state["sessions"]) if item is session)
+    return index, _find_session_problem(run, state, session)
+
+
+def find_producer_problem(run, state, metadata):
+    """Recheck the recorded producer, including related launches and capture integrity."""
+    if "session_index" in metadata:
+        return _find_session_problem(run, state, state["sessions"][metadata["session_index"]])
+    return None
+
+
+def describe_settings(run, state):
+    """Summarise the pinned roles and any current session problems for a handoff."""
+    rows = []
+    if state.get("role_settings"):
+        rows += ["", "## Saved role settings", ""]
+        for role, settings in state["role_settings"].items():
+            values = ", ".join(f"{field} {settings[field]} ({settings['sources'][field]})" for field in ROLE_FIELDS)
+            rows.append(f"- {role}: {values}")
+            problem = _find_session_problem(run, state, _find_latest_session(state, role))
+            if problem:
+                rows.append(f"  - {problem}")
+    return rows

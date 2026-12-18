@@ -41,9 +41,13 @@ ATTEMPT_SECONDS = 1800
 STOCK_DRIVER = Path(__file__).resolve().with_name("codex_solver.py")
 REGISTRY = Path(__file__).resolve().with_name("cases")
 DEFAULT_CONFIG = Path(__file__).resolve().with_name("config.json")
-FACTORY_FILES = ("neumann-factory", "AGENTS.md", "workflows/change.md") + tuple(
+LEGACY_FACTORY_FILES = ("neumann-factory", "AGENTS.md", "workflows/change.md") + tuple(
     "roles/" + role + ".md"
     for role in ("designer", "coordinator", "builder", "verifier", "observer")
+)
+FACTORY_FILES = LEGACY_FACTORY_FILES + tuple(
+    f"neumann_factory/{module}.py"
+    for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "claude")
 )
 
 
@@ -86,16 +90,24 @@ def prepare(case, workspace, folder):
     return brief
 
 
+def factory_files(repo, commit):
+    """Select the export allowlist from the pinned tree without executing its code."""
+    if git(repo, "ls-tree", commit, "--", "neumann_factory"):
+        return FACTORY_FILES
+    return LEGACY_FACTORY_FILES
+
+
 def factory_install(repo, commit, destination):
     """Export only runtime definitions while preserving their attributed Git revision."""
+    files = factory_files(repo, commit)
     destination.mkdir()
     git(destination, "init", "--quiet")
     objects = [("commit", commit)]
-    for relative in ("", "roles", "workflows"):
+    for relative in sorted({path.rpartition("/")[0] for path in files}):
         expression = commit + ":" + relative if relative else commit + "^{tree}"
         tree = git(repo, "rev-parse", "--verify", expression).decode().strip()
         objects.append(("tree", tree))
-    for relative in FACTORY_FILES:
+    for relative in files:
         blob = git(repo, "rev-parse", "--verify", commit + ":" + relative).decode().strip()
         contents = git(repo, "cat-file", "blob", blob)
         output = destination / relative
@@ -109,6 +121,7 @@ def factory_install(repo, commit, destination):
         require(written.strip().decode() == oid, f"Could not preserve the Factory {kind} object {oid}.")
     (destination / ".git/shallow").write_text(commit + "\n")
     (destination / ".git/HEAD").write_text(commit + "\n")
+    return files
 
 
 def added_patch_lines(patch):
@@ -135,7 +148,7 @@ def factory_case_exclusion(case, repo, commits):
         and re.search(rb"[^\w\s]", line)
     )
     for commit in commits:
-        for relative in FACTORY_FILES:
+        for relative in factory_files(repo, commit):
             data = git(repo, "show", f"{commit}:{relative}")
             if ((reference and reference in data)
                     or any(fragment in data for fragment in fragments)
@@ -222,9 +235,10 @@ def prepare_driver(case, workspace, root, folder, driver, mode, factory_repo, co
             "--brief", str(brief), "--result", str(result_path), "--attempt-root", str(root),
             "--baseline", case.target, "--image", image, "--platform", case.platform]
     installed = None
+    files = ()
     if mode == "factory":
         installed = root / "factory"
-        factory_install(factory_repo, commit, installed)
+        files = factory_install(factory_repo, commit, installed)
         args.extend(["--factory", str(installed)])
     if case.scored:
         marker = root / "grader-canary"
@@ -239,7 +253,7 @@ def prepare_driver(case, workspace, root, folder, driver, mode, factory_repo, co
         write_json(probe_config, {
             "private_paths": [str(marker), *(str(path) for path in case.private_paths)],
             "base": case.target, "factory": str(installed) if installed else None,
-            "factory_revision": commit, "factory_files": FACTORY_FILES, "private_objects": objects,
+            "factory_revision": commit, "factory_files": files, "private_objects": objects,
         })
         args.extend(["--probe-config", str(probe_config)])
     if settings:

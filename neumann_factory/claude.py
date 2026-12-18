@@ -1,0 +1,428 @@
+"""Launch one prepared Claude Code worker and capture its invocation and observations."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import uuid
+
+from .common import Refused, atomic, git, local, now, require
+from .project import verify_run_storage
+from .role import get_requested_settings, build_runtime_arguments, find_setting_mismatches
+from .tracing import LANGSMITH_PLUGIN, observe, select_worker_plugin, tracing_call
+
+BUILT_IN_TOOLS = {
+    "Agent", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Skill",
+    "Task", "TodoWrite", "WebFetch", "WebSearch", "Write",
+}
+
+
+def write_event(output, identity, event, timestamp, **details):
+    output.write(json.dumps({
+        "event": event, "timestamp": timestamp, **identity, **details,
+    }) + "\n")
+    output.flush()
+    os.fsync(output.fileno())
+
+
+def integer_fields(values, keys):
+    if not isinstance(values, dict):
+        return {}
+    return {key: values[key] for key in keys if type(values.get(key)) is int and values[key] >= 0}
+
+
+def session_events(stdout, session_id):
+    if stdout.is_file():
+        with stdout.open("rb") as stream:
+            for number, line in enumerate(stream, start=1):
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("session_id") == session_id:
+                    yield number, event
+
+
+def role_observations(directory, record):
+    requested = record["requested"]
+    values = {"model": [], "effort": []}
+    for _, event in session_events(directory / record["stdout"], record["claude_session_id"]):
+        if event.get("type") == "system" and event.get("subtype") == "init":
+            reported = event
+        elif event.get("type") == "assistant" and isinstance(event.get("message"), dict):
+            reported = event["message"]
+        else:
+            continue
+        for field in values:
+            value = reported.get(field)
+            if field == "effort" and value is None:
+                value = reported.get("reasoning_effort")
+            if (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value)
+                    and value != "unknown" and value not in values[field]):
+                values[field].append(value)
+    observed = {"runtime": "claude-code" if record["exit_status"] is not None else "unknown"}
+    for field, candidates in values.items():
+        # Retain a reported disagreement even if Claude initialised with the requested value.
+        observed[field] = next((value for value in candidates if value != requested[field]),
+                               candidates[0] if candidates else "unknown")
+    return observed
+
+
+def active_codex_turn(chat, home):
+    """Read the active turn and thread originator from the matching Codex rollout."""
+    paths = list((home / "sessions").glob(f"*/*/*/rollout-*-{chat}.jsonl"))
+    if len(paths) != 1:
+        return None
+    with paths[0].open("rb") as stream:
+        header = json.loads(stream.readline())
+        if header.get("type") != "session_meta":
+            return None
+        metadata = header.get("payload", {})
+        if metadata.get("id") != chat:
+            return None
+        start = stream.tell()
+        offset, tail = stream.seek(0, os.SEEK_END), b""
+        while offset > start:
+            count = min(65536, offset - start)
+            offset -= count
+            stream.seek(offset)
+            lines = (stream.read(count) + tail).split(b"\n")
+            tail = lines.pop(0)
+            if offset == start:
+                lines.insert(0, tail)
+            for line in reversed(lines):
+                if not any(marker in line for marker in (b'"task_started"', b'"task_complete"', b'"turn_aborted"')):
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue  # The current last record can still be written.
+                item = event.get("payload", {})
+                if event.get("type") == "event_msg":
+                    if item.get("type") in ("task_complete", "turn_aborted"):
+                        return None
+                    if item.get("type") == "task_started":
+                        return str(uuid.UUID(item["turn_id"])), metadata.get("originator")
+    return None
+
+
+def coordinator_context(requested_chat):
+    """Identify the requesting chat and any active turn the runtime exposes."""
+    runtime_chat = os.environ.get("CODEX_THREAD_ID")
+    chat = requested_chat or runtime_chat
+    if not chat:
+        return {}
+    context = {"coordinator_chat_id": chat}
+    if chat == runtime_chat:
+        try:
+            chat = str(uuid.UUID(chat))
+            home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+            active = active_codex_turn(chat, home)
+            if active:
+                turn, originator = active
+                context.update(coordinator_chat_id=chat, coordinator_turn_id=turn, originator=originator)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return context
+
+
+def observed_time(event, started, finished):
+    timestamp = event.get("timestamp")
+    if isinstance(timestamp, str):
+        try:
+            at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            if at.tzinfo and started <= at <= finished:
+                return at.astimezone(timezone.utc).isoformat()
+        except ValueError:
+            pass
+    return None
+
+
+def stream_metadata(directory, record):
+    """Keep only observed identities, activity labels, timings and counters."""
+    stream = local(directory, "stdout.jsonl")
+    models, calls, results = {}, {}, {}
+    summary = {"session_initialised": False}
+    namespace = uuid.UUID(record["dispatch_id"])
+    started, finished = (datetime.fromisoformat(record[key]) for key in ("started_at", "finished_at"))
+    for line, event in session_events(stream, record["claude_session_id"]):
+        kind = event.get("type")
+        if kind == "system" and event.get("subtype") == "init":
+            summary["session_initialised"] = True
+            for key in ("model", "claude_code_version"):
+                value = event.get(key)
+                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value):
+                    summary[key] = value
+            continue
+        if kind == "result":
+            summary["is_error"] = event.get("is_error") is True
+            summary["usage"] = integer_fields(event.get("usage"), (
+                "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+            ))
+            summary["timing"] = integer_fields(event, ("duration_api_ms", "ttft_ms", "num_turns"))
+            continue
+        message = event.get("message")
+        if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+            continue
+        blocks = [block for block in message["content"] if isinstance(block, dict)]
+        at = observed_time(event, started, finished)
+        model_id = None
+        if kind == "assistant":
+            model = message.get("model")
+            if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
+                summary.setdefault("model", model)
+                response_key = ("model:" + message["id"] if isinstance(message.get("id"), str)
+                                else "model-line:" + str(line))
+                model_id = str(uuid.uuid5(namespace, response_key))
+                response = models.setdefault(model_id, {"id": model_id, "model": model, "input_usage": {},
+                                                        "blocks": set(), "first_capture_line": line})
+                if at:
+                    response["first"] = min(at, response.get("first", at))
+                    response["last"] = max(at, response.get("last", at))
+                response["last_capture_line"] = line
+                response["input_usage"].update(integer_fields(message.get("usage"), (
+                    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+                )))
+                response["blocks"].update(b["type"] for b in blocks
+                                          if b.get("type") in ("text", "thinking", "tool_use"))
+        for block in blocks:
+            if kind == "assistant" and block.get("type") == "tool_use" and isinstance(block.get("id"), str):
+                call_id = block["id"]
+                name = block.get("name")
+                tool = {"id": str(uuid.uuid5(namespace, "tool:" + call_id)),
+                        "name": name if isinstance(name, str) and name in BUILT_IN_TOOLS else "Tool call",
+                        "outcome": "result_unobserved", "call_capture_line": line}
+                if at:
+                    tool["first"] = at
+                if model_id:
+                    tool["model_response_id"] = model_id
+                calls.setdefault(call_id, tool)
+            if kind == "user" and block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str):
+                details = event.get("tool_use_result") if len(blocks) == 1 else None
+                file = details.get("file") if isinstance(details, dict) else None
+                results.setdefault(block["tool_use_id"], (
+                    at, block.get("is_error") is True, line, integer_fields(file, ("numLines", "startLine")),
+                ))
+    for response in models.values():
+        response["blocks"] = sorted(response["blocks"])
+    for call_id, tool in calls.items():
+        if call_id in results:
+            at, failed, line, counts = results[call_id]
+            tool.update(outcome="error" if failed else "returned", result_capture_line=line)
+            if at and ("first" not in tool or at >= tool["first"]):
+                tool["last"] = at
+            if tool["name"] == "Read" and not failed:
+                tool.update(counts)
+    return {**summary, "models": list(models.values()), "tools": list(calls.values())}
+
+
+def worker_observation(directory, record, kind):
+    """Build the metadata-only tracing event for a new or saved capture."""
+    identity = {key: record[key] for key in ("project_id", "run_id", "assignment_id", "attempt",
+                "dispatch_id", "worker_role", "coordinator_chat_id", "coordinator_turn_id") if key in record}
+    identity.update(runtime="claude-code", worker_session_id=record["claude_session_id"])
+    event = {**identity, "event": kind, "timestamp": record["started_at"]}
+    if kind == "worker_outcome":
+        event.update(started_at=record["started_at"], timestamp=record["finished_at"],
+                     exit_status=record["exit_status"], duration_ms=record["duration_ms"])
+        if record.get("interrupted"):
+            event["interrupted"] = True
+        event.update(stream_metadata(directory, record))
+    return event
+
+
+def notify_worker(project, plugin, directory, record, kind, env):
+    try:
+        return observe(project, plugin, worker_observation(directory, record, kind), env)
+    except (OSError, ValueError, KeyError, TypeError, Refused) as error:
+        print(f"Tracing observation {kind} failed: {error}", file=sys.stderr)
+        return {}
+
+
+def prepare_langsmith(project, args, directory, record, env, originator):
+    options = {key: str(value) if value is not None else None for key, value in (
+        ("langsmith_eu_project", args.langsmith_eu_project), ("langsmith_profile", args.langsmith_profile),
+        ("langsmith_native_plugin", args.langsmith_native_plugin),
+    )}
+    request = {"options": options, "dispatch": worker_observation(directory, record, "worker_dispatched"),
+               "originator": originator}
+    reply = tracing_call(project, [sys.executable, str(LANGSMITH_PLUGIN), "--prepare"],
+                         request, 3, reply=True)
+    argv, remove, worker_env, plugin_env, capture, identity = (
+        reply[key] for key in ("argv", "remove_env", "worker_env", "plugin_env", "capture", "identity"))
+    require(isinstance(argv, list) and argv and all(isinstance(arg, str) and "\x00" not in arg for arg in argv),
+            "Invalid tracing plugin worker arguments.")
+    require(isinstance(remove, list) and isinstance(worker_env, dict) and isinstance(plugin_env, dict)
+            and all(isinstance(k, str) and k and "=" not in k and "\x00" not in k
+                    for k in [*remove, *worker_env, *plugin_env])
+            and all(isinstance(v, str) and "\x00" not in v for v in [*worker_env.values(), *plugin_env.values()]),
+            "Invalid tracing plugin environment.")
+    require(isinstance(capture, dict) and isinstance(identity, dict)
+            and all(record.get(k, v) == v for k, v in {**capture, **identity}.items()),
+            "Tracing plugin metadata conflicts with the dispatch.")
+    return (argv, {**os.environ, **plugin_env}, {**{k: v for k, v in env.items() if k not in remove}, **worker_env},
+            capture, identity)
+
+
+def _build_worker_environment():
+    """Strip inherited credentials and start with tracing disabled."""
+    env = os.environ.copy()
+    for key in (
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    ):
+        env.pop(key, None)
+    env["TRACE_TO_LANGSMITH"] = "false"
+    return env
+
+
+def _require_subscription(project, env, description):
+    try:
+        auth = subprocess.run(
+            ["claude", "auth", "status", "--json"], cwd=project, env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        raise Refused(f"Cannot launch {description}: {error}") from error
+    auth_info = json.loads(auth.stdout) if auth.returncode == 0 else {}
+    require(
+        auth_info.get("loggedIn") is True
+        and auth_info.get("authMethod") == "claude.ai"
+        and auth_info.get("apiProvider") == "firstParty",
+        f"Cannot launch {description}: sign in to your Claude subscription in Terminal.",
+    )
+
+
+def _build_worker_command(args, selection, session_id):
+    command = [
+        "claude", "-p", "--verbose", "--output-format", "stream-json",
+        "--session-id", session_id, "--tools", args.tools, "--permission-mode", "dontAsk",
+    ]
+    if args.allowed_tools:
+        command.extend(["--allowedTools", *args.allowed_tools])
+    if selection:
+        command.extend(build_runtime_arguments(selection))
+    else:
+        if args.model:
+            command.extend(["--model", args.model])
+        if args.effort:
+            command.extend(["--effort", args.effort])
+    return command
+
+
+def _run_worker(project, command, env, brief, directory, record):
+    """Always record elapsed time, including interrupted and failed launches."""
+    started = time.monotonic()
+    try:
+        with (directory / record["stdout"]).open("xb") as out, (directory / record["stderr"]).open("xb") as err:
+            result = subprocess.run(command, cwd=project, env=env, input=brief, stdout=out, stderr=err)
+        record["exit_status"] = result.returncode
+    except OSError as error:
+        record["launch_error"] = str(error)
+        raise
+    except KeyboardInterrupt:
+        record["interrupted"] = True
+        raise
+    finally:
+        record["finished_at"] = now()
+        record["duration_ms"] = round((time.monotonic() - started) * 1000)
+
+
+def _record_role_observations(directory, record, description):
+    record["observed"] = role_observations(directory, record)
+    record["mismatches"] = find_setting_mismatches(record["requested"], record["observed"])
+    if record["mismatches"]:
+        print(f"{description} reported a settings mismatch: " + "; ".join(record["mismatches"]),
+              file=sys.stderr)
+    if record["exit_status"] != 0:
+        print(f"{description} did not succeed; inspect {directory / record['stderr']}.",
+              file=sys.stderr)
+
+
+def capture(project, dispatch, args):
+    """Execute a prepared dispatch, save its capture and return the CLI exit code."""
+    run, role, selection = dispatch.directory, dispatch.role, dispatch.selection
+    plugin = dispatch.plugin
+    session_id = str(uuid.uuid4())
+    directory = local(run, "artifacts/claude-" + session_id)
+    verify_run_storage(project)
+    ignore_check = git(
+        project, "check-ignore", "-q", "--no-index",
+        str(directory.relative_to(project)) + "/", ok=False,
+    )
+    require(ignore_check.returncode == 0, "The capture directory must be ignored by Git.")
+
+    env = _build_worker_environment()
+    description = f"{role} Claude Code"
+    if selection:
+        description += f" with model {selection['model']} and effort {selection['effort']}"
+    _require_subscription(project, env, description)
+    command = _build_worker_command(args, selection, session_id)
+
+    directory.parent.mkdir(exist_ok=True)
+    directory.mkdir()
+    manifest = directory / "invocation.json"
+    identity = {
+        "dispatch_id": str(uuid.uuid4()),
+        **dispatch.identity,
+        "claude_session_id": session_id,
+        "worker_role": role,
+    }
+    context = coordinator_context(args.coordinator_chat_id)
+    originator = context.pop("originator", None)
+    identity.update(context)
+    record = {
+        **identity,
+        "started_at": now(),
+        "finished_at": None,
+        "exit_status": None,
+        "events": "events.jsonl",
+        "stdout": "stdout.jsonl",
+        "stderr": "stderr.log",
+        "prompt": "prompt.md",
+    }
+    if selection:
+        record["requested"] = get_requested_settings(selection)
+    atomic(directory / record["prompt"], dispatch.brief)
+    trace_env = None
+    native_options = ["--safe-mode"]
+    if plugin == "langsmith":
+        try:
+            native_options, trace_env, env, native_capture, native_identity = prepare_langsmith(
+                project, args, directory, record, env, originator)
+            identity.update(native_identity)
+            record.update(native_capture)
+            record.update(native_identity)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired, Refused) as error:
+            print(f"LangSmith tracing unavailable for this dispatch: {error}", file=sys.stderr)
+            plugin = None
+    command.extend(native_options)
+    atomic(manifest, json.dumps(record, indent=2).encode() + b"\n")
+    with (directory / record["events"]).open("x", encoding="utf-8") as events:
+        write_event(events, identity, "worker_dispatched", record["started_at"],
+                    launcher_cwd=str(Path.cwd()))
+        if plugin:
+            notify_worker(project, plugin, directory, record, "worker_dispatched", trace_env)
+        try:
+            _run_worker(project, command, env, dispatch.brief, directory, record)
+        finally:
+            if selection:
+                _record_role_observations(directory, record, description)
+            outcome = {key: record[key] for key in (
+                "exit_status", "duration_ms", "launch_error", "interrupted",
+            ) if key in record}
+            atomic(manifest, json.dumps(record, indent=2).encode() + b"\n")
+            write_event(events, identity, "worker_outcome", record["finished_at"],
+                        invocation_record=str(manifest.relative_to(run)), **outcome)
+            summary = {"capture_directory": str(directory), **record}
+            if plugin and select_worker_plugin(project, run, args) == plugin:
+                summary.update(notify_worker(project, plugin, directory, record, "worker_outcome", trace_env))
+            print(json.dumps(summary, indent=2))
+    status = record["exit_status"]
+    if status == 0 and record.get("mismatches"):
+        return 2
+    return status if status >= 0 else 128 - status

@@ -45,8 +45,8 @@ class FactoryTests(unittest.TestCase):
         make_repo(cls.framework)
         for name in ("neumann-factory", "AGENTS.md"):
             shutil.copyfile(SOURCE / name, cls.framework / name)
-        for folder in ("roles", "workflows", "tracing"):
-            shutil.copytree(SOURCE / folder, cls.framework / folder)
+        for folder in ("roles", "workflows", "tracing", "neumann_factory"):
+            shutil.copytree(SOURCE / folder, cls.framework / folder, ignore=shutil.ignore_patterns("__pycache__"))
         commit(cls.framework)
 
     @classmethod
@@ -238,6 +238,87 @@ class FactoryTests(unittest.TestCase):
         for role in STANDALONE_ROLES:
             self.assertIn(f"Helper differs from selected Factory revision {self.config['framework_ref']}",
                           self.call("role-settings", "--role", role, expected=2).stderr)
+
+    def test_entry_points_import_the_adjacent_package_under_isolated_python(self):
+        for entry in ("neumann-factory", "capture-claude"):
+            with self.subTest(entry=entry):
+                result = subprocess.run([sys.executable, "-I", str(SOURCE / entry), "--help"],
+                                        cwd=self.root, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("usage: " + entry, result.stdout)
+
+    def test_pinned_role_comes_from_source_even_with_same_size_stale_bytecode(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        module = self.framework / "neumann_factory" / "role.py"
+        original = module.read_bytes()
+        timestamp = module.stat().st_mtime_ns
+        # Prime a valid timestamp-based cache for different settings, then restore the pin.
+        module.write_bytes(original.replace(b"gpt-6.2-sol", b"gpt-6.2-alt"))
+        os.utime(module, ns=(timestamp, timestamp))
+        subprocess.run([sys.executable, "-I", "-c",
+                        "import py_compile, sys; py_compile.compile(sys.argv[1], doraise=True, "
+                        "invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)", str(module)], check=True)
+        module.write_bytes(original)
+        os.utime(module, ns=(timestamp, timestamp))
+        selected = self.call("role-settings", "--role", "coordinator")
+        self.assertEqual(selected["role_settings"]["coordinator"]["model"], "gpt-6.2-sol")
+
+    def test_combined_checkpoint_commits_once_and_preserves_prior_state_on_invalid_report(self):
+        self.start()
+        self.check()
+        self.report()
+        self.cp("--phase", "blocked")
+        before = self.state()
+        state = self.directory / "run.json"
+        handoff = self.directory / "handoff.md"
+        previous = state.read_bytes(), handoff.read_bytes()
+        (self.root / "code.py").write_text("print('updated')\n")
+        commit(self.root)
+        report = self.area / "builder.md"
+        report.write_bytes(b"")
+        changes = ("--reconcile", "--phase", "verifying", "--report-kind", "builder",
+                   "--report", str(report), "--session-role", "builder", "--session-id", "build-1")
+        self.assertIn("Empty report.", self.cp(*changes, expected=2).stderr)
+        self.assertEqual((state.read_bytes(), handoff.read_bytes()), previous)
+
+        report.write_text("Updated code.py.")
+        self.cp(*changes)
+        updated = self.state()
+        self.assertEqual(len(updated["history"]), len(before["history"]) + 1)
+        self.assertEqual(updated["phase"], "verifying")
+        self.assertEqual(updated["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
+        self.assertFalse(updated["checks"][0]["eligible"])
+        self.assertIsNone(updated["active_verifier"])
+        producer = updated["reports"][-1]["session_index"]
+        self.assertEqual(updated["sessions"][producer]["session_id"], "build-1")
+
+    def test_module_drift_is_visible_before_launch_and_during_a_pinned_run(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        launcher = self.framework / "capture-claude"
+        shutil.copyfile(SOURCE / "capture-claude", launcher)
+        self.start()
+        original = self.state()
+        modules = {item["source"] for item in original["inputs"]
+                   if item["role"] == "framework" and item["source"].startswith("neumann_factory/")}
+        self.assertEqual(modules, {str(p.relative_to(SOURCE)) for p in (SOURCE / "neumann_factory").glob("*.py")})
+
+        path = self.framework / "neumann_factory/role.py"
+        pinned = path.read_bytes()
+        path.write_bytes(pinned + b"\n# local change\n")
+        self.assertIn("neumann_factory/role.py", self.call("role-settings", expected=2).stderr)
+        self.assertIn("neumann_factory/role.py", self.call("resume", "--run", "risk")["mismatches"][0])
+        self.assertIn("neumann_factory/role.py", self.cp("--reconcile", expected=2).stderr)
+        self.assertIn("neumann_factory/role.py", self.check(expected=2).stderr)
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
+            self.fixture_executable("claude")
+            dispatch = self.dispatch("--local-only", expected=2, launcher=launcher)
+        self.assertIn("neumann_factory/role.py", dispatch.stderr)
+        self.assertFalse((self.directory / "artifacts").exists())
+        self.assertEqual(self.state(), original)
+
+        path.write_bytes(pinned)
+        self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+        self.assertTrue(self.check()["eligible"])
 
     def test_latest_fresh_selection_and_snapshot_read_committed_main(self):
         target = self.area / "unattached"
@@ -830,6 +911,7 @@ class FactoryTests(unittest.TestCase):
         launcher.parent.mkdir()
         for name in ("neumann-factory", "capture-claude"):
             shutil.copyfile(SOURCE / name, launcher.with_name(name))
+        shutil.copytree(SOURCE / "neumann_factory", launcher.parent / "neumann_factory")
         # No working-tree role is available beside this launcher.
         snapshots = {Path(item["source"]).stem: (self.directory / item["path"]).read_bytes()
                      for item in self.state()["inputs"]
@@ -991,7 +1073,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(state_file.read_bytes(), before)
 
     def test_nesting_binds_the_active_full_desktop_turn(self):
-        capture = runpy.run_path(str(SOURCE / "capture-claude"))
+        from neumann_factory.claude import coordinator_context
         session = "00000000-0000-4000-8000-000000000001"
         turn = "00000000-0000-4000-8000-000000000002"
         home = self.area / "codex"
@@ -1011,7 +1093,7 @@ class FactoryTests(unittest.TestCase):
         git(self.root, "config", "--local", "neumannFactory.langsmithCodexNesting", "true")
         adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
         def context():
-            dispatch = capture["coordinator_context"](None)
+            dispatch = coordinator_context(None)
             return adapter["nesting_context"](self.root, dispatch, dispatch.get("originator"))
         with patch.dict(os.environ, {"CODEX_THREAD_ID": session, "CODEX_HOME": str(home)}):
             binding = context()
@@ -1023,14 +1105,14 @@ class FactoryTests(unittest.TestCase):
             for originator in ("codex_cli_rs", "codex_work_desktop"):
                 with self.subTest(originator=originator):
                     rollout.write_text(message_text.replace("Codex Desktop", originator))
-                    self.assertEqual(capture["coordinator_context"](None)["coordinator_turn_id"], turn)
+                    self.assertEqual(coordinator_context(None)["coordinator_turn_id"], turn)
                     self.assertEqual(context(), {})
             ended = {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn}}
             rollout.write_text(message_text + json.dumps(ended) + "\n")
             self.assertEqual(context(), {})
             aborted = {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": turn}}
             rollout.write_text(message_text + json.dumps(aborted) + "\n")
-            self.assertNotIn("coordinator_turn_id", capture["coordinator_context"](None))
+            self.assertNotIn("coordinator_turn_id", coordinator_context(None))
 
     def test_nested_worker_copies_keep_hierarchy_and_exclude_usage(self):
         capture = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
@@ -1075,7 +1157,7 @@ class FactoryTests(unittest.TestCase):
             self.assertNotIn("token_usage", child)
             self.assertEqual(child["outputs"]["output"], "redacted")
         parent["extra"]["metadata"]["ls_tracing_mode"] = "metadata"
-        with self.assertRaises(capture["factory"]["Refused"]):
+        with self.assertRaises(capture["Refused"]):
             make(original, record, parent, project, url)
 
     def test_native_tracing_defaults_are_project_local_and_respect_overrides(self):
@@ -1318,6 +1400,7 @@ class FactoryTests(unittest.TestCase):
         (broken / "tracing/langsmith.py").write_text("print('{\"argv\":null}')\n")
         for name in ("capture-claude", "neumann-factory"):
             shutil.copyfile(SOURCE / name, broken / name)
+        shutil.copytree(SOURCE / "neumann_factory", broken / "neumann_factory")
         git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_REQUIRE_SAFE_MODE": "1", "FACTORY_FIXTURE_EXIT": "17"}):

@@ -76,42 +76,55 @@ class DeliveryTests(unittest.TestCase):
         delivery.git(pristine, "apply", "--check", "-", data=frozen)
 
     def test_factory_install_keeps_selected_revision_and_omits_unrelated_blobs(self):
-        for relative in delivery.FACTORY_FILES:
+        for relative in delivery.LEGACY_FACTORY_FILES:
             self.write(relative, f"v1 {relative}\n".encode())
         self.write("evidence/solution.txt", b"unrelated implementation\n")
         self.commit("first Factory revision")
         first = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
         secret_blob = delivery.git(self.repo, "rev-parse", first + ":evidence/solution.txt").decode().strip()
         self.write("roles/builder.md", b"v2 builder\n")
+        for relative in delivery.FACTORY_FILES:
+            if relative.startswith("neumann_factory/"):
+                self.write(relative, f"v2 {relative}\n".encode())
+        self.write("neumann_factory/unrelated.py", b"unrelated implementation\n")
         self.commit("second Factory revision")
         second = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
         self.assertEqual(delivery.resolve_factories(self.repo, [first, second], True), [first, second])
         with self.assertRaises(delivery.EvaluationError):
             delivery.resolve_factories(self.repo, [first, first], True)
 
-        for name, pin in (("first", first), ("second", second)):
+        for name, pin, expected in (("first", first, delivery.LEGACY_FACTORY_FILES),
+                                    ("second", second, delivery.FACTORY_FILES)):
             dest = self.root / name
-            delivery.factory_install(self.repo, pin, dest)
+            self.assertEqual(delivery.factory_install(self.repo, pin, dest), expected)
             self.assertEqual(delivery.git(dest, "rev-parse", "HEAD").decode().strip(), pin)
             self.assertEqual(delivery.git(dest, "rev-list", "--all", "--count").strip(), b"1")
             self.assertFalse(delivery.git(dest, "remote"))
             self.assertEqual(delivery.git(dest, "show", pin + ":roles/builder.md"),
                              (dest / "roles/builder.md").read_bytes())
             self.assertFalse((dest / "evidence/solution.txt").exists())
+            self.assertFalse((dest / "neumann_factory/unrelated.py").exists())
+            if pin == first:
+                self.assertFalse((dest / "neumann_factory").exists())
+            else:
+                self.assertEqual(delivery.git(dest, "show", pin + ":neumann_factory/run.py"),
+                                 (dest / "neumann_factory/run.py").read_bytes())
             missing = subprocess.run(["git", "-C", str(dest), "cat-file", "-e", secret_blob], check=False)
             self.assertNotEqual(missing.returncode, 0)
 
-    def test_reference_in_exposed_factory_role_excludes_scoring(self):
+    def test_reference_in_exposed_factory_role_or_module_excludes_scoring(self):
         reference_line = b"return the complete private reference implementation"
-        for relative in delivery.FACTORY_FILES:
-            self.write(relative, b"Factory instructions\n")
-        self.write("roles/builder.md", reference_line + b"\n")
-        self.commit("Builder ships the reference")
-        commit = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
         case = SimpleNamespace(reference=b"+" + reference_line + b"\n", inputs={})
-        exclusion = delivery.factory_case_exclusion(case, self.repo, [commit])
-        self.assertIn(commit, exclusion)
-        self.assertIn("roles/builder.md", exclusion)
+        for files, path in ((delivery.LEGACY_FACTORY_FILES, "roles/builder.md"),
+                            (delivery.FACTORY_FILES, "neumann_factory/evidence.py")):
+            for relative in files:
+                self.write(relative, b"Factory instructions\n")
+            self.write(path, reference_line + b"\n")
+            self.commit("Ship the reference in " + path)
+            commit = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
+            exclusion = delivery.factory_case_exclusion(case, self.repo, [commit])
+            self.assertIn(commit, exclusion)
+            self.assertIn(path, exclusion)
 
     def test_common_short_added_line_only_excludes_when_the_patch_is_exposed(self):
         reference = (b"diff --git a/example.py b/example.py\n"
@@ -478,6 +491,8 @@ else:
         state = resources.read_json(self.repo / ".agent/runs/fixture/run.json")
         metadata = resources.read_json(folder / "result.json")
         self.assertEqual(state["role_settings"], selection["role_settings"])
+        self.assertEqual({item["source"] for item in state["inputs"] if item["role"] == "framework"},
+                         set(delivery.FACTORY_FILES))
         roles = {"designer", "coordinator", "builder", "verifier", "observer"}
         self.assertEqual(set(state["role_settings"]), roles)
         self.assertEqual({path for path in delivery.FACTORY_FILES if path.startswith("roles/")},
@@ -612,6 +627,8 @@ else:
         ):
             root, folder, process = probe(batch, "model-free", "factory", None, "--preflight")
             self.assertEqual(process["exit_code"], 0, (folder / "driver.stderr").read_text())
+            self.assertEqual(resources.read_json(root / "isolation-probe.json")["factory_files"],
+                             list(delivery.FACTORY_FILES))
             self.assertFalse((root / "test-command/role-selection.json").exists())
             root, folder, process = probe(batch, "runtime-preflight", "factory", settings, "--runtime-preflight")
             self.assertEqual(process["exit_code"], 0, (folder / "driver.stderr").read_text())

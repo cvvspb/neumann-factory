@@ -701,6 +701,13 @@ Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
 
 ### Use a matching Factory helper
 
+Keep both commands alongside the `neumann_factory/` package in their Factory
+checkout. New runs snapshot the helper and its Python modules. A local edit
+to one of those modules can therefore cause the same revision mismatch as
+an edit to the executable. A Claude launch also checks the shared package
+against the saved run. Runs created with older versions retain their original
+snapshots and can still use the checkout that created them.
+
 If the installed helper has changed, use an existing Factory checkout at the
 required commit or create a detached worktree. Use `framework_revision` from
 the saved run's `run.json` or `role-settings --run "$RUN" --role coordinator`

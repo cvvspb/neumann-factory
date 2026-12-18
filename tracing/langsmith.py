@@ -7,23 +7,25 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import subprocess
 import sys
 import time
 import uuid
 
 FACTORY = Path(__file__).resolve().parents[1]
-if "factory" not in globals():
-    factory = runpy.run_path(str(FACTORY / "neumann-factory"))
-require = factory["require"]
-Refused = factory["Refused"]
-local = factory["local"]
-git = factory["git"]
-atomic = factory["atomic"]
-encoded = factory["encoded"]
-read_json = factory["read_json"]
-TERMINAL = factory["TERMINAL"]
+if __name__ == "__main__":
+    # -B prevents writes only. A same-size checkout within a second can leave stale .pyc files.
+    sys.dont_write_bytecode = True
+    sys.pycache_prefix = os.devnull
+    # Direct plugin execution puts tracing/ on the search path, one level below the package.
+    sys.path.insert(0, str(FACTORY))
+
+from neumann_factory.claude import worker_observation
+from neumann_factory.common import Refused, atomic, checkout, encoded, git, local, read_json, require, slug
+from neumann_factory.project import verify_run_storage
+from neumann_factory.run import TERMINAL, load_run
+from neumann_factory.tracing import tracing_plugin
+
 EU_LANGSMITH_API = "https://eu.api.smith.langchain.com"
 RUN_TRACE_RECEIPT = "langsmith-run.json"
 
@@ -388,7 +390,7 @@ def nest_dispatch(project, run, session):
         copies = None
         retry_submission_at = 0
         while time.monotonic() < deadline:
-            if factory["tracing_plugin"](project, run, legacy_request=True) != "langsmith":
+            if tracing_plugin(project, run, legacy_request=True) != "langsmith":
                 save("paused")
                 return 1
             try:
@@ -432,8 +434,8 @@ def queue_nesting(directory, record, receipt):
 
 
 def publish_saved_capture(args):
-    project = factory["checkout"](args.project)
-    run, state = factory["load_run"](project, args.run)
+    project = checkout(args.project)
+    run, state = load_run(project, args.run)
     session_id = str(args.publish_session)
     directory = local(run, "artifacts/claude-" + session_id)
     record = read_json(local(directory, "invocation.json"))
@@ -442,10 +444,9 @@ def publish_saved_capture(args):
         and record["run_id"] == state["run_id"] and record["claude_session_id"] == session_id,
         "The capture belongs to a different project, run or session.",
     )
-    factory["ignored"](project)
+    verify_run_storage(project)
     git(project, "check-ignore", "-q", "--no-index", str(directory.relative_to(project)) + "/")
-    capture = runpy.run_path(str(FACTORY / "capture-claude"))
-    observation = capture["worker_observation"](directory, record, "worker_outcome")
+    observation = worker_observation(directory, record, "worker_outcome")
     receipt = publish_eu_trace(args, directory, record, observation)
     queue_nesting(directory, record, receipt)
     print(json.dumps({"capture_directory": str(directory), "langsmith": receipt}, indent=2))
@@ -588,7 +589,7 @@ def main():
     if sys.argv[1:] == ["--prepare"]:
         print(json.dumps(prepare_dispatch(project, event)))
         return
-    run = local(project, ".agent/runs/" + factory["slug"](event["run_id"]))
+    run = local(project, ".agent/runs/" + slug(event["run_id"]))
     kind = event["event"]
     if kind == "run_started":
         receipt = start_run_trace(project, run, event)

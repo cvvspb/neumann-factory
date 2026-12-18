@@ -14,10 +14,12 @@ the [shared landing procedure](docs/OPERATING_GUIDE.md#land-and-clean-up-your-fe
 Fast-forward to the exact checked candidate from the current tip, with zero
 merge commits in the newly introduced history.
 
-Keep the helper in one Python standard-library file. Use the installed runtime
-for agents and tools. Do not introduce a scheduler, database, provider layer,
-permanent observer or automatic policy updates. Record justified future work in
-`TODO.md` with a trigger.
+Keep the helper and launcher standard-library only. Put reusable logic in
+`neumann_factory/` and keep both executable entry points compatible. When adding
+runtime modules, cover them in revision checks, snapshots and isolated evaluation.
+Use the installed runtime for agents and tools. Do not introduce a scheduler,
+database, provider layer, permanent observer or automatic policy updates.
+Record justified future work in `TODO.md` with a trigger.
 
 Preserve unrelated work. Never move project requirements into `.agent/`.
 Factory workflow records belong in ignored `.agent/runs/`. Only the coordinator
