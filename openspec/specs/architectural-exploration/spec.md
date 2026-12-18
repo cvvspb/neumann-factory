@@ -14,7 +14,8 @@ An engineer SHALL be able to open Explorer against an existing repository
 without a proposed change, accepted spec or delivery run. Explorer SHALL
 load `architectural-investigation` and `architectural-explanation` as
 separate base skills under the existing role skill rules. The Factory SHALL
-leave both skills out of every other role's startup instructions.
+reserve architectural explanation for Explorer at startup. Only Explorer
+and Architect SHALL start with architectural investigation.
 
 #### Scenario: Start in an unfamiliar project
 
