@@ -1,3 +1,9 @@
+## Purpose
+
+Help engineers decide which module or interface is worth refactoring and
+how to test whether the change reduces the work of maintaining the system.
+Keep the review advisory and independent of delivery.
+
 ## ADDED Requirements
 
 ### Requirement: Open an independent architectural review
