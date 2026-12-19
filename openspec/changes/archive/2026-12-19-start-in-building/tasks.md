@@ -6,4 +6,4 @@
 ## 2. Evidence
 
 - [x] 2.1 Cover immediate dispatch, initial tracing, resume and drift, checks, verification and phase safeguards.
-- [ ] 2.2 Run all unit tests, strict OpenSpec validation and whitespace checks and obtain fresh verification.
+- [x] 2.2 Run all unit tests, strict OpenSpec validation and whitespace checks and obtain fresh verification.

@@ -29,8 +29,8 @@ The factory SHALL expose its run lifecycle and observed Claude dispatch activity
 
 #### Scenario: A second consumer observes a failed worker
 - **GIVEN** a checkout with LangSmith absent and another tracing plugin selected
-- **WHEN** the coordinator starts a run, checkpoints it to building, dispatches a worker that makes a tool call and exits with status 17, then cancels the run
-- **THEN** the consumer can identify the run, the building checkpoint, the worker's assignment and attempt, the observed tool call, the worker exit status and the final cancelled phase
+- **WHEN** the coordinator starts a run in building, immediately dispatches a worker that makes a tool call and exits with status 17, then cancels the run
+- **THEN** the consumer can identify the run and its initial building phase from `run_started` without an initial checkpoint, the worker's assignment and attempt, the observed tool call, the worker exit status and the final cancelled phase
 - **AND** connecting that consumer requires no edits to the run lifecycle or Claude dispatch logic and no knowledge of LangSmith payloads or receipts
 
 #### Scenario: The same role runs with different models
