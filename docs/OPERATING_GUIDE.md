@@ -343,8 +343,8 @@ that govern the project and the checks that verify a change. Start from
   `cwd` or a positive, finite `timeout_seconds`. Check results record the
   effective settings. Implicit defaults stay out of the project file.
 - Optional [role settings](#choose-role-settings-before-launch) override
-  user and shipped defaults. The optional `repair_limit` allows zero
-  to four repairs per assignment and defaults to two.
+  user and shipped defaults. Remove any obsolete `repair_limit` setting
+  before attaching or starting a run with the new helper.
 
 Set `FACTORY` to the absolute path of the Factory checkout.
 Run this command from anywhere in the target worktree.
@@ -792,6 +792,8 @@ checkout. New runs snapshot the executable and its Python modules. A local edit
 to either can cause a revision mismatch, including during `dispatch`. Runs created
 with older versions retain their original snapshots and can still use the
 checkout that created them.
+Use that pinned helper and the saved project settings for runs created before
+the ten-repair allowance.
 
 If the installed helper has changed, use an existing Factory checkout at the
 required commit or create a detached worktree. Use `framework_revision` from
@@ -824,7 +826,7 @@ For completed or cancelled work, open `handoff.md`, `run.json` and
 Historical inspection leaves those files intact.
 
 The active handoff explains outstanding checks, input and evidence drift,
-repair limits and review eligibility. Use `resume --takeover` to record
+repairs used and review eligibility. Use `resume --takeover` to record
 replacement ownership of the active run before issuing delivery commands.
 The existing pin, settings and evidence carry through takeover.
 
@@ -842,17 +844,21 @@ Record the old run ID and replacement reason in the new assignment. New
 runs capture fresh checks and require fresh verification.
 
 When the pinned checkout drifts, restore the candidate and guide inputs, or
-use `repair` to return to building and release the pin. Repair starts another
-attempt within the current assignment budget. Use `repair --assignment FILE`
-for a materially revised brief. Both consume the run-wide allowance of four,
-preserve history and withdraw previous verification. Restore unavailable
-ordinary guides and check working directories before reintegrating. A missing
-or unsafe directory cannot redirect a check to the project root. It does not
-prevent an otherwise valid repair. If the current assignment has exhausted
-its budget, get a human scope decision before using a materially revised brief.
-After four repairs, obtain a scope decision before a replacement run.
-A revised brief cannot change the agreement. Use `report observer FILE [--session-id ID]` for native
-advice. The Coordinator decides how to act on it.
+use `repair` to release the pin and start another attempt within the current
+assignment. Use `repair --assignment FILE` for a materially revised brief
+within the accepted agreement. The new assignment starts at attempt one.
+Each successful repair uses one of the run's ten repairs, preserves history
+and withdraws previous verification. Retrying a check, inspecting a run,
+taking over or submitting a refused request leaves the count unchanged.
+Restore unavailable ordinary guides and check working directories before
+reintegrating. A missing or unsafe directory cannot redirect a check to the
+project root. It does not prevent an otherwise valid repair.
+
+The attempt started by the tenth repair can still be integrated, verified and
+completed. If replacement work is needed at the limit, obtain a human scope
+decision before proceeding. Stop earlier when progress stalls. Use
+`report observer FILE [--session-id ID]` for native advice. The Coordinator
+decides how to act on it.
 
 After accounting for surviving workers, use `cancel` to end the run.
 You can include one optional explanation, for example

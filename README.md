@@ -71,8 +71,10 @@ integrates the repaired commit and requests a fresh review of its captured check
 To complete the run, every configured check and the review must pass on the same clean commit and
 accepted inputs.
 
-If repairs reach their limit or delivery requires changing what you agreed,
-the Coordinator brings you the evidence and the decision to make.
+Each new run allows ten repairs across all assignments. If progress stalls,
+delivery requires changing what you agreed or replacement work is needed after
+the allowance is used, the Coordinator brings you the evidence and the
+decision to make.
 
 In the [recorded local demonstration](docs/DEMONSTRATION.md), a fresh
 Coordinator picked up from the saved files and reran a check whose previous

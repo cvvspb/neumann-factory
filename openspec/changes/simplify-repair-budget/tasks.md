@@ -1,8 +1,8 @@
 ## 1. One repair allowance
 
-- [ ] 1.1 Remove per-assignment enforcement and configuration. Keep each attempt identifiable and preserve the run total on assignment changes.
-- [ ] 1.2 Show one count in the handoff and update active guidance, roles, callers and examples. Preserve existing recovery and scope safeguards.
-- [ ] 1.3 Cover third and tenth repairs, both forms of an eleventh request, revised briefs, refused requests, retries, takeover and completion of the last attempt in temporary Git repositories.
+- [x] 1.1 Remove per-assignment enforcement and configuration. Keep each attempt identifiable and preserve the run total on assignment changes.
+- [x] 1.2 Show one count in the handoff and update active guidance, roles, callers and examples. Preserve existing recovery and scope safeguards.
+- [x] 1.3 Cover third and tenth repairs, both forms of an eleventh request, revised briefs, refused requests, retries, takeover and completion of the last attempt in temporary Git repositories.
 
 ## 2. Verify delivery
 

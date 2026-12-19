@@ -13,7 +13,6 @@ from .common import FACTORY_ROOT, Refused, atomic, digest, encoded, git, local, 
 from .role import RUN_ROLES, validate_entries
 
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
-MAX_RUN_REPAIRS = 4
 CHECK_DIRECTORY_PROBLEM = "Unavailable check working directory for "
 AGREEMENT_ROLES = {"change", "binding"}
 PACKAGE_SOURCES = tuple(
@@ -75,6 +74,8 @@ def _document_paths(root, documents):
 
 def validate_config(root, config, *, require_documents=True, require_check_directories=True):
     require(isinstance(config, dict), "Project configuration must be an object.")
+    require("repair_limit" not in config,
+            "Remove the obsolete repair_limit setting from .agent/project.json. New runs use a fixed allowance.")
     slug(config.get("project_id"))
     require(isinstance(config.get("framework_ref"), str)
             and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", config["framework_ref"]),
@@ -101,8 +102,6 @@ def validate_config(root, config, *, require_documents=True, require_check_direc
         require(type(timeout) in (float, int) and math.isfinite(timeout) and timeout > 0,
                 "Each check needs a positive finite timeout_seconds.")
     require(len(ids) == len(set(ids)), "Duplicate check IDs.")
-    limit = config.get("repair_limit", 2)
-    require(type(limit) is int and 0 <= limit <= MAX_RUN_REPAIRS, "repair_limit must be 0–4.")
     validate_entries(config.get("roles", {}), ".agent/project.json", require_runtime=True)
     return config
 

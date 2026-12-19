@@ -10,7 +10,7 @@ from . import role, session
 from .common import TERMINAL, Refused, atomic, digest, intact, local, now, read_json, require, slug
 from .evidence import Evidence, has_unfinished_checks, valid_check_observation, valid_check_status
 from .project import (
-    AGREEMENT_ROLES, CHECK_DIRECTORY_PROBLEM, MAX_RUN_REPAIRS, _read_commit_file, check_directory_problems, fingerprint_inputs,
+    AGREEMENT_ROLES, CHECK_DIRECTORY_PROBLEM, _read_commit_file, check_directory_problems, fingerprint_inputs,
     read_candidate, read_inputs, read_pinned_helper,
     read_project_configuration, read_project_inputs, read_run_configuration,
     require_committed_agreement, require_committed_document_changes,
@@ -19,6 +19,7 @@ from .project import (
 from .tracing import observe_run
 
 PHASES = {"building", "verifying", *TERMINAL}
+MAX_RUN_REPAIRS = 10
 RUN_LIMIT = "The run-wide repair limit is exhausted. Seek a human scope decision before replacement work."
 UNFINISHED_CHECKS = ("Unfinished checks need investigation. Account for their effects, workers and descendants. "
                      "After they stop, explicitly retry integrate on the clean pin or cancel.")
@@ -74,8 +75,11 @@ def load_run(root, run_id):
                 and candidate.get("status") == "" and isinstance(candidate.get("dirty_fingerprint"), str),
                 invalid + " (candidate)")
     assignments = state.get("assignments")
+    # Earlier records still participate in active-run selection and replacement checks.
+    legacy_limits = "repair_limit" in state
+    assignment_numbers = ("id", "attempt", "repairs") if legacy_limits else ("id", "attempt")
     require(isinstance(assignments, list) and assignments
-            and all(isinstance(item, dict) and all(type(item.get(key)) is int for key in ("id", "attempt", "repairs"))
+            and all(isinstance(item, dict) and all(type(item.get(key)) is int for key in assignment_numbers)
                     and all(isinstance(item.get(key), str) and item[key] for key in ("path", "sha256"))
                     for item in assignments), invalid + " (assignments)")
     # Check the saved fields used when deriving progress and regenerating the handoff.
@@ -89,7 +93,8 @@ def load_run(root, run_id):
                         and all(isinstance(item["sources"].get(field), str) for field in role.ROLE_FIELDS)
                         for item in selections.values()), invalid + " (role_settings)")
     require(isinstance(state.get("config"), dict) and "active_verifier" in state
-            and all(type(state.get(key)) is int for key in ("repair_limit", "run_repairs")), invalid)
+            and type(state.get("run_repairs")) is int
+            and (not legacy_limits or type(state["repair_limit"]) is int), invalid)
     required = state.get("required_check_ids")
     require(isinstance(required, list) and all(isinstance(item, str) for item in required),
             invalid + " (required_check_ids)")
@@ -239,7 +244,7 @@ def _read_assignment(source):
 def _save_assignment(run, data, number):
     path = f"assignments/{number:03d}.md"
     atomic(local(run, path), data)
-    return {"id": number, "path": path, "sha256": digest(data), "attempt": 1, "repairs": 0}
+    return {"id": number, "path": path, "sha256": digest(data), "attempt": 1}
 
 
 def _read_saved_assignment(run, assignment):
@@ -252,6 +257,9 @@ class Run:
     """One loaded run for a single Coordinator command, within the checkout lock."""
 
     def __init__(self, root, framework, directory, state):
+        require("repair_limit" not in state,
+                f"Run {state['run_id']} uses its original repair limits. "
+                f"Use the pinned Factory helper at revision {state['framework_revision']}.")
         self.root = root
         self.framework = framework
         self.directory = directory
@@ -299,7 +307,7 @@ class Run:
                  "starting_commit": current["commit"], "candidate": None, "phase": "building",
                  "assignments": [_save_assignment(run, assignment, 1)], "sessions": [],
                  "role_settings": selections,
-                 "repair_limit": config.get("repair_limit", 2), "run_repairs": 0,
+                 "run_repairs": 0,
                  "checks": [], "reports": [],
                  "active_verifier": None, "history": []}
         session.record_coordinator(state)
@@ -475,11 +483,10 @@ class Run:
         self._require_coordinator()
         require(not has_unfinished_checks(state), UNFINISHED_CHECKS)
         self._read_checked_inputs(allow_drift=True)
+        require(not self._repair_budget_exhausted(), "Repair budget exhausted. " + RUN_LIMIT)
         require(assignment is not None or state["phase"] == "verifying"
                 or session.latest_session_problem(self.directory, state, "builder"),
                 "Repair requires verification or a recorded Builder failure.")
-        if self._repair_budget_exhausted(same_assignment=assignment is None):
-            raise Refused("Repair budget exhausted. " + self._repair_options())
         description = self._advance_assignment(new_assignment=assignment)
         self.evidence.invalidate(description)
         return self._save("repair", description)
@@ -516,7 +523,6 @@ class Run:
                     "A revised assignment must materially differ from earlier briefs.")
             state["assignments"].append(_save_assignment(run, assignment, len(state["assignments"]) + 1))
         else:
-            state["assignments"][-1]["repairs"] += 1
             state["assignments"][-1]["attempt"] += 1
         state["run_repairs"] += 1
         state.update(phase="building", candidate=None)
@@ -525,18 +531,12 @@ class Run:
             return f"Started new assignment {current['id']} in building."
         return f"Started repair attempt {current['attempt']} for assignment {current['id']} in building."
 
-    def _repair_budget_exhausted(self, *, same_assignment):
-        state = self._state
-        return (state["run_repairs"] >= MAX_RUN_REPAIRS
-                or (same_assignment and state["assignments"][-1]["repairs"] >= state["repair_limit"]))
+    def _repair_budget_exhausted(self):
+        return self._state["run_repairs"] >= MAX_RUN_REPAIRS
 
     def _repair_options(self):
-        if self._repair_budget_exhausted(same_assignment=False):
+        if self._repair_budget_exhausted():
             return RUN_LIMIT
-        if self._repair_budget_exhausted(same_assignment=True):
-            return ("The current assignment has exhausted its repair budget. If further work is needed, "
-                    "seek a human scope decision. Use `repair --assignment FILE` for a materially "
-                    "revised assignment approved within the remaining run budget.")
         return ("Use `repair` to return to building on the current assignment, or "
                 "`repair --assignment FILE` for a materially revised assignment.")
 
@@ -780,8 +780,8 @@ class Run:
                 "Framework: " + state["framework_revision"],
                 "Required checks: " + ", ".join(state["required_check_ids"]), "",
                 "## Current assignment", "", assignment_text,
-                "Attempt: " + str(assignment["attempt"]) + "; repairs: " + str(assignment["repairs"]) +
-                "/" + str(state["repair_limit"]) + "; total repairs: " + str(state["run_repairs"]) + "/4", "",
+                f"Assignment {assignment['id']}, attempt {assignment['attempt']}",
+                f"Repairs used: {state['run_repairs']}/{MAX_RUN_REPAIRS}", "",
                 "## Constraints and next action", "",
                 *status["constraints"], status["next_action"], "",
                 "## Captured checks (not agent claims)", ""]
@@ -800,10 +800,8 @@ class Run:
         constraints = list(mismatches)
         if unfinished:
             constraints.append(UNFINISHED_CHECKS)
-        if self._repair_budget_exhausted(same_assignment=False):
+        if self._repair_budget_exhausted():
             constraints.append(RUN_LIMIT)
-        elif self._repair_budget_exhausted(same_assignment=True):
-            constraints.append("The current assignment has exhausted its repair budget.")
         if state["phase"] == "verifying":
             outstanding = self.evidence.outstanding_required_checks()
             if outstanding:

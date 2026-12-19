@@ -110,20 +110,19 @@ using `report verifier FILE [--session-id ID]`. Check IDs and known provenance
 bind the return to the current integration. You are responsible for launching
 the native review after integration and capture.
 
-Use `repair` to start another attempt of the current assignment. Allow at most
-the configured repair cycles (default two) for this assignment and
-four repairs total per run, including re-entry through revised assignments.
-Record a materially revised assignment before resetting its budget.
-Renaming the same work leaves its budget in place. Invoke the advisory observer
-when evidence conflicts, a failure repeats or progress is inconsistent. Its
-advice grants no authority and resets no budget. Seek a human scope decision when the run limit is reached.
+Use `repair` to start another attempt of the current assignment. Use
+`repair --assignment FILE` for a materially revised brief within the agreement.
+Each successful command uses one of the run's ten repairs. Stop earlier when
+progress stalls.
+Invoke the advisory Observer when evidence conflicts, a failure repeats or
+progress is inconsistent. Its advice grants no authority and resets no budget.
+Seek a human scope decision before replacement work at the run limit.
 
 If verification drifts, restore the pinned candidate and guide inputs or
 return to building through `repair` or `repair --assignment FILE`.
 Both paths release the pin, including when an ordinary guide or configured
 check directory becomes unavailable. Restore safe directories and valid guides
-before integrating again. After the current assignment reaches its limit,
-obtain a human scope decision before revising it within the run budget.
+before integrating again. Integrate and verify the final attempt if eligible.
 Use `cancel [REASON]` to end delivery. The optional explanation stays in
 local history. Integration and repair generate their own history.
 

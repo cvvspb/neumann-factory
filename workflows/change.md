@@ -86,7 +86,8 @@ mandatory, block the dependent step and continue independent work.
    needed. `resume` shows the observed checkout separately from the pin.
    Restore changed protected inputs. For an approved revised agreement, cancel
    and start a linked run with the new accepted project revision. Retain
-   the old evidence and obtain the user's scope decision at repair limits.
+   the old evidence and obtain the user's scope decision before replacement
+   work at the repair limit.
 5. Use `integrate` to pin the clean reviewed commit and capture every configured
    check. Optionally include a native Builder claim with
    `--report FILE [--session-id ID]`. When safety and the pin allow, repeat
@@ -99,13 +100,15 @@ mandatory, block the dependent step and continue independent work.
    must obtain that review after integration and check capture.
 6. Use `repair` to release the pin and start another attempt. This also lets
    the Coordinator recover from checkout drift. Restore unavailable ordinary
-   guides and configured check directories before integrating. A materially
-   revised brief can use
-   `repair --assignment FILE`. Both commands consume the run-wide allowance
-   of four repairs. The configurable same-assignment allowance defaults to two.
-   At either limit, obtain a human scope decision. An advisory Observer
-   can diagnose conflicting evidence using the saved settings. Its report
-   grants no approval. Integrate the reviewed repair and obtain fresh verification.
+   guides and configured check directories before integrating. Use
+   `repair --assignment FILE` to start a materially revised brief within the
+   agreement at attempt one. Each successful command uses one of the run's
+   ten repairs.
+   Stop earlier when progress stalls. An advisory Observer can investigate
+   repeated failures or conflicting evidence using the saved settings. Its
+   report grants no approval.
+   Integrate the reviewed repair and obtain fresh verification, including for
+   the attempt started by the tenth repair.
 7. Use `complete` to validate the candidate, inputs, required check results,
    their output hashes and the Verifier verdict. Use `cancel` after accounting
    for surviving workers if delivery must end. History is automatic. An optional

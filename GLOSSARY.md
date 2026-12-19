@@ -66,7 +66,9 @@ The **Coordinator**’s brief to one **Builder**, defining the outcome, permitte
 The current account of a **Run** for a returning **Coordinator**. It identifies the observed checkout, any pinned **Candidate**, completed work, outstanding checks, delivery constraints and next action.
 
 **Repair cycle**:
-A further attempt within a **Run** to correct a failed or inconclusive result. Each cycle counts towards both the current **Assignment**’s repair limit and the **Run**’s overall limit.
+A further attempt within a **Run** to correct a failed or inconclusive result.
+A new run allows ten repair cycles across all assignments. Starting a revised
+**Assignment** at attempt one uses one repair.
 
 ### What counts for completion
 

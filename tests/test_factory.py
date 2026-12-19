@@ -698,7 +698,9 @@ class FactoryTests(unittest.TestCase):
         self.assertNotIn("accepted_revision", state)
         self.assertNotIn("binding_files", state)
         saved, = state["assignments"]
-        self.assertEqual((saved["id"], saved["attempt"], saved["repairs"], state["run_repairs"]), (1, 1, 0, 0))
+        self.assertEqual((saved["id"], saved["attempt"], state["run_repairs"]), (1, 1, 0))
+        self.assertNotIn("repairs", saved)
+        self.assertNotIn("repair_limit", state)
         self.assertEqual((self.directory / saved["path"]).read_bytes(), assignment)
         self.assertEqual([entry["event"] for entry in state["history"]], ["start"])
         self.assertEqual(state["next_action"], resumed["next_action"])
@@ -1753,6 +1755,8 @@ sys.exit(int(os.environ"""))
     def test_returning_coordinator_can_take_over_to_repair_a_changed_checkout(self):
         with patch.dict(os.environ, {"CODEX_THREAD_ID": str(uuid.uuid4())}):
             self.start()
+            self.call("repair")
+            self.call("integrate")
             self.report()
         before = self.state()
         (self.root / "code.py").write_text("# uncommitted repair\n")
@@ -1768,7 +1772,7 @@ sys.exit(int(os.environ"""))
             self.call("repair")
             self.assertIsNone(self.state()["candidate"])
             self.assertIsNone(self.state()["active_verifier"])
-            self.assertEqual(self.state()["run_repairs"], 1)
+            self.assertEqual(self.state()["run_repairs"], 2)
 
     def test_mismatched_helper_cannot_take_over_the_active_run(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
@@ -2475,7 +2479,7 @@ sys.exit(int(os.environ"""))
         main = git(self.framework, "rev-parse", "HEAD")
         git(self.framework, "switch", "--detach", self.config["framework_ref"])
         git(self.framework, "config", "--local", VERSION_POLICY_KEY, "latest")
-        supplied = dict(self.config, roles={"builder": {"runtime": "codex", "effort": "low"}}, repair_limit=1)
+        supplied = dict(self.config, roles={"builder": {"runtime": "codex", "effort": "low"}})
         del supplied["framework_ref"]
         self.config_path.write_text(json.dumps(supplied))
         self.assertEqual(self.call("init")["framework_revision"], main)
@@ -2497,7 +2501,6 @@ sys.exit(int(os.environ"""))
         commit(self.root)
         self.start()
         state = self.state()
-        self.assertEqual(state["repair_limit"], 1)
         self.assertEqual(state["role_settings"]["builder"]["effort"], "low")
 
     def test_attachment_snapshots_unique_paths_and_executes_checks_with_effective_settings(self):
@@ -2515,7 +2518,6 @@ sys.exit(int(os.environ"""))
         commit(self.root)
         self.start()
         state = self.state()
-        self.assertEqual(state["repair_limit"], 2)
         self.assertEqual(state["config"], json.loads(raw))
         project_files = [entry["source"] for entry in state["inputs"] if entry["role"] != "framework"]
         self.assertCountEqual(project_files, [".agent/project.json", "AGENTS.md", "docs/policy.md", "requirements.md"])
@@ -2543,7 +2545,7 @@ sys.exit(int(os.environ"""))
             )
         ] + [
             {"checks": []}, {"checks": [check, check]}, {"checks": [{}]},
-            {"project_id": ""}, {"framework_ref": "HEAD"}, {"repair_limit": True}, {"roles": []},
+            {"project_id": ""}, {"framework_ref": "HEAD"}, {"roles": []},
         ] + [
             {"checks": [check | override]} for override in (
                 {"id": "not valid"}, {"argv": []}, {"argv": "true"}, {"argv": ["echo", None]},
@@ -2558,6 +2560,29 @@ sys.exit(int(os.environ"""))
                 self.call("init", expected=2)
                 self.call(*self.start_args(), expected=2)
                 self.assertEqual(self.config_path.read_bytes(), original)
+                self.assertEqual(list(self.runs.glob("*/")), [])
+
+    def test_attachment_and_start_reject_obsolete_repair_limit(self):
+        project = self.area / "unattached"
+        make_repo(project)
+        target = project / ".agent/project.json"
+        target.parent.mkdir()
+        (project / "requirements.md").write_text("Authoritative requirements.\n")
+        message = "Remove the obsolete repair_limit setting from .agent/project.json."
+        for value in (0, 2, 10, None, True):
+            with self.subTest(value=value):
+                unattached = json.dumps({"documents": self.config["documents"],
+                                         "checks": self.config["checks"], "repair_limit": value}).encode()
+                target.write_bytes(unattached)
+                self.assertIn(message, self.call("init", root=project, expected=2).stderr)
+                self.assertEqual(target.read_bytes(), unattached)
+                self.assertFalse((project / ".gitignore").exists())
+                self.assertFalse((project / ".agent/runs").exists())
+
+                attached = json.dumps(dict(self.config, repair_limit=value)).encode()
+                self.config_path.write_bytes(attached)
+                self.assertIn(message, self.call(*self.start_args(), expected=2).stderr)
+                self.assertEqual(self.config_path.read_bytes(), attached)
                 self.assertEqual(list(self.runs.glob("*/")), [])
 
     def test_attachment_refuses_missing_inputs_hidden_config_and_tracked_runs(self):
@@ -2869,13 +2894,12 @@ sys.exit(int(os.environ"""))
         self.report()
         self.assertEqual(self.call("complete")["phase"], "complete")
 
-    def test_unavailable_check_cwd_allows_new_assignment_at_assignment_limit(self):
+    def test_unavailable_check_cwd_allows_new_assignment_with_original_check_definitions(self):
         cwd = self.root / "src"
         cwd.mkdir()
         source = cwd / "code.py"
         source.write_text("# implementation\n")
         self.config["checks"][0]["cwd"] = cwd.name
-        self.config["repair_limit"] = 0
         original = json.dumps(self.config)
         self.config_path.write_text(original)
         commit(self.root)
@@ -2889,9 +2913,8 @@ sys.exit(int(os.environ"""))
         guidance = resumed["next_action"]
         self.assertIn("Restore the pinned candidate", guidance)
         self.assertIn(guidance, Path(resumed["handoff"]).read_text())
-        self.assertIn("assignment has exhausted its repair budget", guidance)
         self.assertIn("`repair --assignment FILE`", guidance)
-        self.assertNotIn("`repair`", guidance)
+        self.assertIn("`repair`", guidance)
         self.assignment.write_text("Restore src as part of a materially revised assignment.")
         recovery = ("repair", "--assignment", str(self.assignment))
         self.config["checks"][0]["cwd"] = "different-missing-directory"
@@ -2900,8 +2923,6 @@ sys.exit(int(os.environ"""))
         self.config_path.write_text(original)
         self.assertEqual(self.state(), pinned)
 
-        refusal = self.call("repair", expected=2)
-        self.assertIn("assignment has exhausted its repair budget", refusal.stderr)
         revised = self.call(*recovery)
         state = self.state()
         self.assertEqual(revised["phase"], "building")
@@ -3987,6 +4008,8 @@ sys.exit(int(os.environ"""))
 
     def test_evidence_validation_retries_only_failed_checks_and_noops_after_pass(self):
         failure = self.start_toggleable_evidence_check()
+        self.call("integrate", expected=1)
+        self.call("repair")
         first = json.loads(self.call("integrate", expected=1).stdout)
         checks = {check["check_id"]: check for check in first["checks"]}
         self.assertEqual(set(checks), {"unit", "second"})
@@ -3999,6 +4022,7 @@ sys.exit(int(os.environ"""))
         retry_ids = {check["check_id"] for check in retried["checks"]}
         self.assertEqual(retry_ids, {name for name, result in checks.items() if not result["eligible"]})
         self.assertIsNone(self.state()["active_verifier"])
+        self.assertEqual(self.state()["run_repairs"], 1)
         self.assert_evidence_context_unchanged(initial)
         retried_event, = [item for item in self.state()["history"] if item["event"] == "integrate-retry"]
         self.assertIn("Retried outstanding checks", retried_event["reason"])
@@ -4392,49 +4416,125 @@ sys.exit(int(os.environ"""))
         self.assertIn("No active run", self.call("resume", expected=2).stderr)
         self.create_run()
 
-    def test_repair_limits_and_new_assignment_cannot_reset_run_ceiling(self):
+    def test_repair_allowance_spans_assignments_and_final_attempt_can_complete(self):
         self.create_run()
         initial = self.state()
         self.assertIn("Repair requires verification", self.call("repair", expected=2).stderr)
         self.assertEqual(initial, self.state())
         self.call("integrate")
-        for _ in range(2):
-            self.assert_next_action("Dispatch the Builder directly", result=self.call("repair"))
-            self.assert_next_action("Obtain a fresh Verifier review", result=self.call("integrate"))
-        self.report(verdict="fail")
-        capped = self.state()
-        self.assertIn("Repair budget exhausted", self.call("repair", expected=2).stderr)
-        self.assertEqual(self.state(), capped)
-        self.assertIn("repair --assignment FILE", capped["next_action"])
-        self.assertIn("seek a human scope decision", capped["next_action"])
-        self.assertTrue(all(entry["invalidated_reason"] for entry in capped["checks"][:-1]))
+        for used in range(1, 4):
+            repaired = self.call("repair")
+            self.assertIn("Dispatch the Builder directly", repaired["next_action"])
+            state = self.state()
+            assignment, = state["assignments"]
+            self.assertEqual((state["run_repairs"], assignment["id"], assignment["attempt"]), (used, 1, used + 1))
+            self.assertIn("Obtain a fresh Verifier review", self.call("integrate")["next_action"])
+        self.report(session_id="previous-verifier")
+        previous = self.state()
+        stale_evidence = previous["checks"][-1]["id"]
+        handoff = self.directory / "handoff.md"
+        self.assertIn("Repairs used: 3/10", handoff.read_text())
+
         original_brief = self.assignment.read_text()
+        revise = ("repair", "--assignment", str(self.assignment))
+        self.assignment.unlink()
+        self.assertIn("No such file", self.call(*revise, expected=2).stderr)
         self.assignment.write_text("  " + original_brief)
-        self.assertIn("materially differ", self.call("repair", "--assignment", str(self.assignment), expected=2).stderr)
-        (self.root / "code.py").write_text("# Checkout drift after verification")
+        self.assertIn("materially differ", self.call(*revise, expected=2).stderr)
+        self.assertEqual(self.state(), previous)
         self.assignment.write_text("Materially revised assignment for same requirement.")
-        revised = self.call("repair", "--assignment", str(self.assignment))
+        revised = self.call(*revise)
         self.assertIsNone(revised["candidate"])
-        self.assertEqual(self.state()["run_repairs"], 3)
+        state = self.state()
+        self.assertEqual(state["run_repairs"], 4)
+        first, second = state["assignments"]
+        self.assertEqual(first, previous["assignments"][0])
+        self.assertEqual((second["id"], second["attempt"]), (2, 1))
+        self.assertIn("Repairs used: 4/10", handoff.read_text())
+        self.assertEqual(state["reports"], previous["reports"])
+        self.assertIsNone(state["active_verifier"])
+        self.assertTrue(all(not entry["eligible"] and entry["invalidated_reason"] for entry in state["checks"]))
+        self.assertIn(stale_evidence, handoff.read_text())
+        self.assertIn(previous["reports"][-1]["path"], handoff.read_text())
         self.assignment.write_text(original_brief)
-        self.assertIn("materially differ", self.call("repair", "--assignment", str(self.assignment), expected=2).stderr)
-        commit(self.root)
+        self.assertIn("materially differ", self.call(*revise, expected=2).stderr)
+        self.assertEqual(self.state(), state)
         self.call("integrate")
-        self.call("repair")
+        self.assertIn("previous assignment", self.report(session_id="previous-verifier", expected=2).stderr)
+        self.assertIn("latest result", self.report(evidence_ids=[stale_evidence], expected=2).stderr)
+
+        for used in range(5, 11):
+            self.call("repair")
+            self.assertEqual(self.state()["run_repairs"], used)
+            if used < 10:
+                self.call("integrate")
+        final_attempt = self.state()
+        self.assertEqual(final_attempt["assignments"][-1]["attempt"], 7)
+        self.assertIn("Repairs used: 10/10", handoff.read_text())
+        self.assignment.write_text("Another materially revised assignment for the same requirement.")
+        limit = "Seek a human scope decision before replacement work."
+        for command in (("repair",), revise):
+            self.assertIn(limit, self.call(*command, expected=2).stderr)
+            self.assertEqual(self.state(), final_attempt)
+        resumed = self.call("resume")
+        self.assertTrue(any(limit in item for item in resumed["constraints"]))
+        self.assertEqual(self.state(), final_attempt)
+
         self.call("integrate")
-        self.assertIn("Repair budget exhausted", self.call("repair", "--assignment", str(self.assignment), expected=2).stderr)
-        self.assertEqual(self.state()["run_repairs"], 4)
-        self.assertTrue(any("run-wide repair limit is exhausted" in item
-                            for item in self.call("resume")["constraints"]))
+        self.assertIn("Missing current verifier report", self.call("complete", expected=2).stderr)
+        self.report(verdict="fail")
+        pinned = self.state()
+        for command in (("repair",), revise):
+            self.assertIn(limit, self.call(*command, expected=2).stderr)
+        self.assertEqual(self.state(), pinned)
         source = self.root / "code.py"
-        source.write_text("# Drift with one assignment repair remaining but no run-wide budget.\n")
+        pinned_source = source.read_bytes()
+        source.write_text("# Drift on the final attempt.\n")
         drift = self.call("resume")["next_action"]
         self.assertIn("Restore the pinned candidate", drift)
-        self.assertIn("run-wide repair limit is exhausted", drift)
-        self.assertNotIn("assignment has exhausted", drift)
+        self.assertIn(limit, drift)
         self.assertNotIn("`repair --assignment FILE`", drift)
         self.assertNotIn("`repair`", drift)
-        self.assertIn(drift, (self.directory / "handoff.md").read_text())
+        self.assertIn(drift, handoff.read_text())
+        self.assertEqual(self.state(), pinned)
+        source.write_bytes(pinned_source)
+        self.report(session_id="final-verifier")
+        self.assertEqual(self.call("complete")["phase"], "complete")
+        self.assertEqual(self.state()["run_repairs"], 10)
+
+    def test_run_can_cancel_after_ten_revised_assignments(self):
+        self.create_run()
+        for used in range(1, 11):
+            self.assignment.write_text(f"Revised brief {used} for R1.")
+            self.call("repair", "--assignment", str(self.assignment))
+        before = self.state()
+        self.assertEqual(before["run_repairs"], 10)
+        self.assertEqual([(item["id"], item["attempt"]) for item in before["assignments"]],
+                         [(number, 1) for number in range(1, 12)])
+        self.assertEqual(self.call("cancel", "Exhausted repair allowance")["phase"], "cancelled")
+        self.assertEqual(self.state()["run_repairs"], 10)
+        self.assertEqual(self.state()["assignments"], before["assignments"])
+
+    def test_legacy_repair_records_require_their_pinned_helper(self):
+        self.create_run()
+        legacy = self.state()
+        legacy["repair_limit"] = 2
+        legacy["assignments"][0]["repairs"] = 0
+        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+        before = json.dumps(legacy).encode()
+        record.write_bytes(before)
+        original_handoff = handoff.read_bytes()
+        for command in (("resume",), ("repair",), ("cancel",)):
+            self.assertIn("Use the pinned Factory helper at revision " + legacy["framework_revision"],
+                          self.call(*command, expected=2).stderr)
+            self.assertEqual((record.read_bytes(), handoff.read_bytes()), (before, original_handoff))
+        self.assertIn("Another run is active", self.call(*self.start_args(), expected=2).stderr)
+
+        terminal = json.dumps(dict(legacy, phase="cancelled")).encode()
+        record.write_bytes(terminal)
+        self.create_run()
+        self.assertEqual(self.state()["run_repairs"], 0)
+        self.assertEqual((record.read_bytes(), handoff.read_bytes()), (terminal, original_handoff))
 
     def test_repair_from_failed_builder_clears_the_attempt_constraint(self):
         self.project_roles({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}})
