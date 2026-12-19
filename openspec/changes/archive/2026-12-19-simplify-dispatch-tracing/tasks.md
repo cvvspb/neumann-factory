@@ -6,5 +6,5 @@
 
 ## 2. Verify and integrate
 
-- [ ] 2.1 Run all unit tests, strict OpenSpec validation and whitespace checks.
-- [ ] 2.2 Obtain independent review, separating live verification from fixture tracing.
+- [x] 2.1 Run all unit tests, strict OpenSpec validation and whitespace checks.
+- [x] 2.2 Obtain independent review, separating live verification from fixture tracing.

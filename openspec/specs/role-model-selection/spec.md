@@ -434,4 +434,4 @@ settings, caller overrides or automatic approval bypasses.
 - **WHEN** a Coordinator dispatches any Claude Code role without a selected native tracing plugin
 - **THEN** Factory omits `--safe-mode` and adds no substitute that disables the runtime's usual customisations
 - **AND** it leaves the runtime's own safe-mode choice intact, including an inherited `CLAUDE_CODE_SAFE_MODE`
-- **AND** this applies with Factory tracing off, on a local-only dispatch, in metadata mode and when tracing preparation fails
+- **AND** this applies with Factory tracing off, in metadata mode and when tracing preparation fails
