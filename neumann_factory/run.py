@@ -1,5 +1,5 @@
 """Coordinate one bounded run. The Coordinator is the only writer of run state."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -26,6 +26,7 @@ UNFINISHED_CHECKS = ("Unfinished checks need investigation. Account for their ef
 CANDIDATE_DRIFT = "Pinned candidate HEAD or working-tree contents changed."
 DOCUMENT_DRIFT = "Project guide inputs differ from the pinned verification inputs."
 GUIDE_PROBLEMS = ("Missing configured project guide: ", "Unavailable configured project guide: ")
+BUILDER_ACTIVE = "Another Builder is active in this checkout. Account for the worker and its edits before continuing."
 
 
 @contextmanager
@@ -45,6 +46,21 @@ def lock_checkout(root):
             yield
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+@contextmanager
+def lock_builder(root):
+    """Keep Builder dispatch exclusive, including if its launcher disappears."""
+    path = local(root, ".agent/runs/.builder.lock")
+    require(not path.exists() or path.is_file(), "Invalid Builder lock: " + str(path))
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused(BUILDER_ACTIVE)
+        # A worker inherits this descriptor. Closing the launcher's copy
+        # must not release the lock while the worker still has its copy.
+        yield (lock.fileno(),)
 
 
 def load_run(root, run_id):
@@ -112,9 +128,20 @@ def load_run(root, run_id):
     _validate_saved_agreement(root, state, invalid)
     require(all(type(item["session_index"]) is int and 0 <= item["session_index"] < len(state["sessions"])
                 for item in state["reports"]), invalid + " (report provenance)")
-    require(state["active_verifier"] is None or any(
-        item["kind"] == "verifier" and item["id"] == state["active_verifier"] for item in state["reports"]
-    ), invalid + " (active_verifier)")
+    reviews = [item["id"] for item in state["reports"] if item["kind"] == "verifier"]
+    require(state["active_verifier"] is None or state["active_verifier"] in reviews,
+            invalid + " (active_verifier)")
+    dispatch_id = state.get("verifier_dispatch")
+    prior_review = state.get("verifier_dispatch_prior_report")
+    require(prior_review is None or (dispatch_id is not None and prior_review in reviews),
+            invalid + " (Verifier dispatch prior report)")
+    if dispatch_id is not None:
+        require(isinstance(dispatch_id, str) and str(uuid.UUID(dispatch_id)) == dispatch_id
+                and "verifier_dispatch_prior_report" in state, invalid + " (Verifier dispatch identity)")
+    builder_dispatch = state.get("builder_dispatch")
+    if builder_dispatch is not None:
+        require(isinstance(builder_dispatch, str) and str(uuid.UUID(builder_dispatch)) == builder_dispatch,
+                invalid + " (Builder dispatch identity)")
     return run, state
 
 
@@ -148,7 +175,7 @@ def _validate_saved_agreement(root, state, invalid):
 def run_directories(root):
     """Enumerate records in the selected checkout while holding its lock."""
     for entry in sorted(local(root, ".agent/runs").iterdir()):
-        if entry.name == ".coordinator.lock":
+        if entry.name in {".coordinator.lock", ".builder.lock"}:
             continue
         directory = local(root, ".agent/runs/" + slug(entry.name))
         require(directory.is_dir(), "Unexpected entry in run storage: " + str(directory))
@@ -183,6 +210,13 @@ def lookup_role_settings(args, root, framework):
 
 def dispatch_session(project, args):
     """Select under lock, run the worker unlocked, then reconcile the original capture."""
+    status, unavailable = _dispatch_once(project, args)
+    if unavailable:
+        status, _ = _dispatch_once(project, args, fallback_from=unavailable)
+    return status
+
+
+def _dispatch_once(project, args, *, fallback_from=None):
     with lock_checkout(project):
         instance = Run.open(project, None)
         run, state = instance.directory, instance._state
@@ -193,23 +227,52 @@ def dispatch_session(project, args):
                     "Inspect failed or missing checks. Retry integrate before default Verifier dispatch, "
                     "or use --role for a specific investigation.")
         worker = role.select_worker(state, args.role)
-        checkout = read_candidate(project) if worker[0] in role.REVIEW_ROLES else None
+        worker_role = worker[0]
+        if fallback_from:
+            require(run.name == fallback_from["run_id"], "Run changed before fresh fallback. Inspect with resume.")
+            instance._validate_fallback(fallback_from)
+        if worker_role == "builder" and args.role is None:
+            pending = session.unregistered_builder_dispatch(state)
+            require(not pending, f"Builder dispatch {pending} has an unregistered outcome. Inspect the "
+                    "capture and account for the worker before using report or dispatch --role builder.")
+        checkout = read_candidate(project) if worker_role in role.REVIEW_ROLES else None
         _, fingerprint = instance._read_checked_inputs(checkout, dispatch=True)
         assignment = _read_saved_assignment(run, state["assignments"][-1])
-        context = session.dispatch_context(state, worker[0], checkout)
+        context = session.dispatch_context(state, worker_role, checkout)
+        dispatch_id = str(uuid.uuid4())
+        builder_checkout = read_candidate(project) if worker_role == "builder" else None
+        resume_session = (session.resumable_dispatch(run, state, worker_role)
+                          if worker_role in role.CONTINUING_ROLES and args.role is None
+                          and not fallback_from else None)
 
-    def revalidate():
+    def revalidate(*, reserve=False):
         with lock_checkout(project):
             current = Run.open(project, None)
             require(current.directory == run, "Active run changed during dispatch. Inspect with resume.")
             current._require_coordinator()
             require(not has_unfinished_checks(current._state), UNFINISHED_CHECKS)
-            observed = read_candidate(project) if worker[0] in role.REVIEW_ROLES else None
+            observed = read_candidate(project) if worker_role in role.REVIEW_ROLES else None
             _, checked = current._read_checked_inputs(observed, dispatch=True)
-            require(session.dispatch_context(current._state, worker[0], observed) == context,
+            require(session.dispatch_context(current._state, worker_role, observed) == context,
                     "Active assignment or review context changed during dispatch. Inspect with resume.")
-            if worker[0] in role.REVIEW_ROLES:
+            if worker_role in role.REVIEW_ROLES:
                 require(checked == fingerprint, "Checkout or review inputs changed during dispatch.")
+            if worker_role == "builder":
+                require(read_candidate(project) == builder_checkout and checked == fingerprint,
+                        "Checkout or Builder inputs changed during dispatch.")
+            if reserve:
+                if fallback_from:
+                    current._validate_fallback(fallback_from)
+                if resume_session:
+                    require(session.resumable_dispatch(run, current._state, worker_role) == resume_session,
+                            f"{worker_role.capitalize()} continuation evidence changed during dispatch. Inspect with resume.")
+                # The latest invocation owns the return slot, even if an older
+                # invocation finishes while the new one is still running.
+                if worker_role == "verifier":
+                    current._state["verifier_dispatch_prior_report"] = current._state["active_verifier"]
+                current._state[f"{worker_role}_dispatch"] = dispatch_id
+                current._save(f"{worker_role}-dispatch", f"Reserved {worker_role.capitalize()} invocation {dispatch_id}.")
+                context.update(session.dispatch_context(current._state, worker_role, observed))
 
     def revalidate_return():
         # Observe checkout drift immediately. Reconciliation under the lock separately
@@ -219,16 +282,19 @@ def dispatch_session(project, args):
         require(observed == checkout and checked == fingerprint,
                 "Checkout or review inputs changed while the worker was running.")
 
-    def finalize(session_id):
+    def finalize(capture_id):
         with lock_checkout(project):
             # A replacement run must never receive an earlier worker's evidence.
             original = Run(project, None, *load_run(project, run.name))
             with original.observe_updates() as receipt:
-                result = original.record_dispatch(session_id)
+                result = original.record_dispatch(capture_id)
             return {**result, **receipt}
 
-    return session.dispatch_worker(project, run, state, assignment, worker, args.brief_path,
-                                   revalidate=revalidate, revalidate_return=revalidate_return, finalize=finalize, context=context)
+    with lock_builder(project) if worker_role == "builder" else nullcontext(()) as worker_fds:
+        return session.dispatch_worker(project, run, state, assignment, worker, args.brief_path,
+                                       revalidate=revalidate, revalidate_return=revalidate_return, finalize=finalize,
+                                       context=context, dispatch_id=dispatch_id, resume_session=resume_session,
+                                       fallback_from=fallback_from, worker_fds=worker_fds)
 
 
 def _configured_check_ids(config):
@@ -318,10 +384,6 @@ class Run:
         result.update(observe_run(root, run, state, "run_started"))
         return result
 
-    def _launch_context(self, worker):
-        observed = read_candidate(self.root) if worker in role.REVIEW_ROLES else None
-        return session.dispatch_context(self._state, worker, observed)
-
     def _validate_capture_context(self, capture):
         active, _ = select_active_run(self.root)
         require(active == self.directory, "Capture belongs to a run that is no longer active.")
@@ -331,38 +393,46 @@ class Run:
         require(session.dispatch_context(self._state, capture["worker_role"], observed) == capture["launch_context"],
                 "Capture is stale for the current assignment or verification context.")
 
-    def record_dispatch(self, session_id):
+    def _validate_fallback(self, capture):
+        self._validate_capture_context(capture)
+        producer = session.find_capture_producer(self._state, capture["dispatch_id"])
+        require(producer and intact(self.directory, producer["capture"])
+                and all(intact(self.directory, item) for item in producer["capture_outputs"]),
+                "Fallback capture was altered or removed. Inspect with resume.")
+
+    def record_dispatch(self, capture_id):
         """Register an exact capture once, including failures on the originating run."""
         state = self._state
-        producer, capture = session.read_capture(self.directory, state, session_id)
-        existing = session.find_session(state, session_id)
+        producer, capture = session.read_capture(self.directory, state, capture_id)
+        existing = session.find_capture_producer(state, capture_id)
         if existing is not None:
             require(existing.get("capture") == producer["capture"], "Capture differs from its recorded invocation.")
             return self._dispatch_result(existing)
         worker = producer["role"]
         # An ownership refusal must leave even the failure history and verdict untouched.
         session.require_current_coordinator(state)
-        if worker == "verifier":
+        if worker in role.CONTINUING_ROLES:
             session.require_capture_coordinator(state, capture)
+        current = False
         try:
             self._validate_capture_context(capture)
+            current = True
             session.require_current_producer(self.directory, state, producer, worker)
             if worker in role.REPORT_ROLES:
                 data = session.captured_report(self.directory, capture, producer)
                 claims = self.evidence.validate_report(worker, data)
-                session.claimed_identity(claims, session_id)
+                session.claimed_identity(claims, producer["session_id"])
                 self.evidence.record_report(worker, data, producer)
         except (OSError, ValueError, TypeError, KeyError, Refused) as error:
-            # Even recording a refused return can change approval and run history.
+            # Preserve a refused return only with the pinned helper.
             verify_dispatch_sources(state)
             producer["return_problem"] = str(error)
-            if (worker == "verifier" and state["phase"] == "verifying"
-                    and capture["launch_context"] == self._launch_context(worker)):
+            if worker == "verifier" and current:
                 state["active_verifier"] = None
         if not any(item is producer for item in state["sessions"]):
             state["sessions"].append(producer)
         result = self._dispatch_result(producer)
-        description = f"Recorded {worker} dispatch {session_id}."
+        description = f"Recorded {worker} dispatch {capture['dispatch_id']}."
         if result.get("return_problem"):
             description += " " + result["return_problem"]
         result["next_action"] = self._save("dispatch-return", description)["next_action"]
@@ -382,6 +452,11 @@ class Run:
         data = path.read_bytes()
         claims = self.evidence.validate_report(worker, data)
         identity = session.claimed_identity(claims, session_id)
+        if worker == "verifier":
+            return self._record_verifier_return(data, claims["review_id"], identity)
+        if worker == "builder":
+            with lock_builder(self.root):
+                return self._record_builder_return(data, claims["builder_return_id"], identity)
         producer = session.find_session(state, identity) if identity else None
         capture_id = str(session.session_identity(identity)) if identity else None
         if identity and producer is None:
@@ -390,14 +465,12 @@ class Run:
                     continue
                 _, previous = load_run(self.root, directory.name)
                 require(not session.find_session(previous, identity)
-                        and not local(directory, session.capture_path(capture_id)).parent.exists(),
+                        and not session.has_capture_identity(directory, previous, capture_id),
                         "Report identity belongs to another run in this checkout.")
         capture_path = local(self.directory, session.capture_path(capture_id)) if identity else None
         if capture_path is not None and capture_path.parent.exists():
             captured, invocation = session.read_capture(self.directory, state, capture_id)
             if producer is None:
-                if captured["role"] == "verifier":
-                    session.require_capture_coordinator(state, invocation)
                 self._validate_capture_context(invocation)
                 producer = captured
             require(producer.get("capture") == captured["capture"], "Capture differs from its recorded invocation.")
@@ -405,6 +478,9 @@ class Run:
             require(session.captured_report(self.directory, invocation, producer) == data,
                     "Report bytes differ from the captured return.")
         elif producer is None:
+            if capture_id:
+                require(not session.has_capture_identity(self.directory, state, capture_id),
+                        "Report session belongs to a different role.")
             if identity is None:
                 problem = session.attempt_session_problem(self.directory, state, worker)
                 require(not problem, f"{problem} Supply the concrete identity of the producing worker.")
@@ -412,6 +488,81 @@ class Run:
                 require(not pending, f"Unregistered {worker} capture {pending}. Supply the producing session ID.")
             producer = session.native_producer(state, worker, identity)
         return self.evidence.record_report(worker, data, producer)
+
+    def _record_builder_return(self, data, return_id, identity):
+        state = self._state
+        producer = next((item for item in state["sessions"] if item.get("builder_return_id") == return_id), None)
+        normalized = str(session.session_identity(identity)) if identity else None
+        if not return_id.startswith("native-"):
+            producer = self._read_captured_return("builder", return_id, normalized, data)
+        elif producer is not None:
+            require((normalized or "unknown") == str(session.session_identity(producer["session_id"])),
+                    "Conflicting report session IDs.")
+        else:
+            pending = session.unregistered_builder_dispatch(state)
+            require(not pending, f"Unregistered builder capture {pending}. Inspect the producing invocation.")
+            if normalized:
+                self._require_native_identity("builder", identity, normalized)
+            else:
+                problem = session.attempt_session_problem(self.directory, state, "builder")
+                require(not problem, f"{problem} Supply the concrete identity of the producing worker.")
+            require(return_id == session.native_builder_return_id(state),
+                    "Builder return ID is stale. Obtain a new Builder return.")
+            producer = session.native_producer(state, "builder", identity, builder_return_id=return_id)
+        return self.evidence.record_report("builder", data, producer)
+
+    def _read_captured_return(self, worker, invocation_id, normalized, data):
+        run, state = self.directory, self._state
+        captured, invocation = session.read_capture(run, state, invocation_id)
+        require(captured["role"] == worker, "Report session belongs to a different role.")
+        require(normalized in (None, captured["session_id"]), "Conflicting report session IDs.")
+        producer = session.find_capture_producer(state, invocation_id)
+        if producer is None:
+            session.require_capture_coordinator(state, invocation)
+            self._validate_capture_context(invocation)
+            producer = captured
+        require(producer.get("capture") == captured["capture"], "Capture differs from its recorded invocation.")
+        session.require_current_producer(run, state, producer, worker)
+        require(session.captured_report(run, invocation, producer) == data,
+                "Report bytes differ from the captured return.")
+        return producer
+
+    def _require_native_identity(self, worker, identity, normalized):
+        run, state = self.directory, self._state
+        require(not session.find_session(state, identity, exclude_role=worker),
+                "Report session belongs to a different role.")
+        known = session.find_session(state, identity)
+        description = "Verifier review and its review ID" if worker == "verifier" else "Builder return and its return ID"
+        require(not (known and known.get("capture")) and not session.has_capture_identity(run, state, normalized),
+                f"Use the original captured {description}.")
+        for directory in run_directories(self.root):
+            if directory == run:
+                continue
+            _, previous = load_run(self.root, directory.name)
+            require(not session.find_session(previous, identity)
+                    and not session.has_capture_identity(directory, previous, normalized),
+                    "Report identity belongs to another run in this checkout.")
+
+    def _record_verifier_return(self, data, review_id, identity):
+        run, state = self.directory, self._state
+        normalized = str(session.session_identity(identity)) if identity else None
+        producer = next((item for item in state["sessions"] if item.get("review_id") == review_id), None)
+        if not review_id.startswith("native-"):
+            producer = self._read_captured_return("verifier", review_id, normalized, data)
+        elif producer is not None:
+            require((normalized or "unknown") == str(session.session_identity(producer["session_id"])),
+                    "Conflicting report session IDs.")
+        else:
+            require(review_id == session.native_review_id(state), "Verifier review ID is stale. Obtain a new review.")
+            if normalized:
+                self._require_native_identity("verifier", identity, normalized)
+            else:
+                problem = session.attempt_session_problem(run, state, "verifier")
+                require(not problem, f"{problem} Supply the concrete identity of the producing worker.")
+                pending = session.pending_capture(run, state, "verifier")
+                require(not pending, f"Unregistered verifier capture {pending}. Supply the producing worker identity.")
+            producer = session.native_producer(state, "verifier", identity, review_id=review_id)
+        return self.evidence.record_report("verifier", data, producer)
 
     def report(self, worker, path, session_id):
         self._require_coordinator()
@@ -426,6 +577,9 @@ class Run:
         """Persist the clean pin, then capture outstanding checks under the checkout lock."""
         state = self._state
         self._require_coordinator()
+        # The checkout lock prevents a new dispatch from reserving while integrating.
+        with lock_builder(self.root):
+            pass
         candidate = read_candidate(self.root)
         entries, fingerprint = self._read_checked_inputs(candidate)
         require(not candidate["status"], "Integration needs a clean committed candidate:\n" + candidate["status"])
@@ -507,7 +661,20 @@ class Run:
     def takeover(self):
         """Record the new Coordinator without transferring or repeating work."""
         read_pinned_helper(self.framework, self._state["framework_revision"])
-        session.record_coordinator(self._state)
+        state = self._state
+        session.record_coordinator(state)
+        # Displace an in-flight review only when the saved launch owner differs.
+        # A missed import or an uncertain outcome must not restore approval.
+        prior = state.get("verifier_dispatch_prior_report")
+        if prior and prior == state["active_verifier"]:
+            path = local(self.directory, session.capture_path(state["verifier_dispatch"]))
+            if path.is_file():
+                capture = read_json(path)
+                if capture.get("dispatch_id") == state["verifier_dispatch"] and not capture.get("finished_at"):
+                    try:
+                        session.require_capture_owner(state, capture)
+                    except Refused:
+                        state["verifier_dispatch_prior_report"] = None
         return self._save("takeover", "Recorded explicit Coordinator takeover.")
 
     def _require_coordinator(self):
@@ -569,6 +736,8 @@ class Run:
         """Use the same observations in the saved next action, handoff and command response."""
         run, state = self.directory, self._state
         return {"run_id": state["run_id"], "phase": state["phase"], "change": state["change"],
+                **({"builder_return_id": session.native_builder_return_id(state)} if state["phase"] == "building" else {}),
+                **({"verifier_review_id": session.native_review_id(state)} if state["phase"] == "verifying" else {}),
                 "starting_commit": state["starting_commit"], "checkout": candidate,
                 "candidate": state["candidate"], "mismatches": problems,
                 "framework_revision": state["framework_revision"], "role_settings": state.get("role_settings"),
@@ -726,6 +895,9 @@ class Run:
 
     def _building_action(self):
         run, state = self.directory, self._state
+        if pending := session.unregistered_builder_dispatch(state):
+            return (f"Inspect Builder dispatch {pending} and account for its worker. Recover the exact return "
+                    "with report if available, or explicitly choose a fresh Builder.")
         problem = session.latest_session_problem(run, state, "builder")
         if problem:
             return problem + " Inspect the failure and decide how to recover using the saved Builder settings."
@@ -735,7 +907,7 @@ class Run:
         if session.find_latest_session(state, "builder"):
             return "Inspect the recorded Builder session and collect its return before dispatching another Builder."
         builder = (state.get("role_settings") or {}).get("builder", {})
-        dispatch = ("Run `dispatch --role builder`." if builder.get("runtime") == "claude-code"
+        dispatch = ("Run `dispatch` to continue an available conversation." if builder.get("runtime") == "claude-code"
                     else "Use the Codex host or CLI with the saved Builder model and effort.")
         return ("Dispatch the Builder directly using the saved assignment and pinned Builder role. "
                 f"{dispatch} After an interruption, run `resume` and resolve any mismatches before dispatch.")
@@ -756,7 +928,8 @@ class Run:
         problem = session.latest_session_problem(run, state, "verifier")
         if problem:
             return problem + " Inspect the failure before obtaining fresh verification using the saved settings."
-        return "Obtain a fresh Verifier review of the current candidate and checks, then collect its recorded return or submit it with report verifier."
+        return ("Obtain a fresh Verifier review of the current candidate and checks. Continue this run's "
+                "Verifier conversation when usable, then collect its return or submit it with report verifier.")
 
     def _render_handoff(self, status):
         checkout = status["checkout"]
@@ -779,6 +952,10 @@ class Run:
                 "Accepted inputs: " + state["accepted_input_fingerprint"],
                 "Framework: " + state["framework_revision"],
                 "Required checks: " + ", ".join(state["required_check_ids"]), "",
+                *([f"Native Builder return ID: {status['builder_return_id']}", ""]
+                  if "builder_return_id" in status else []),
+                *([f"Native Verifier review ID: {status['verifier_review_id']}", ""]
+                  if "verifier_review_id" in status else []),
                 "## Current assignment", "", assignment_text,
                 f"Assignment {assignment['id']}, attempt {assignment['attempt']}",
                 f"Repairs used: {state['run_repairs']}/{MAX_RUN_REPAIRS}", "",

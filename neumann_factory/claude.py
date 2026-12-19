@@ -11,7 +11,7 @@ import uuid
 
 from .common import RUNTIME_IDENTITY_ENV, Refused, atomic, digest, git, local, now, require, runtime_identity
 from .project import verify_run_storage
-from .role import REVIEW_ROLES, get_requested_settings, build_runtime_arguments, find_setting_mismatches
+from .role import CONTINUING_ROLES, REVIEW_ROLES, get_requested_settings, build_runtime_arguments, find_setting_mismatches
 from .tracing import LANGSMITH_PLUGIN, observe, tracing_call, tracing_plugin
 
 BUILT_IN_TOOLS = {
@@ -50,6 +50,12 @@ def session_events(stdout, session_id):
             for number, event in _stream_events(stream):
                 if event.get("session_id") == session_id:
                     yield number, event
+
+
+def session_initialised(events, record):
+    return any(event.get("session_id") == record["claude_session_id"]
+               and event.get("type") == "system" and event.get("subtype") == "init"
+               for event in events)
 
 
 def role_observations(events, record):
@@ -227,7 +233,8 @@ def stream_metadata(directory, record):
 def worker_observation(directory, record, kind):
     """Build the metadata-only tracing event for a worker dispatch."""
     identity = {key: record[key] for key in ("project_id", "run_id", "assignment_id", "attempt",
-                "dispatch_id", "worker_role", "coordinator_chat_id", "coordinator_turn_id") if key in record}
+                "dispatch_id", "worker_role", "coordinator_chat_id", "coordinator_turn_id",
+                "capture_id", "resumed") if key in record}
     identity.update(runtime="claude-code", worker_session_id=record["claude_session_id"])
     event = {**identity, "event": kind, "timestamp": record["started_at"]}
     if kind == "worker_outcome":
@@ -299,10 +306,10 @@ def _require_subscription(project, env, description):
     )
 
 
-def _build_worker_command(role_settings, session_id):
+def _build_worker_command(role_settings, session_id, resumed):
     command = [
         "claude", "-p", "--verbose", "--output-format", "stream-json",
-        "--session-id", session_id, "--permission-prompts", "none",
+        "--resume" if resumed else "--session-id", session_id, "--permission-prompts", "none",
     ]
     if role_settings:
         command.extend(build_runtime_arguments(role_settings))
@@ -325,14 +332,15 @@ def _review_diff(project, starting_commit, candidate_commit):
             + committed + b"\nTracked working-tree changes relative to dispatch HEAD\n\n" + working_tree)
 
 
-def _run_worker(project, command, env, prompt, directory, record, *, revalidate=None):
+def _run_worker(project, command, env, prompt, directory, record, *, revalidate=None, worker_fds=()):
     """Always record elapsed time, including interrupted and failed launches."""
     started = time.monotonic()
     try:
         if revalidate is not None:
             revalidate()
         with (directory / record["stdout"]).open("xb") as out, (directory / record["stderr"]).open("xb") as err:
-            result = subprocess.run(command, cwd=project, env=env, input=prompt, stdout=out, stderr=err)
+            result = subprocess.run(command, cwd=project, env=env, input=prompt, stdout=out, stderr=err,
+                                    pass_fds=worker_fds)
         record["exit_status"] = result.returncode
     except (OSError, Refused) as error:
         record["launch_error"] = str(error)
@@ -346,7 +354,10 @@ def _run_worker(project, command, env, prompt, directory, record, *, revalidate=
 
 
 def _record_role_observations(directory, record, description, stdout):
-    record["observed"] = role_observations((event for _, event in _stream_events(stdout.splitlines())), record)
+    events = [event for _, event in _stream_events(stdout.splitlines())]
+    record["observed"] = role_observations(events, record)
+    if record["worker_role"] in CONTINUING_ROLES:
+        record["session_initialised"] = session_initialised(events, record)
     record["mismatches"] = (find_setting_mismatches(record["requested"], record["observed"])
                             if "requested" in record else [])
     if record["mismatches"]:
@@ -358,11 +369,14 @@ def _record_role_observations(directory, record, description, stdout):
 
 
 def capture(project, run, *, role_name, role_settings, prompt, identity, starting_commit, candidate,
-            revalidate, revalidate_return, verification, finalize, launch_context):
-    """Execute a prepared dispatch, save its capture and return the CLI exit code."""
+            revalidate, revalidate_return, verification, finalize, launch_context,
+            dispatch_id, resume_session, fallback_from, worker_fds):
+    """Save the invocation and return its exit code and any definite resume refusal."""
     plugin = tracing_plugin(project, run)
-    session_id = str(uuid.uuid4())
-    directory = local(run, "artifacts/claude-" + session_id)
+    session_id = resume_session or str(uuid.uuid4())
+    continues = role_name in CONTINUING_ROLES
+    capture_id = dispatch_id if continues else session_id
+    directory = local(run, "artifacts/claude-" + capture_id)
     verify_run_storage(project)
     ignore_check = git(
         project, "check-ignore", "-q", "--no-index",
@@ -375,23 +389,27 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
     if role_settings:
         description += f" with model {role_settings['model']} and effort {role_settings['effort']}"
     _require_subscription(project, env, description)
-    command = _build_worker_command(role_settings, session_id)
+    command = _build_worker_command(role_settings, session_id, resume_session is not None)
     is_review = role_name in REVIEW_ROLES
     candidate_commit = candidate["commit"] if candidate is not None else None
     review_diff = None
     if is_review:
         revalidate()
         review_diff = _review_diff(project, starting_commit, candidate_commit)
+    if continues:
+        revalidate(reserve=True)
 
     directory.parent.mkdir(exist_ok=True)
     directory.mkdir()
     manifest = directory / "invocation.json"
     identity = {
-        "dispatch_id": str(uuid.uuid4()),
+        "dispatch_id": dispatch_id,
         **identity,
         "claude_session_id": session_id,
         "worker_role": role_name,
     }
+    if continues:
+        identity.update(capture_id=capture_id, resumed=resume_session is not None)
     context = coordinator_context()
     originator = context.pop("originator", None)
     identity.update(context)
@@ -410,7 +428,10 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
         record["requested"] = get_requested_settings(role_settings)
     if verification is not None:
         record["verification"] = verification
+    if continues:
         record["coordinator_identity"] = runtime_identity()
+    if fallback_from:
+        record["fallback_from"] = fallback_from["dispatch_id"]
     if review_diff is not None:
         review_path = directory / "review.diff"
         atomic(review_path, review_diff)
@@ -437,7 +458,7 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
         if plugin:
             notify_worker(project, plugin, directory, record, "worker_dispatched", trace_env)
         try:
-            _run_worker(project, command, env, prompt, directory, record, revalidate=revalidate)
+            _run_worker(project, command, env, prompt, directory, record, revalidate=revalidate, worker_fds=worker_fds)
             if is_review:
                 try:
                     revalidate_return()
@@ -447,36 +468,54 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
             # Launch diagnostics and the interrupt status are already in the capture.
             pass
         finally:
-            stdout = b""
+            outputs = {}
             record["capture_outputs"] = []
             for key in ("stdout", "stderr"):
                 path = directory / record[key]
                 if path.is_file():
-                    data = path.read_bytes()
-                    record["capture_outputs"].append({"path": str(path.relative_to(run)), "sha256": digest(data)})
-                    if key == "stdout":
-                        stdout = data
-            _record_role_observations(directory, record, description, stdout)
+                    outputs[key] = path.read_bytes()
+                    record["capture_outputs"].append({"path": str(path.relative_to(run)), "sha256": digest(outputs[key])})
+            _record_role_observations(directory, record, description, outputs.get("stdout", b""))
+            # Retry only a positive pre-start refusal for this exact session. A
+            # timeout, interrupt or arbitrary failure may already have run a turn.
+            unavailable = (resume_session and record["exit_status"] == 1
+                           and not record.get("review_problem") and outputs.get("stdout") == b""
+                           and outputs.get("stderr", b"").strip() ==
+                           f"No conversation found with session ID: {session_id}".encode())
+            if unavailable:
+                record["resume_unavailable"] = True
             outcome = {key: record[key] for key in (
                 "exit_status", "duration_ms", "launch_error", "interrupted", "review_problem",
             ) if key in record}
-            atomic(manifest, json.dumps(record, indent=2).encode() + b"\n")
             write_event(events, identity, "worker_outcome", record["finished_at"],
                         invocation_record=str(manifest.relative_to(run)), **outcome)
+            if continues:
+                files = [directory / record["prompt"], directory / record["events"]]
+                if role_name == "verifier":
+                    files.append(directory / "review.diff")
+                record["capture_outputs"].extend(
+                    {"path": str(path.relative_to(run)), "sha256": digest(path.read_bytes())}
+                    for path in files if path.is_file()
+                )
+            atomic(manifest, json.dumps(record, indent=2).encode() + b"\n")
             summary = {"capture_directory": str(directory), **record}
             summary.pop("coordinator_identity", None)
             try:
-                summary.update(finalize(session_id))
+                summary.update(finalize(capture_id))
             except (OSError, ValueError, TypeError, KeyError, Refused) as error:
                 summary.update(return_problem=str(error), recoverable_capture=True)
             if plugin and tracing_plugin(project, run) == plugin:
                 summary.update(notify_worker(project, plugin, directory, record, "worker_outcome", trace_env))
-            print(json.dumps(summary, indent=2))
+    if unavailable and not summary.get("recoverable_capture"):
+        print(f"{role_name.capitalize()} conversation unavailable. See {directory}.",
+              file=sys.stderr)
+        return 2, record
+    print(json.dumps(summary, indent=2))
     status = record["exit_status"]
     if record.get("interrupted"):
-        return 130
+        return 130, None
     if summary.get("return_problem"):
         print(f"{description}: {summary['return_problem']}", file=sys.stderr)
     if status is None or (status == 0 and (record.get("mismatches") or summary.get("return_problem"))):
-        return 2
-    return status if status >= 0 else 128 - status
+        return 2, None
+    return (status if status >= 0 else 128 - status), None

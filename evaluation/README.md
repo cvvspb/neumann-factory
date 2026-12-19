@@ -163,8 +163,15 @@ the same raw `overrides.json` used for lookup and passes it to
 the attempt's scratch directory as `HOME`, so your personal Factory role
 defaults stay out of the evaluation. Codex still uses your sign-in.
 With the streamlined delivery CLI, integration captures the configured public
-check. The Coordinator obtains a fresh native verdict against those evidence
-IDs and records the return before completion. The evaluation driver still
+check. The Coordinator obtains a new native verdict against those evidence
+IDs and records the return before completion. When the pinned helper exposes
+a review ID, the native Verifier echoes it in the verdict. The Coordinator
+continues a usable same-run Verifier on repairs according to the pinned
+workflow. The Coordinator also follows the pinned Builder session policy and
+supplies the current Builder return ID when available. The runtime preflight
+checks fresh worker isolation and Builder repair settings. Temporary simulated
+Claude fixtures exercise continuation and fallback for both roles without
+model calls. The evaluation driver still
 validates observed runtime settings separately from the saved choices.
 Use the matching driver when evaluating an older Factory interface.
 
@@ -204,7 +211,7 @@ The host prepares Docker containers with networking disabled and pulling
 disabled. Codex itself runs on the host and can connect to its model service.
 The bundled driver gives the solver its own checkout, writable scratch, brief
 and public check relay. Standalone delegation and solver web access are disabled.
-Factory mode uses fresh native Codex workers. The public check container sees
+Factory mode uses native Codex workers with fresh initial contexts. The public check container sees
 the attempt checkout read-only and has writable `/tmp`. The batch stages
 private grading inputs separately for the grader.
 

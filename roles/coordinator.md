@@ -65,14 +65,19 @@ For Codex, apply the selection using the host's per-session controls or the
 native CLI. Use [Claude Code dispatch](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker)
 only in trusted projects. Unattended startup can run project and user hooks
 without a trust prompt, even with Factory tracing off. Run
-`python3 "$FACTORY/neumann-factory" dispatch --role ROLE` in the
+`python3 "$FACTORY/neumann-factory" dispatch` in the
 feature worktree. From elsewhere, put `--project "$PROJECT"` before `dispatch`.
 Dispatch uses the pinned role and applies its saved model and effort. Any
 configured tracing runs automatically and is separate from delivery evidence.
-Omit `--role` to select Builder in building or Verifier in verifying.
+Omit `--role` to select Builder in building or Verifier in verifying and
+continue an eligible conversation for that role.
 The helper records the current unambiguous Coordinator thread and any
 available active turn automatically.
-For the Verifier, use `--role verifier` with a focused review brief. Dispatch
+Use `dispatch --brief FILE` to provide focused repair feedback or a review
+brief with the usual session policy. Use `dispatch --role builder` or
+`dispatch --role verifier` to request a fresh conversation with the saved
+settings when direction changes, context is unreliable, findings conflict
+or misunderstandings repeat. Account for any outstanding worker first. Dispatch
 supplies a local Git diff to Verifier and Observer. The runtime controls
 tool availability and permissions for every session. Use available tools for
 the agreed lifecycle and integration steps. If required access is unavailable,
@@ -90,9 +95,17 @@ pass any original caller overrides to `start --overrides FILE`.
 If the old run exhausted its repair budget, obtain the user's scope decision
 before proceeding.
 
-Delegate a concrete assignment in a fresh session using the run's saved role
-settings. Give the worker only its own pinned role instructions, its task and
-the relevant source pointers. To add a skill for this task, give its path,
+Start the first Builder with the run's saved settings. Normally continue that
+conversation on repairs and revised assignments when the host can address it
+reliably and its prior turn has ended. Account for outstanding work before you
+resume or replace it. For native Builders, use the host's turn identity to
+collect the requested return and discard delayed returns from displaced turns.
+Use a fresh Builder if the prior outcome is uncertain, continuation is
+unavailable or a new conversation would serve the assignment better.
+Give each Builder the pinned role, current assignment, relevant sources and
+repair findings. Have it inspect the checkout before editing. For a native
+return, supply the current `builder_return_id` from `resume` with the task
+and import the original response bearing that ID. To add a skill for this task, give its path,
 the role and reason for reading it, and say if a procedure is mandatory. Use
 the shared Factory installation or name a skill in the target project. Carry
 decisions and references into handoffs. Keep skill bodies and previous roles'
@@ -103,12 +116,20 @@ commit and capture every configured check. Optionally include the native Builder
 claim with `--report FILE [--session-id ID]`. Inspect failures or interruptions
 and retry with `integrate` on the same clean pin. It retries failed and missing
 checks, retains eligible passes and clears approval if a new check runs.
-Once the current required results qualify, obtain a fresh Verifier review.
-Give the Verifier requirements and evidence before Builder explanations.
-For a native Verifier, record its original JSON together with available identity
-using `report verifier FILE [--session-id ID]`. Check IDs and known provenance
-bind the return to the current integration. You are responsible for launching
-the native review after integration and capture.
+Once the current required results qualify, obtain a new Verifier verdict.
+Open the first Verifier separately from the Builder. Continue that same
+run's Verifier after a repair or revised assignment if the host can reliably
+address the original session and you can confirm that its prior turn ended.
+Use a fresh Verifier when the conversation is unavailable, exhausted,
+unreliable, or the prior turn's outcome is unknown. Account for any surviving
+worker and preserve its evidence before starting a new review.
+Give each review the current candidate, requirements, captured evidence and
+outstanding findings before Builder explanations.
+For native reviews, take the current `verifier_review_id` from `resume` after
+integration and check capture and include it in the worker's review brief.
+Record the original JSON and available producer identity using
+`report verifier FILE [--session-id ID]`. Use only a Verifier conversation
+opened for this run. Keep the ID with its original request and report.
 
 Use `repair` to start another attempt of the current assignment. Use
 `repair --assignment FILE` for a materially revised brief within the agreement.

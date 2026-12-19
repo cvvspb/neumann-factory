@@ -166,7 +166,7 @@ def validate_dispatch(directory, record):
     before, after = [json.loads(line) for line in local(directory, "events.jsonl").read_bytes().splitlines()]
     identity = ("project_root", "project_id", "run_id", "assignment_id", "attempt", "assignment_sha256",
                 "dispatch_id", "claude_session_id", "worker_role", "coordinator_chat_id", "coordinator_turn_id",
-                "coordinator_trace_id")
+                "coordinator_trace_id", "capture_id", "resumed")
     for event, kind, when in ((before, "worker_dispatched", record["started_at"]),
                               (after, "worker_outcome", record["finished_at"])):
         require(isinstance(event, dict) and event["event"] == kind and event["timestamp"] == when
@@ -346,7 +346,9 @@ def nest_worker_trace(project, directory, record, publication):
     verify_run_storage(project)
     run, state = load_run(project, record["run_id"])
     session = str(uuid.UUID(record["claude_session_id"]))
-    require(directory == local(run, "artifacts/claude-" + session)
+    capture_id = record.get("capture_id", session)
+    require(capture_id == (record["dispatch_id"] if "capture_id" in record else session)
+            and directory == local(run, "artifacts/claude-" + capture_id)
             and record["project_root"] == str(project) and record["project_id"] == state["project_id"]
             and session == record["claude_session_id"] and record.get("worker_role") and record.get("finished_at")
             and read_json(local(directory, "invocation.json")) == record,
@@ -478,6 +480,12 @@ def queue_nesting(project, directory, record, receipt):
         os._exit(status)
 
 
+def worker_span_id(event):
+    if "capture_id" in event:
+        return str(uuid.uuid5(uuid.UUID(event["dispatch_id"]), "claude-invocation"))
+    return event["worker_session_id"]
+
+
 def prepare_dispatch(project, request):
     destination = trace_destination(project)
     native = langsmith_setting(project, "langsmithNativePlugin")
@@ -495,7 +503,7 @@ def prepare_dispatch(project, request):
     event = request["dispatch"]
     session = event["worker_session_id"]
     started = datetime.fromisoformat(event["timestamp"])
-    order = ".".join(dotted_segment(started, part) for part in (event["dispatch_id"], session))
+    order = ".".join(dotted_segment(started, part) for part in (event["dispatch_id"], worker_span_id(event)))
     settings.update(
         argv=["--setting-sources", "", "--plugin-dir", str(plugin), "--strict-mcp-config",
               "--mcp-config", '{"mcpServers":{}}'],
@@ -562,7 +570,8 @@ def langsmith_runs(record, tracing_project):
     session_id = str(uuid.UUID(record["worker_session_id"]))
     start, end = record["started_at"], record["timestamp"]
     metadata = {key: record[key] for key in ("project_id", "run_id", "assignment_id", "attempt",
-                "dispatch_id", "worker_role", "runtime", "coordinator_chat_id", "coordinator_turn_id") if key in record}
+                "dispatch_id", "capture_id", "resumed", "worker_role", "runtime",
+                "coordinator_chat_id", "coordinator_turn_id") if key in record}
     metadata["claude_session_id"] = session_id
     started = datetime.fromisoformat(start)
     root_order = dotted_segment(started, dispatch_id)
@@ -597,9 +606,10 @@ def langsmith_runs(record, tracing_project):
     usage = record.get("usage", {})
     timing = record.get("timing", {})
     model = {key: record[key] for key in ("model", "claude_code_version") if key in record}
+    child_id = worker_span_id(record)
     child = {
-        **common, "id": session_id, "name": "Claude Code session", "parent_run_id": dispatch_id,
-        "dotted_order": root_order + "." + dotted_segment(started, session_id),
+        **common, "id": child_id, "name": "Claude Code session", "parent_run_id": dispatch_id,
+        "dotted_order": root_order + "." + dotted_segment(started, child_id),
         "extra": {"metadata": {**thread_metadata, **model}},
         "outputs": {**outcome, **model, **timing, "usage": usage},
     }
@@ -627,8 +637,16 @@ def main():
         if not all(destination.values()):
             return
         session = str(uuid.UUID(event["worker_session_id"]))
-        directory = local(run, "artifacts/claude-" + session)
+        capture_id = event.get("capture_id", session)
+        require(capture_id == (event["dispatch_id"] if "capture_id" in event else session),
+                "Invalid Claude capture identity.")
+        directory = local(run, "artifacts/claude-" + capture_id)
         record = read_json(local(directory, "invocation.json"))
+        require(record["claude_session_id"] == session
+                and all(event.get(key) == record.get(key) for key in (
+                    "dispatch_id", "capture_id", "resumed", "project_id", "run_id", "assignment_id",
+                    "attempt", "worker_role", "coordinator_chat_id", "coordinator_turn_id",
+                )), "The tracing observation does not match the saved invocation.")
         receipt, published = publish_eu_trace(destination, directory, record, event)
         if published:
             queue_nesting(project, directory, record, receipt)

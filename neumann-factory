@@ -28,7 +28,8 @@ class ChangePaths(argparse.Action):
 
 def add_dispatch_arguments(parser):
     parser.add_argument("--role", choices=RUN_ROLES,
-                        help="Pinned delivery role (default: builder in building, verifier in verifying)")
+                        help="Pinned delivery role (default: builder in building, verifier in verifying). "
+                             "Explicit builder or verifier starts a fresh conversation.")
     parser.add_argument("--brief", type=Path, dest="brief_path", metavar="FILE",
                         help="Use this role-specific task in place of the saved assignment")
 

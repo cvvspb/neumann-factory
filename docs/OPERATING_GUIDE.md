@@ -231,7 +231,7 @@ you remove the overrides file or change defaults later.
 Use the selected runtime's binary and the `argv` from the pre-launch output.
 This example sends the opening on standard input and retains each runtime's
 native session stream. Use the runtime's controls for
-[tool access and permissions](#fresh-sessions-in-the-installed-runtime).
+[tool access and permissions](#worker-sessions-in-the-installed-runtime).
 
 ```sh
 python3 - "$SELECTION" "$PROJECT" "$OPENING" > "$LAUNCH_LOG" <<'PY'
@@ -747,7 +747,7 @@ Keep `RUN` to locate saved evidence. The ten commands are `init`,
 sole active run. The helper refuses ambiguous selection or incomplete records.
 
 Open the initial handoff and launch the Builder with the saved settings, using
-the native host for Codex or `dispatch --role builder` for Claude Code. Read
+the native host for Codex or `dispatch` in building for Claude Code. Read
 only the worker's pinned role snapshot under `inputs/`. The executing helper
 must match the recorded Factory revision. An already-open Coordinator can
 omit `--overrides` at start and use current defaults.
@@ -762,6 +762,12 @@ Review the Builder's work and commit only the authorised files. Run
 `integrate` to pin the clean commit, snapshot committed guide changes and
 capture every configured check. Supply a native Builder claim with
 `integrate --report FILE [--session-id ID]` if it has yet to be recorded.
+Take the native `builder_return_id` from `resume` or the handoff in building
+and give it to the Builder before the turn. The original report starts with
+`Builder return ID: ID` on its own line. Keep that ID, the return bytes and any
+host-observed producer ID together. A repeat import of the same current return
+keeps its report identity. Before another turn in the same attempt, collect
+the previous return and give the Builder the new ID from `resume`.
 Integration persists the pin before launching checks and reports their outcomes.
 Each result includes the command, before and after checkout, inputs, attempt,
 output paths and hashes. An ineligible or failed check leaves the run verifying.
@@ -769,7 +775,7 @@ After restoring any drift, run `integrate` again on the same pin to retry
 failed or missing results. Passing evidence stays eligible. A new captured
 check withdraws any earlier approval. Development diagnostics run separately.
 
-After checks qualify, obtain a fresh Verifier verdict for the pinned commit,
+After checks qualify, obtain a new Verifier verdict for the pinned commit,
 accepted inputs and latest evidence IDs. Claude dispatch records its return
 automatically. For a native review, submit the original JSON with the available
 identity in one command. See the required shape in [the Verifier role](../roles/verifier.md).
@@ -779,9 +785,12 @@ python3 "$FACTORY/neumann-factory" report verifier /path/to/verifier.json --sess
 python3 "$FACTORY/neumann-factory" complete
 ```
 
-The Coordinator is responsible for obtaining a fresh native review after
-integration and checks. The helper checks the cited evidence and known
-provenance. A passing verdict cannot contain blocking omissions.
+After integration and checks, take the native `verifier_review_id` from
+`resume` or the handoff and give it to the Verifier with the current evidence.
+Use the original report with that review ID. A retry with identical bytes and
+producer identity retains the original report and leaves the current verdict
+in place. The helper checks the cited evidence and known provenance. A passing
+verdict cannot contain blocking omissions.
 
 ## Pause, resume and repair
 
@@ -866,7 +875,7 @@ You can include one optional explanation, for example
 history and omits it from traces. Without an explanation the helper generates
 a cancellation message. Integration and repair record their own history.
 
-## Fresh sessions in the installed runtime
+## Worker sessions in the installed runtime
 
 For each dispatch, read the role's selected `runtime`, `model` and `effort` in
 `run.json` or use the `role_settings` and `framework_revision` returned by
@@ -897,7 +906,34 @@ codex exec --json -C "$PROJECT" \
   --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" - < /path/to/fresh-role-brief.txt
 ```
 
-Start a fresh session for each worker. A Coordinator can resume from the
+For a follow-up turn, use the exact thread ID returned by the earlier
+`thread.started` event for this role and run. Wait for the previous turn to
+finish and include the new return or review ID in the brief. Keep the
+role's permissions in `SANDBOX` (such as `read-only` for the Verifier)
+and check the returned thread ID before importing.
+A shortcut such as `--last` could select another role or checkout.
+
+```sh
+codex exec -s "$SANDBOX" -C "$PROJECT" resume --json \
+  --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" \
+  "$THREAD_ID" - < /path/to/follow-up-brief.txt
+```
+
+Normally continue the Builder after a repair or revised assignment when the
+host can reliably address the same conversation. Supply the current assignment,
+repair findings and current return ID, and have the Builder inspect the
+checkout before editing. Account for the previous turn and its edits before
+continuing or replacing it. The Coordinator may choose a fresh Builder with
+the saved settings. With a native host, collect the response to the requested
+turn and discard delayed responses from a replaced worker.
+
+Start a separate session for the first Verifier. Continue the same run's
+Verifier after a repair or revised assignment when the host can address that
+conversation reliably and the prior turn has ended. Use a fresh Verifier with
+the saved settings if continuation is unavailable, the turn outcome is unknown,
+or repeated misunderstandings or conflicting assessments call for another
+reviewer. Include outstanding findings and the current evidence either way.
+An Observer starts in a fresh session for each question. A Coordinator can resume from the
 saved run files in a fresh or [existing chat](#already-open-coordinator).
 When opening a session manually, supply the same role and task pointers.
 The native host controls the session's tools, permission modes and sandbox.
@@ -932,16 +968,28 @@ project instructions, load skills and plugins, and run project or user hooks
 without an interactive trust prompt. Review those settings before dispatch.
 Role duties and evidence requirements still apply.
 
-This example explicitly selects the Verifier and supplies a focused brief.
+During verification, this command supplies a focused brief and continues a
+usable Verifier conversation.
 
 ```sh
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
-  --role verifier --brief /path/to/review.md
+  --brief /path/to/review.md
 ```
 
 `dispatch` sends the selected role's checked snapshot text, checkout and
-run pointers, and the task to a fresh Claude session. If you omit `--role`,
-building selects Builder and verifying selects Verifier. If required checks
+run pointers, and the task to Claude. If you omit `--role`, building selects
+Builder and verifying selects Verifier. Both continue the role's latest
+usable conversation within the same run. After a definitive pre-start refusal
+because the saved conversation is missing, dispatch preserves the failed
+capture and starts a fresh conversation. After an interruption or uncertain
+return, inspect the capture and account for the worker before proceeding.
+An unregistered Builder dispatch requires recovery of its exact return or an
+explicit fresh Builder after the worker has stopped. The checkout prevents
+overlapping dispatched Builders, including when a launcher exits while its
+worker still holds the lock. An outstanding Verifier invocation prevents
+completion on an earlier verdict. Use `dispatch --role builder` or
+`dispatch --role verifier` to explicitly start a fresh conversation with
+the saved settings. If required checks
 are outstanding, retry integration first or name an explicit role for
 investigation. By default, workers
 receive the Coordinator's saved assignment in full. Each worker follows the
@@ -949,10 +997,10 @@ shared requirements and the procedures assigned to its role, so a mandatory
 Verifier release check reaches the Verifier and a Builder-only trace-analysis
 skill applies only to the Builder.
 
-Use `--brief FILE` for an independent task. For example,
-`--role verifier --brief /path/to/review.md` replaces the saved assignment text
-in this dispatch with the review brief. The run retains its assignment and
-attempt.
+Use `--brief FILE` for a focused task. Builders receive the saved assignment
+alongside the brief and a pointer to the last Verifier findings if available.
+Other roles receive the focused task in place of the saved assignment text.
+The run retains its assignment and attempt.
 
 Claude Code controls tool availability, permission modes and sandbox policy.
 Dispatch uses `--permission-prompts none` for every role. Report unavailable
@@ -980,8 +1028,10 @@ state, integrates implementation changes and captures authoritative checks.
 Missing mandatory evidence blocks a pass. Dispatch grants no authority to
 publish or deploy.
 
-Each fresh dispatch prints its `capture_directory` under
-`.agent/runs/<run-id>/artifacts/claude-<session-id>/`. It writes raw stdout and
+Each Builder and Verifier dispatch has its own `capture_directory` under
+`.agent/runs/<run-id>/artifacts/claude-<dispatch-id>/`, even when the Claude
+conversation ID is reused. Observer captures use the session ID.
+Dispatch writes raw stdout and
 stderr along with the exact supplied `prompt.md`, `invocation.json` and
 `events.jsonl`. To check what entered context, inspect that prompt and the file
 reads observed in the local stream. A runtime inventory can list skill names.
@@ -997,8 +1047,10 @@ Dispatch records the finished invocation and validates its single final
 return under the checkout lock. Failed, mismatched and stale outcomes stay
 inspectable against the original run. If the capture finished but registration
 was interrupted, recover it with `report ROLE FILE --session-id ID` using
-its exact runtime identity and final report bytes from the saved stream.
-The helper checks those bytes against the capture and deduplicates the return.
+the producer's runtime identity and the exact final report bytes from the saved
+stream. The Builder return ID and the Verifier report's `review_id` identify
+their respective dispatches. The helper
+checks those bytes against that invocation and deduplicates the return.
 
 ### Select factory tracing for a checkout
 
@@ -1037,7 +1089,7 @@ thread at dispatch, including after resumption in a different chat. It adds
 `coordinator_turn_id` when the active thread's rollout identifies a turn.
 This applies to Desktop, CLI and Work Mode threads. When no thread is
 available, the dispatch still carries its run and worker identities.
-The worker starts with its own Claude session ID. Inherited native identity
+The worker retains its own Claude session ID across continued invocations. Inherited native identity
 variables are cleared from its environment even when tracing is off. The
 common protocol contains metadata only. The local capture can include
 prompt text, responses, tool arguments and raw results. An integration must
@@ -1091,8 +1143,9 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch --role verifier
 
 The trace uses a **Factory Claude dispatch** parent with dispatch and outcome
 events and a **Claude Code session** child when the stream contains session
-initialisation. Both spans use the Claude session ID as their LangSmith
-`thread_id`, so the dispatch appears under that session in **Threads**.
+initialisation. Each Builder and Verifier invocation gets its own trace and child span.
+Both spans use the Claude conversation ID as their LangSmith `thread_id`, so
+reviews in the same conversation appear together in **Threads**.
 Expand the session for the model responses and tool calls observed in the
 stream. Tool spans show outcome and timing between the call and result events.
 Model spans show the time between observed response blocks, which excludes

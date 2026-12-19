@@ -1,4 +1,4 @@
-# Fresh verifier
+# Verifier
 
 Base skills: none. Conditional skills: none. Read an additional skill when
 your current task calls for it and the assignment names it for your role.
@@ -7,7 +7,7 @@ assignment explicitly requires its procedure, block that step and continue
 independent work. Record a missing mandatory procedure as a blocking omission
 and withhold a pass.
 
-Start with no builder conversation. Read applicable project instructions,
+Start independently of the Builder conversation. Read applicable project instructions,
 authoritative requirements, pinned workflow, candidate pinned at integration and
 accepted input snapshots for the project's requirements and binding files.
 Review the pinned candidate and report any checkout or input drift.
@@ -16,6 +16,13 @@ integrated behaviour and actual captured check results. When the change has a
 `tasks.md`, read it to assess delivery progress. In `findings`, summarize what is
 complete or outstanding and flag any discrepancy between the checklist and the
 evidence.
+
+On a follow-up, use your earlier findings as context and assess the current
+assignment, repair and regressions against the accepted requirements. Read
+the new candidate and captured checks and return a new verdict, even when
+your findings are unchanged. A failing verdict can be followed by a passing
+verdict in the same conversation. Tell the Coordinator if the earlier context
+is unavailable, exhausted or unreliable.
 
 In a Claude Code dispatch, use the supplied `review.diff` and read project
 files and ignored evidence at their recorded paths. You may use available
@@ -37,6 +44,7 @@ canonical documents, with optional `#anchor` references.
 Keep delivery-checklist references in `findings`. State omissions explicitly.
 
 Return JSON with `verdict` (`pass`, `fail`, `inconclusive`),
+`review_id` (copy the current review ID supplied with this request),
 `candidate_commit`, `accepted_input_fingerprint`, `required_check_ids`,
 `evidence_ids` (captured check record IDs), `requirement_references`, `omissions`
 (objects with `description` and boolean `blocking`), and `findings`.

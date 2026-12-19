@@ -2,23 +2,43 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import signal
 import sys
+import uuid
 
 for variable in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
     assert variable not in os.environ
 if sys.argv[1:3] == ["auth", "status"]:
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}))
     sys.exit(0)
-session = sys.argv[sys.argv.index("--session-id") + 1]
+resumed = "--resume" in sys.argv
+session = sys.argv[sys.argv.index("--resume" if resumed else "--session-id") + 1]
 prompt = sys.stdin.buffer.read()
 run_prefix = b"Run and evidence: "
 run_path, = (line.removeprefix(run_prefix) for line in prompt.splitlines() if line.startswith(run_prefix))
 run_id = Path(run_path.decode()).parent.name
-capture = Path(".agent/runs") / run_id / "artifacts" / ("claude-" + session)
+review_id = next((line.removeprefix(b"Current review ID: ").decode()
+                  for line in prompt.splitlines() if line.startswith(b"Current review ID: ")), None)
+builder_id = next((line.removeprefix(b"Current Builder return ID: ").decode()
+                   for line in prompt.splitlines() if line.startswith(b"Current Builder return ID: ")), None)
+dispatch_id = review_id or builder_id
+capture = Path(".agent/runs") / run_id / "artifacts" / ("claude-" + (dispatch_id or session))
 dispatch, = map(json.loads, (capture / "events.jsonl").read_text().splitlines())
 assert dispatch["event"] == "worker_dispatched" and dispatch["claude_session_id"] == session
 assert dispatch["run_id"] == run_id
 assert prompt == (capture / "prompt.md").read_bytes()
+if dispatch_id:
+    assert dispatch["dispatch_id"] == dispatch_id
+    assert dispatch["resumed"] == resumed
+    session_record = Path(os.environ["HOME"]) / ("fixture-claude-" + session)
+    if resumed and (not session_record.exists() or os.environ.get("FACTORY_FIXTURE_UNAVAILABLE")):
+        sys.stderr.write(f"No conversation found with session ID: {session}\n")
+        sys.exit(1)
+    if not resumed:
+        session_record.touch(exist_ok=False)
+    if resumed and os.environ.get("FACTORY_FIXTURE_INTERRUPT"):
+        os.kill(os.getppid(), signal.SIGINT)
+        sys.exit(1)
 
 def option(field):
     return sys.argv[sys.argv.index(field) + 1] if field in sys.argv else None
@@ -42,12 +62,14 @@ if native_plugin:
     assert os.environ["LANGSMITH_ENDPOINT"] == "https://eu.api.smith.langchain.com"
     assert os.environ["LANGSMITH_PROFILE"] == "eu" and "LANGSMITH_API_KEY" not in os.environ
     parent, child = os.environ["CC_LANGSMITH_PARENT_DOTTED_ORDER"].split(".")
-    assert parent.endswith(dispatch["dispatch_id"]) and child.endswith(session)
+    child_id = str(uuid.uuid5(uuid.UUID(dispatch_id), "claude-invocation")) if dispatch_id else session
+    assert parent.endswith(dispatch["dispatch_id"]) and child.endswith(child_id)
     metadata = json.loads(os.environ["CC_LANGSMITH_METADATA"])
     assert metadata["thread_id"] == metadata["claude_session_id"] == session
     assert all(metadata[key] == dispatch[key] for key in ("dispatch_id", "run_id", "assignment_id", "attempt"))
 else:
-    assert flags <= {"--verbose", "--output-format", "--session-id", "--permission-prompts", "--model", "--effort"}
+    assert flags <= {"--verbose", "--output-format", "--session-id", "--resume",
+                     "--permission-prompts", "--model", "--effort"}
     assert os.environ.get("CLAUDE_CODE_SAFE_MODE") == os.environ.get("FACTORY_EXPECTED_SAFE_MODE")
     assert os.environ.get("TRACE_TO_LANGSMITH") == "false"
 
@@ -56,6 +78,11 @@ if dispatch["worker_role"] in {"verifier", "observer"}:
     assert review_path.is_file() and str(review_path.resolve()).encode() in prompt
 else:
     assert not review_path.exists()
+
+if builder_id and "FACTORY_FIXTURE_EDIT" in os.environ:
+    target = Path("code.py")
+    assert target.read_text() == os.environ["FACTORY_FIXTURE_EXPECT_CODE"]
+    target.write_text(os.environ["FACTORY_FIXTURE_EDIT"])
 
 for field in ("model", "effort"):
     expected = os.environ.get(f"FACTORY_EXPECTED_{field.upper()}")
@@ -81,12 +108,15 @@ activity("user", {"type": "tool_result", "tool_use_id": "call_fixture",
          tool_use_result={"file": {"content": "PRIVATE_FIXTURE_FILE",
                                     "numLines": 3, "startLine": 2}})
 result = os.environ.get("FACTORY_FIXTURE_RESULT", "PRIVATE_FIXTURE_RESULT")
+if builder_id and "FACTORY_FIXTURE_RESULT" not in os.environ:
+    result = f"Builder return ID: {builder_id}\n{result}"
 if dispatch["worker_role"] == "verifier" and "FACTORY_FIXTURE_RESULT" not in os.environ:
     state = json.loads(Path(run_path.decode()).read_bytes())
     candidate = state["candidate"]
     latest = {record["check_id"]: record["id"] for record in state["checks"]}
     result = json.dumps({
-        "verdict": "pass",
+        "verdict": os.environ.get("FACTORY_FIXTURE_VERDICT", "pass"),
+        "review_id": review_id,
         "candidate_commit": candidate["commit"] if candidate else state["starting_commit"],
         "accepted_input_fingerprint": state["accepted_input_fingerprint"],
         "required_check_ids": state["required_check_ids"],

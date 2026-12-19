@@ -24,8 +24,8 @@ Directory structure is a form of context. A path like `src/generated/invoice.ts`
 prompts a fresh agent to check whether the change belongs in the generator.
 
 A few deterministic rules help agents do better work. The Builder gets a
-specific assignment and the version of the brief you agreed. A fresh Verifier
-starts from that agreement and the code, before reading the Builder's account.
+specific assignment and the version of the brief you agreed. The Verifier
+starts independently from that agreement and the code, before reading the Builder's account.
 The Factory records which checks ran on which commit. Each agent can exercise
 judgement within its role, and a new session can pick up from the saved record.
 
@@ -66,8 +66,11 @@ Suppose the Builder's test passes with three overdue invoices. The Coordinator
 integrates the reviewed commit, pinning it and capturing every configured check.
 A fresh **Verifier** starts with your 25-invoice example, the committed code
 and the captured results. Reading the export code, it spots that the CSV would
-stop at row 20. The Coordinator sends that finding back to the Builder, then
-integrates the repaired commit and requests a fresh review of its captured checks.
+stop at row 20. The Coordinator sends that finding back to the Builder in the
+same conversation when available. The Builder checks the current checkout
+before editing and returns a new report. The Coordinator integrates the
+repaired commit and requests a new verdict on its captured checks.
+The Verifier can continue the same conversation and revisit its earlier finding.
 To complete the run, every configured check and the review must pass on the same clean commit and
 accepted inputs.
 

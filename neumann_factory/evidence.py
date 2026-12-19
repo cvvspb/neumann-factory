@@ -92,6 +92,8 @@ class Evidence:
     def validate_report(self, kind, data):
         """Parse the exact report bytes and verify a verdict's claimed context."""
         require(data.strip(), "Empty report.")
+        if kind == "builder":
+            return {"builder_return_id": session.builder_return_id(data)}
         if kind != "verifier":
             return {}
         require(self._state["phase"] == "verifying", "Record Verifier reports during verification.")
@@ -104,11 +106,18 @@ class Evidence:
         """Save a report once for its producer and current verification context."""
         run, state = self.directory, self._state
         session.require_current_producer(run, state, producer, kind)
+        if kind == "builder":
+            require(session.builder_return_id(data) == producer["builder_return_id"],
+                    "Builder return ID does not match the producing invocation.")
+        if kind == "verifier":
+            report = json.loads(data, object_pairs_hook=_unique_report_fields)
+            require(report["review_id"] == producer["review_id"],
+                    "Verifier review ID does not match the producing invocation.")
         sha = digest(data)
         for metadata in state["reports"]:
             existing = state["sessions"][metadata["session_index"]]
             if existing is producer or (
-                producer["session_id"] == "unknown"
+                kind == "observer" and producer["session_id"] == "unknown"
                 and metadata["kind"] == kind and metadata["sha256"] == sha
                 and not session.find_producer_problem(run, state, metadata)
             ):
@@ -223,6 +232,8 @@ class Evidence:
         """Require a valid pass citing the latest required results and return its report ID."""
         run, state = self.directory, self._state
         require(state["active_verifier"], "Missing current verifier report.")
+        require(state["active_verifier"] != state.get("verifier_dispatch_prior_report"),
+                "The latest Verifier invocation is awaiting a valid return.")
         metadata = self._find_active_report()
         problem = session.find_producer_problem(run, state, metadata)
         require(not problem, problem)
@@ -230,6 +241,8 @@ class Evidence:
         require(data is not None, "Verifier report hash mismatch.")
         report = json.loads(data, object_pairs_hook=_unique_report_fields)
         _validate_verifier_report(report)
+        require(report["review_id"] == state["sessions"][metadata["session_index"]].get("review_id"),
+                "Verifier review ID does not match the recorded producer.")
         require(report["verdict"] == "pass", "Verifier is " + report["verdict"] + ", not pass.")
         require(not any(o["blocking"] for o in report["omissions"]), "Verifier lists an acceptance-blocking omission.")
         self._validate_review_evidence(report)
@@ -327,6 +340,10 @@ def _unique_report_fields(pairs):
 def _validate_verifier_report(report):
     require(isinstance(report, dict), "Verifier report must be an object.")
     require(report.get("verdict") in {"pass", "fail", "inconclusive"}, "Invalid verifier verdict.")
+    review_id = report.get("review_id")
+    require(isinstance(review_id, str) and re.fullmatch(
+        r"(?:native-[0-9a-f]{64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", review_id),
+        "Missing/invalid Verifier review ID.")
     for name in ("candidate_commit", "accepted_input_fingerprint"):
         require(isinstance(report.get(name), str) and re.fullmatch(r"[0-9a-f]{40,64}", report[name]),
                 "Missing/invalid verifier " + name)

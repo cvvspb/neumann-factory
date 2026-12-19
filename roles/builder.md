@@ -11,13 +11,21 @@ canonical requirements. Implement only that assignment. Preserve unrelated work;
 do not weaken accepted behaviour or tests, modify shared run state, publish or
 deploy. Put any execution notes in your assigned ignored artifact location.
 
+At the start of each assignment or repair turn, inspect Git HEAD, status and
+the relevant changes in the current checkout before editing. Read the current
+assignment and repair findings. Preserve changes integrated or left by others
+since your last turn. Use the current brief to resolve which work is in scope.
+
 Use the available runtime tools for workspace edits and local builds, tests or
 diagnostics. If the runtime denies required access, report the limitation and
 continue independent work. Report what you observed so the Coordinator can
 capture the required checks separately.
 
-Return changes, checks actually executed, unresolved issues, requirement
-references and the next useful action. Include available native session identity
-with the return. Mark unavailable runtime, model or session details `unknown`.
+Begin each delivery return with `Builder return ID: ID` on its own line,
+copying the current ID supplied with the task. Follow with changes, checks
+actually executed, unresolved issues, requirement references and the next
+useful action. Preserve the ID with this turn's original return. Include
+available native session identity in the handoff metadata and mark unavailable
+runtime, model or session details `unknown`.
 The Coordinator records the report as a claim and captures verification evidence
 during integration.

@@ -68,7 +68,7 @@ before/after Git identity and output hash are in the framework's ignored
 
 At the time of the demonstration, the README included a separate Codex CLI launch
 recipe, checked against installed help. That recipe is now in the
-[operating guide](OPERATING_GUIDE.md#fresh-sessions-in-the-installed-runtime).
+[operating guide](OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime).
 The demonstration itself used native fresh sessions.
 
 To attach a real product: choose a clean authorized checkout, populate the template
@@ -80,3 +80,26 @@ paths.
 This demonstration establishes a usable local workflow and evidence consistency.
 It does not establish broad observer reliability, verifier independence, security
 against malicious local edits, environment reproducibility or remote persistence.
+
+## Follow-up exercise with continued Codex sessions
+
+On 19 December 2026, a separate temporary Git project used two live Codex
+CLI threads, one Builder and one read-only Verifier. The task was to return
+all strictly positive balances in input order, including duplicates.
+Integration deliberately introduced a two-result cap after the Builder
+returned. The single configured check passed because its input contained
+only one positive balance. The Verifier caught the missing third result in
+the accepted example and returned `fail`. The helper refused completion.
+
+After repair began, the original Builder inspected the integrated checkout,
+reproduced the truncation and removed just the cap. The original Verifier
+reviewed the new commit and new check evidence and returned `pass`.
+The helper completed the run. Both roles retained their respective thread
+IDs. Each turn had its own return ID and all four original reports were
+preserved byte for byte. Earlier returns were refused after repair. Importing
+the final review twice returned the same report ID.
+
+The CLI was asked for `gpt-6.2-sol` at high effort. The returned events
+identified the threads and did not establish the exact model used.
+Automated tests exercised Claude Code continuation and fallback with a
+simulated executable. This exercise used no live Claude Code session.

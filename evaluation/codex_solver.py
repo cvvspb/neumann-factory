@@ -272,11 +272,16 @@ def prompt(args, checks, launch=None):
                 "Use the saved selections for native workers in the current sandbox. "
             )
         shared += (
-            "Dispatch one fresh native Builder and a fresh native Verifier as the pinned workflow directs. "
-            "Only you write run state. Review and commit the implementation, then use the pinned workflow's "
+            "Start the first native Builder with fresh context. On repairs follow the pinned workflow's session "
+            "policy. Include the current Builder return ID in the brief when the pinned helper supplies one, "
+            "and keep the original response with that ID and its producer identity. "
+            "Only you write run state. Review and commit the implementation, "
+            "then use the pinned workflow's "
             "integration step to pin that commit and capture the configured public check. After capture, obtain "
-            "a fresh native Verifier verdict for the pinned commit and its current evidence IDs. Submit the original "
-            "verdict with the available producer identity as directed by the pinned workflow, then complete. Preserve execution "
+            "a new native Verifier verdict for the pinned commit and its current evidence IDs. Start the first "
+            "Verifier independently and follow the pinned workflow's session policy on repairs. Include the current "
+            "review ID in the brief when the pinned helper supplies one. Submit the original verdict with the "
+            "available producer identity as directed by the pinned workflow, then complete. Preserve execution "
             "records under .agent/runs and keep the target patch confined to the brief.\n\n"
         )
     return shared + args.brief.read_text()

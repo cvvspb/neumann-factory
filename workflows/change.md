@@ -70,13 +70,15 @@ mandatory, block the dependent step and continue independent work.
    commands use the active run in this worktree. It starts in building with
    a historical starting commit and no pinned candidate. Its handoff includes
    the saved assignment and dispatch instructions.
-3. Dispatch a fresh Builder directly using the pinned role snapshot, assignment
+3. Start the first Builder directly using the pinned role snapshot, assignment
    and saved role settings. After an interruption, run `resume` and
    resolve mismatches before dispatch, even if the Builder has yet to start.
    For Codex, use the host or native CLI.
    For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
    use `dispatch` to select the Builder in building. Dispatch preserves the
-   invocation and records its validated return. For native workers use
+   invocation and records its validated return. Give a native Builder the
+   current `builder_return_id` from `resume` to echo on the first line of
+   its original return as `Builder return ID: ID`. For native workers use
    `report ROLE FILE [--session-id ID]` with the original return and available
    identity. A runtime-reported mismatch blocks that worker's result. Only the
    Coordinator writes run state.
@@ -93,21 +95,31 @@ mandatory, block the dependent step and continue independent work.
    `--report FILE [--session-id ID]`. When safety and the pin allow, repeat
    `integrate` to capture only the failed or missing results. Investigate
    unfinished checks and account for stopped workers and descendants before
-   retrying or cancelling. Get a fresh Verifier once the required checks qualify.
-   Use the pinned role and saved settings. Claude dispatch captures its return.
+   retrying or cancelling. Get a new Verifier verdict once the required checks
+   qualify. Start the first Verifier independently of the Builder. Continue the
+   same run's Verifier after repairs and revised assignments when usable.
+   Use a fresh conversation with the saved settings when continuation is
+   unavailable or unreliable, or a prior turn's outcome is unknown.
+   Claude dispatch captures each return.
    For a native Verifier, submit the original verdict and available producer
    identity with `report verifier FILE [--session-id ID]`. The Coordinator
-   must obtain that review after integration and check capture.
+   sends the current review ID from `resume` with the review request after
+   integration and check capture. The verdict echoes that ID.
 6. Use `repair` to release the pin and start another attempt. This also lets
    the Coordinator recover from checkout drift. Restore unavailable ordinary
    guides and configured check directories before integrating. Use
    `repair --assignment FILE` to start a materially revised brief within the
    agreement at attempt one. Each successful command uses one of the run's
-   ten repairs.
-   Stop earlier when progress stalls. An advisory Observer can investigate
-   repeated failures or conflicting evidence using the saved settings. Its
-   report grants no approval.
-   Integrate the reviewed repair and obtain fresh verification, including for
+   ten repairs. Stop earlier when progress stalls. An advisory Observer can
+   investigate repeated failures or conflicting evidence using the saved
+   settings. Its report grants no approval.
+   Continue an available Builder conversation by default after confirming
+   its previous turn has ended. Supply the current assignment and repair
+   findings. Have the Builder inspect the checkout before editing and return
+   a new report with the current ID. The Coordinator may choose a fresh
+   Builder with the saved settings. Account for outstanding work before
+   replacement, especially after an interruption or uncertain result.
+   Integrate the reviewed repair and obtain a new verdict, including for
    the attempt started by the tenth repair.
 7. Use `complete` to validate the candidate, inputs, required check results,
    their output hashes and the Verifier verdict. Use `cancel` after accounting
