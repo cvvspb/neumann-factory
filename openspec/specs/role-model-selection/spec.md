@@ -101,8 +101,8 @@ apply the caller’s settings and carry the caller’s overrides into the run.
 
 - **WHEN** the Coordinator invokes `neumann-factory --project PROJECT dispatch --role verifier`
 - **THEN** the Factory launches the pinned Claude Code Verifier with the saved model and effort from the run
-- **AND** it captures the session identity and outcome without holding the Coordinator write lock or modifying run state
-- **AND** the Coordinator can import the finished invocation with `checkpoint --session-capture` for the current assignment and attempt
+- **AND** it captures the session identity and outcome without holding the Coordinator write lock for the lifetime of the worker
+- **AND** the Factory records the finished invocation and validated return for the originating run and attempt automatically under the checkout lock
 
 #### Scenario: Reject a launch that contradicts the saved role
 
@@ -136,7 +136,7 @@ or differing Coordinator settings alone SHALL NOT block the run.
 #### Scenario: An open chat cannot honour a saved Coordinator selection
 
 - **WHEN** a returning Coordinator records a different model or effort
-- **THEN** the difference alone does not prevent checkpoints, checks or completion with otherwise valid evidence
+- **THEN** the difference alone does not prevent reporting, integration or completion with otherwise valid evidence
 - **AND** a mismatch on a worker still blocks that worker's result
 
 #### Scenario: Compare controlled deliveries
@@ -159,7 +159,7 @@ change the saved launch choices. Changing one of these selections SHALL require 
 
 ### Requirement: Make launch failures and observations visible
 
-The Factory SHALL record requested and observed settings separately. Missing
+The Factory SHALL record requested and automatically observed settings separately. Native workers need no manual settings or failure registration. Missing
 observations stay unknown. A runtime-reported mismatch for a worker SHALL block
 that worker's result. If a launch cannot apply a setting, report the role, setting
 and failure. Before a Designer chat opens, include its requested settings
@@ -179,7 +179,7 @@ in the launch instructions and use host evidence for observations.
 
 #### Scenario: The runtime reports the selected settings
 
-- **WHEN** the runtime reports the saved model and effort for a fresh role session
+- **WHEN** the runtime automatically supplies the saved model and effort to the Factory for a fresh role session
 - **THEN** the run records those observations separately from the launch request
 
 #### Scenario: The runtime reports a different model or effort
@@ -194,7 +194,7 @@ in the launch instructions and use host evidence for observations.
 
 ### Requirement: Resolve Explorer independently of a delivery run
 
-The Factory SHALL support `role-settings --role explorer` before opening
+The Factory SHALL support `roles explorer` before opening
 an Explorer chat, using the existing runtime, model and effort precedence,
 validation, pin and launch rules. Explorer SHALL have its own configurable
 entry. It SHALL remain outside the roles stored or dispatched by delivery.
@@ -215,7 +215,7 @@ entry. It SHALL remain outside the roles stored or dispatched by delivery.
 
 - **WHEN** a Coordinator starts or resumes a run after Explorer becomes available
 - **THEN** the delivery role set, snapshots, preflight and resume behaviour remain compatible with existing runs
-- **AND** a request to resolve Explorer from a saved run is refused with guidance to open it directly
+- **AND** `roles explorer` resolves fresh settings independently of any saved run
 
 ### Requirement: Select a Factory revision for fresh sessions
 
@@ -226,7 +226,7 @@ For fresh role resolution and new runs, the Factory SHALL honour an installation
 - **GIVEN** a project pinned to A and a Factory installation with the latest policy and local main at B
 - **WHEN** the operator resolves Explorer, Designer or Coordinator for a fresh session
 - **THEN** the selected framework revision is B and the project's stored pin remains A
-- **AND** a new run started with that Coordinator selection records and snapshots B
+- **AND** a new run started while B is still selected records and snapshots B
 
 #### Scenario: Return to the default
 
@@ -236,7 +236,8 @@ For fresh role resolution and new runs, the Factory SHALL honour an installation
 #### Scenario: Local main advances during launch
 
 - **WHEN** a Coordinator was selected at B and the effective Factory revision becomes C before start
-- **THEN** start refuses the stale selection before creating a run and directs the caller to resolve again
+- **THEN** start selects and snapshots C with a matching helper, independently of the earlier lookup
+- **AND** a helper that does not match C still fails the revision check before creating a run
 
 #### Scenario: The requested revision cannot be used
 
@@ -245,7 +246,7 @@ For fresh role resolution and new runs, the Factory SHALL honour an installation
 
 ### Requirement: Preserve the Factory revision throughout delivery
 
-A saved run SHALL keep its recorded Factory revision for subsequent role lookups, resume, integration, verification and completion. Existing checks on helper identity and changes to project inputs SHALL remain effective.
+A saved run SHALL keep its recorded Factory revision for subsequent launches within that run, resume, integration, verification and completion. Existing checks on helper identity and changes to project inputs SHALL remain effective.
 
 #### Scenario: Update the installation with a run in progress
 
@@ -257,10 +258,10 @@ A saved run SHALL keep its recorded Factory revision for subsequent role lookups
 
 ### Requirement: Resolve Architect independently of delivery
 
-The Factory SHALL support `role-settings --role architect` with its own
+The Factory SHALL support `roles architect` with its own
 settings, existing precedence, validation, revision selection and launch
 arguments. Only an explicit direct lookup SHALL select Architect. Delivery
-preflight, snapshots, worker dispatch, checkpoints, resume and evaluation
+preflight, snapshots, worker dispatch, report submission, resume and evaluation
 SHALL retain their existing role sets.
 
 #### Scenario: Review an unattached project
@@ -276,8 +277,13 @@ SHALL retain their existing role sets.
 
 #### Scenario: Refuse a run-based review
 
-- **WHEN** a caller requests Architect with `--run`
-- **THEN** the helper refuses with direct launch guidance and leaves any saved run unchanged
+- **WHEN** a caller requests `roles architect --run ID`
+- **THEN** the CLI rejects the removed option and leaves the saved run unchanged
+
+#### Scenario: Review a checkout with a saved run
+
+- **WHEN** a caller requests `roles architect` in a checkout with a saved run
+- **THEN** the helper resolves fresh Architect settings and leaves the saved run unchanged
 
 ### Requirement: Read user role defaults from the home directory
 
@@ -308,39 +314,13 @@ Once a run starts, it SHALL use its saved choices.
 - **THEN** contributor tests and the bundled evaluation driver use isolated settings for both lookup and startup
 - **AND** evaluation still honours explicit caller choices and frozen settings
 
-### Requirement: Pass one resolved selection to start
-
-The Factory SHALL accept one optional `start --role-settings FILE` containing
-the output of `role-settings --role coordinator`. It SHALL recover and validate
-caller overrides from caller-sourced fields, apply current defaults and
-reject malformed or stale selections before run creation. It SHALL reject
-the former `start --role-overrides` and `start --coordinator-selection`.
-
-#### Scenario: Launch with a one-run override
-
-- **WHEN** the caller uses `role-settings --role coordinator --overrides FILE` to change only Builder effort and then removes the original override file
-- **THEN** the Coordinator can start with just the generated selection as role input and save the same effective choices and sources for all delivery roles
-- **AND** the evaluation driver passes only the selection as role input to start and retains the selected settings for launch
-
-#### Scenario: Detect a stale or malformed selection
-
-- **WHEN** the Factory revision, effective role settings or Coordinator launch arguments differ from the supplied selection, or its role or per-field source data is invalid
-- **THEN** start refuses before creating a run
-- **AND** a raw overrides document cannot be used as a resolved selection
-
-#### Scenario: Use an existing chat
-
-- **WHEN** the Coordinator starts without a role selection
-- **THEN** the Factory resolves the current defaults without requiring a file
-- **AND** an existing chat can also supply a resolved selection for a one-run override without enforcing the chat's observed settings
-
 ### Requirement: Capture initial Coordinator identity automatically
 
 At `start` the Factory SHALL record the available Coordinator runtime, session
 and thread IDs from unambiguous runtime environment data. Missing or ambiguous
 observations SHALL stay unknown without blocking delivery. The Factory SHALL
 preserve requested settings separately and reject `--session-id`, `--runtime`,
-`--model` and `--effort` on `start` only.
+`--model` and `--effort` on `start`.
 
 #### Scenario: Two Coordinators in one Codex session
 
@@ -363,7 +343,7 @@ preserve requested settings separately and reject `--session-id`, `--runtime`,
 
 - **WHEN** a caller passes any removed flag to start
 - **THEN** the helper refuses before creating a run
-- **AND** checkpoint session recording, worker enforcement and controlled evaluation continue to operate
+- **AND** automatic capture, external report submission, worker enforcement and controlled evaluation continue to operate
 
 ### Requirement: Launch only named Factory roles
 
@@ -375,14 +355,14 @@ settings. It SHALL reject `--role worker`, `--model`, `--effort` and
 
 #### Scenario: Select a default or explicit role
 
-- **WHEN** the Coordinator omits the role during building or verifying
+- **WHEN** the Coordinator omits the role during building or during verifying with all required checks passing
 - **THEN** the Factory selects Builder or Verifier respectively and applies the saved runtime checks
 - **AND** the Coordinator can explicitly select a named Factory role such as Observer
 
 #### Scenario: No default role applies
 
-- **WHEN** the Coordinator requests a fresh dispatch while blocked without a role
-- **THEN** the helper asks for a named Factory role and refuses before creating a capture or starting Claude
+- **WHEN** the Coordinator requests default dispatch during verification with a failed or missing required check
+- **THEN** the helper refuses before creating a capture or starting Claude and suggests retrying integration or naming a role for investigation
 
 #### Scenario: Remove redundant inputs
 
@@ -435,3 +415,86 @@ settings, caller overrides or automatic approval bypasses.
 - **THEN** Factory omits `--safe-mode` and adds no substitute that disables the runtime's usual customisations
 - **AND** it leaves the runtime's own safe-mode choice intact, including an inherited `CLAUDE_CODE_SAFE_MODE`
 - **AND** this applies with Factory tracing off, in metadata mode and when tracing preparation fails
+
+### Requirement: Look up role settings with an optional positional role
+
+The Factory SHALL support `roles [ROLE] [--overrides FILE]` as a read-only
+lookup of fresh settings independent of any saved run. The positional role
+SHALL select the native launch arguments to include. The Factory SHALL
+preserve field sources, revision selection and role scope for each lookup.
+
+#### Scenario: Inspect fresh choices
+
+- **WHEN** the caller runs `roles` with optional caller overrides
+- **THEN** the result includes the selected Factory revision and all delivery role settings with sources
+- **AND** `roles coordinator` with the same inputs additionally returns the selected role and its native launch arguments
+
+#### Scenario: Resolve fresh choices during an active run
+
+- **WHEN** the caller runs `roles verifier` after the Verifier defaults change
+- **THEN** the lookup uses the current defaults without refreshing the handoff
+- **AND** `resume` returns the run's saved Verifier settings and Factory revision
+
+#### Scenario: Reject obsolete or invalid lookups
+
+- **WHEN** a caller uses the former `role-settings` command, `roles --role ROLE`, `roles --run ID`, an unknown role or multiple positional roles
+- **THEN** the CLI reports a usage error without launching a session or changing project or run state
+
+### Requirement: Resolve optional caller overrides at run start
+
+The Factory SHALL accept an optional `start --overrides FILE` with the same
+partial `roles` JSON and validation as `roles --overrides FILE`.
+Startup SHALL resolve the delivery roles using the current defaults and
+caller overrides, save the resulting values and sources, and require no
+prior lookup or generated selection file. Subsequent operations SHALL use
+the saved choices without rereading the caller file.
+
+#### Scenario: Override a single field
+
+- **WHEN** the Coordinator runs `start --overrides FILE` with only Builder effort set to medium
+- **THEN** the saved Builder effort is medium with source caller and all other fields follow their applicable defaults
+- **AND** editing or removing the file after startup leaves dispatch, repair and resume choices unchanged
+
+#### Scenario: Open a Coordinator before startup
+
+- **WHEN** a launcher such as the evaluation driver resolves launch arguments with one-run overrides
+- **THEN** it applies the launch settings and makes the same original overrides available to the Coordinator through startup
+- **AND** the Coordinator passes those overrides directly to start, which uses the defaults effective at startup even if they changed since lookup
+
+#### Scenario: Use defaults
+
+- **WHEN** a Coordinator starts a run without overrides
+- **THEN** startup resolves the current defaults with no input file or confirmation of the interactive chat settings
+
+#### Scenario: Reject invalid role input
+
+- **WHEN** a caller supplies an unreadable or invalid overrides file, a resolved selection as overrides, or a removed startup flag such as `--role-settings`, `--role-overrides` or `--coordinator-selection`
+- **THEN** startup refuses before creating a run
+
+### Requirement: Associate returns with their worker automatically
+
+The Factory SHALL keep native reports and Factory dispatches bound to their
+actual role and originating assignment attempt. It SHALL preserve the
+difference between observations, claims and captured checks. The public
+interface SHALL omit manual session registration, capture paths, settings,
+launch failures and duplicate producer or role options.
+
+#### Scenario: Import an external worker return
+
+- **WHEN** the Coordinator supplies `report ROLE FILE [--session-id ID]` for a builder, verifier or observer, or a native Builder report on integrate
+- **THEN** the Factory records the report together with available identity, without requiring advance registration or a separate report-producer flag
+- **AND** conflicting IDs, known stale sessions or wrong attempts cannot be accepted, and reports cannot bypass a failed or mismatched producer
+- **AND** the Coordinator must obtain a fresh native verdict for the current integration and checks, and the Factory still verifies its evidence and known provenance
+
+#### Scenario: Capture a successful dispatch
+
+- **WHEN** a Factory-dispatched reporting worker returns
+- **THEN** the helper preserves the invocation, raw output and available observations, associates the unambiguous final result with its exact session and registers it once without another command
+- **AND** Builder and Observer returns retain their own formats, and a Verifier must supply a single valid JSON verdict for the current pinned commit, agreement and required evidence
+- **AND** recording a Builder return alone does not integrate it and recording a Verifier verdict alone does not complete delivery
+
+#### Scenario: Protect against stale and ambiguous returns
+
+- **WHEN** a launch fails, output is ambiguous or malformed, the worker has a known settings mismatch, or the active run, assignment, attempt or applicable verification context changed during dispatch
+- **THEN** the failure or stale outcome and original evidence remain inspectable without granting approval or attaching the return to another run
+- **AND** the Coordinator can safely recover a completed capture after interruption using its identity without guessing the latest worker, duplicating the return or accepting inconsistent report bytes

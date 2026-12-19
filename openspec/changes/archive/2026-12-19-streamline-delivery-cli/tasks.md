@@ -13,4 +13,4 @@
 
 - [x] 3.1 Migrate active guides, role prompts, workflow, evaluation, tests, help and references. Keep archival material unchanged. Check canonical Purpose text on sync.
 - [x] 3.2 Exercise successful, retry, interrupted, stale, malformed, blocked and terminal flows in temporary Git checkouts. Confirm isolated evaluation and tracing safety.
-- [ ] 3.3 Capture all project checks, fresh independent verification, then sync, archive, review and land on the checked target under the shared procedure.
+- [x] 3.3 Capture all project checks, fresh independent verification, then sync, archive, review and land on the checked target under the shared procedure.

@@ -38,23 +38,24 @@ remain usable.
 - **THEN** start refuses before creating a run
 
 ### Requirement: Verification follows the accepted inputs
-The helper SHALL bind checks and verification to the accepted inputs throughout the run. The Verifier SHALL be able to cite any of the selected canonical files. An agreed revision during execution SHALL require an explicit `checkpoint --accepted-revision COMMIT`, preserved earlier evidence and fresh eligible verification.
+The helper SHALL bind checks and verification to the accepted inputs throughout the run. The Verifier SHALL be able to cite any of the selected canonical files. The agreement SHALL be immutable within a run, including when a single selected file lacks an explicit revision. Only `start` SHALL accept `--accepted-revision`.
 
 #### Scenario: A selected acceptance example changes during a run
-- **WHEN** the Coordinator resumes or attempts completion after a selected behavioural scenario was edited
-- **THEN** the helper reports the changed agreement and prevents the earlier checks and verdict from completing the revised change
-- **AND** after the revised inputs are explicitly accepted and the implementation integrated, fresh checks and a passing Verifier report can complete the run
+
+- **WHEN** a selected file changes during delivery
+- **THEN** the Factory reports the discrepancy and prevents silently adopting the edited agreement or completing against it
+- **AND** the Coordinator may restore the agreed files or end this run and start a linked run with the revised agreement
 
 #### Scenario: A delivery checkbox changes
+
 - **WHEN** a Builder checks off a task outside the selected binding inputs
-- **THEN** the accepted requirements fingerprint stays the same, and the usual clean-candidate rules still apply to the final checks and verdict
+- **THEN** the agreement remains unchanged and the ordinary clean-candidate rules apply
 
 #### Scenario: Revise requirements independently of implementation
 
-- **WHEN** the Coordinator records an approved revision of the selected files
-- **THEN** the helper checks their bytes against that commit, preserves the previous agreement and evidence, and invalidates superseded checks and review
-- **AND** this action cannot silently adopt another implementation commit, change the checks, grant approval or reset repair limits
-- **AND** ordinary edits to selected inputs, even a single initially unpinned file, cannot silently revise the saved agreement
+- **WHEN** revised requirements are approved
+- **THEN** the new run selects its agreed files and revision explicitly and does not inherit eligible checks or approval from the old run
+- **AND** the previous agreement and evidence remain inspectable and existing scope decisions at repair limits remain required
 
 ### Requirement: Select the project and Factory checkouts
 
@@ -187,52 +188,74 @@ continue to reject `start --run` and `start --next`.
 
 ### Requirement: Require all configured checks for completion
 
-The Factory SHALL require the full check definitions selected at start throughout the run. It SHALL reject `--required` on both `start` and
-`checkpoint` and reject `start --reason`. The Factory SHALL retain its
-generated start history and accept optional `checkpoint --reason` for human context.
+The Factory SHALL run every configured check on successful entry into
+verification. It SHALL persist the pin before launching commands, retain
+each attempt's evidence and return failed or incomplete results clearly.
+Only a fresh passing Verifier verdict citing the current full set and
+the pinned candidate and inputs SHALL permit completion.
 
 #### Scenario: Run only one check during development
 
-- **WHEN** the Coordinator captures a passing check and another configured check is missing, failed or ineligible
-- **THEN** completion is refused even with a passing Verifier report
-- **AND** completion requires fresh eligible passing evidence for the full set and a matching Verifier report
+- **WHEN** the Builder or Coordinator runs tests directly during development
+- **THEN** those diagnostics do not satisfy the Factory's verification requirements
+- **AND** integration captures all configured checks independently, including any checks previously run by hand
 
 #### Scenario: Reconcile a changed configuration
 
 - **WHEN** a project adds, removes or redefines a required check during delivery
-- **THEN** the helper prevents silently switching the check definitions or completing against changed requirements
-- **AND** the Coordinator can restore the original configuration or use a new run for the new requirements
+- **THEN** the saved definitions remain binding and the Coordinator must restore them or start another run for the revised configuration
 
 #### Scenario: Reject removed flags
 
-- **WHEN** the caller provides a removed start option, `checkpoint --required` or `checkpoint --reconcile`, even alongside valid options
-- **THEN** the command is rejected without creating or updating a run or handoff
+- **WHEN** a caller tries the removed check or checkpoint commands or obsolete manual check selection
+- **THEN** the Factory refuses before mutation or command execution
+
+#### Scenario: Retry only failed and missing evidence
+
+- **WHEN** a configured check fails on a valid pin
+- **THEN** integration remains in verifying and reports the failure, continuing other configured checks while safe
+- **AND** another explicit integrate on the same clean pin, agreement and attempt runs only failed and missing checks, including unfinished executions once accounted for
+- **AND** valid earlier passes stay eligible, running another check clears any superseded review, and a repeat with every check passing neither reruns checks nor duplicates reports
+- **AND** altered evidence, stale results, changed inputs or a moved candidate cannot be treated as an eligible pass or authorize a silent repin
 
 ### Requirement: Select the active run in the checkout
 
-The Factory SHALL use the selected checkout's sole active run for
-`dispatch`, `checkpoint`, `integrate`, `repair`, `cancel`, `check`, `complete` and
-unqualified `resume`. Only `resume` among these SHALL accept `--run`. The Factory SHALL retain generated run
-IDs, checkout ownership checks, evidence identity and explicit lookups via
-`resume --run ID` and `role-settings --run ID`.
+The Factory SHALL use the checkout's sole active run for `dispatch`, `report`,
+`integrate`, `repair`, `cancel`, `complete` and `resume`. The CLI SHALL reject
+`--run ID` without aliases. The Factory SHALL retain generated run IDs,
+checkout ownership checks and evidence identity. Resume SHALL return the
+saved `framework_revision` and `role_settings` as top-level fields.
+
+#### Scenario: Recover the saved launch choices
+
+- **WHEN** a caller uses `resume` after the installation's local main or the role defaults change
+- **THEN** the response includes the run's recorded Factory revision and role settings with their sources, even when reporting a helper mismatch
+- **AND** inspection leaves the saved run unchanged
 
 #### Scenario: Work in a linked worktree
 
 - **WHEN** two worktrees each have an active run and older completed or cancelled runs
 - **THEN** a delivery command targets only the active run in the selected worktree, including when it is blocked
-- **AND** explicit resume can still inspect a terminal run without selecting it for delivery
+- **AND** resume leaves completed and cancelled runs and their handoffs untouched
+
+#### Scenario: Inspect a finished run
+
+- **WHEN** someone investigates a completed or cancelled run
+- **THEN** the instructions direct them to the saved or archived `handoff.md`, `run.json` and captured artifacts
+- **AND** `resume --run ID` is rejected before refreshing a handoff or modifying any run, even when an active run exists
 
 #### Scenario: No safe selection
 
 - **WHEN** an active run is required but no active run exists, the choice is ambiguous or an unsafe or incomplete record prevents reliable selection
 - **THEN** the helper refuses with a diagnostic before dispatch or mutation and never guesses from recency
+- **AND** the diagnostic distinguishes no active run from multiple active runs, identifying conflicting run IDs or a problematic record when applicable
 - **AND** a fresh dispatch uses the selected snapshot without holding the Coordinator write lock for the worker's lifetime
 
 #### Scenario: A Coordinator returns after replacement
 
 - **WHEN** a delayed command targets the active run from a known different Coordinator thread or independently identifiable session
 - **THEN** the Factory prevents unintended dispatch or mutation and explains how to inspect the handoff and explicitly record a takeover
-- **AND** a returning Coordinator can inspect with resume and register via the existing Coordinator checkpoint before continuing
+- **AND** a returning Coordinator can inspect with resume and take over the active run via `resume --takeover` before continuing
 - **AND** missing runtime identity alone does not prevent delivery
 
 #### Scenario: Retry a saved trace
@@ -244,15 +267,15 @@ IDs, checkout ownership checks, evidence identity and explicit lookups via
 ### Requirement: Derive the next action from current progress
 
 The Factory SHALL reject `checkpoint --next` before mutation and derive
-next-action guidance from the current run and evidence. The checkpoint
+next-action guidance from the current run and evidence. The command
 result, generated handoff and `resume` SHALL agree for the same state and
 observations. Guidance SHALL neither execute a step nor change eligibility,
-control flow or approval. Resume SHALL preserve the authoritative run record.
+control flow or approval. Inspection with resume SHALL preserve the authoritative run record.
 
 #### Scenario: Follow verification to completion
 
 - **WHEN** the Coordinator integrates a Builder return and moves to verifying without supplying a next action
-- **THEN** guidance points to the outstanding or failed required checks and then fresh verification when all latest required results qualify
+- **THEN** guidance points to explicit integration retries for failed or missing checks and then fresh verification when all latest required results qualify
 - **AND** after a matching eligible passing review the guidance points to completion, never another Builder dispatch
 - **AND** a failed, inconclusive, superseded or invalid review does not suggest that approval is complete
 
@@ -268,104 +291,62 @@ control flow or approval. Resume SHALL preserve the authoritative run record.
 - **WHEN** the caller supplies `--next` to checkpoint, including alongside another valid change
 - **THEN** the CLI refuses before changing run state or the handoff and does not expose a replacement override
 
-### Requirement: Describe checkpoint activity automatically
-
-The Factory SHALL accept every otherwise valid checkpoint without a reason.
-It SHALL generate an accurate history description from the operation and
-preserve additional human context when supplied. Check invalidations and
-superseded agreements SHALL retain meaningful explanations even when no
-reason is supplied.
-
-#### Scenario: Routine and combined operations
-
-- **WHEN** a Coordinator records progress, combines a session and report with other changes, or acknowledges an interrupted check without `--reason`
-- **THEN** the history describes what was actually recorded, including the cause of evidence invalidation where applicable
-- **AND** the handoff remains useful without claiming a gate passed based on report import alone
-
-#### Scenario: Explain a decision
-
-- **WHEN** a Coordinator adds a reason to a checkpoint, including a revised accepted agreement
-- **THEN** the explanation is retained in history and applicable agreement or invalidation records
-- **AND** free text is not used to decide eligibility or added to metadata tracing
-
-### Requirement: Keep the active phase while blocked
-
-For active runs the Factory SHALL derive blocked status from the presence of
-outstanding blockers. `blocked` SHALL NOT be a phase. A repeated `--blocker`
-SHALL set the current list of nonempty blockers. `--clear-blockers` SHALL
-clear that list. The two operations SHALL be mutually exclusive. Reporting a
-blocker or clearing blockers alone SHALL preserve the current phase and
-attempt. Terminal runs SHALL remain terminal.
-
-#### Scenario: Block and resume current work
-
-- **WHEN** the Coordinator records one or more blockers during building or verifying
-- **THEN** the phase is retained, the run stays active, and handoff, resume, tracing and derived next action consistently reflect the outstanding blockers
-- **AND** clearing the blockers restores ordinary progress in that same phase without consuming a repair or invalidating evidence solely for the pause
-- **AND** clearing blockers does not bypass repair limits, mismatches, unfinished check safeguards or verification
-
-#### Scenario: Refuse contradictory inputs
-
-- **WHEN** a caller supplies `--phase blocked` or combines `--blocker` with `--clear-blockers` in either order
-- **THEN** the checkpoint is refused before mutation
-
-#### Scenario: Preserve blocked safeguards
-
-- **WHEN** blockers are present even with a passing Verifier and all required checks
-- **THEN** completion refuses without clearing or replacing the outstanding blockers
-- **AND** existing restrictions on default dispatch and ordinary checks while blocked still apply, with explicit investigation, recovery and cancellation available
-
-#### Scenario: Automated failures
-
-- **WHEN** the completion gate rejects evidence or a repair hits its limit
-- **THEN** the Factory records the blocker and failure history without introducing a separate phase or losing the interrupted phase
-- **AND** recovery instructions and the limits on repairs continue to apply
-
 ### Requirement: Use explicit commands for lifecycle decisions
 
 The Coordinator SHALL be able to integrate, repair and cancel with separate
 commands. Each SHALL operate under the existing checkout lock and Coordinator
-identity rules, record meaningful history with optional `--reason`, derive
+identity rules, record meaningful history automatically, derive
 current guidance and retain the applicable tracing and evidence safeguards.
-The Factory SHALL reject `checkpoint --phase` and `checkpoint --repair`
-before mutation and SHALL offer no compatibility aliases.
+Only `cancel` SHALL accept an optional positional explanation. The CLI SHALL
+reject obsolete flags and commands without aliases.
+
+#### Scenario: Reject obsolete explanations before changing a run
+
+- **WHEN** the Coordinator supplies `--reason` to `integrate`, `repair` or `cancel`, or a positional explanation to `integrate` or `repair`
+- **THEN** the CLI reports a usage error without changing the run or executing checks
 
 #### Scenario: Integrate and verify the current implementation
 
-- **WHEN** the Coordinator reviews and commits work in building and runs `integrate --report builder.md`
-- **THEN** the Factory validates the candidate against the accepted inputs, adopts the clean committed checkout and records the supplied report as a Builder claim without requiring a role or phase
-- **AND** the Coordinator can include the relevant native session observations or finished Builder capture while preserving producer and attempt validation
-- **AND** the run enters verifying with superseded checks and approval invalidated and guidance to collect required evidence, all in one operation
+- **WHEN** the Coordinator runs `integrate [--report FILE] [--session-id ID]` on reviewed, committed work
+- **THEN** integration optionally records a native Builder return, pins the clean candidate, enters verifying and executes the required checks
+- **AND** the result identifies the candidate, check outcomes and next action without committing files or automatically dispatching a Verifier
 
 #### Scenario: Verify a previously integrated candidate
 
-- **WHEN** the reviewed clean candidate already exists at HEAD or the Builder's report was recorded separately
-- **THEN** `integrate` can start verification without a new commit or duplicate report
-- **AND** merely recording a Builder return, changing HEAD or recording progress never declares an implementation ready
+- **WHEN** a clean candidate already exists or the Builder report is already recorded
+- **THEN** no new commit or duplicate report is needed to integrate
+- **AND** recording a Builder return alone never declares readiness
 
 #### Scenario: Integration cannot proceed
 
-- **WHEN** the candidate is dirty, the accepted revision no longer matches, a required safeguard fails or supplied Builder evidence is invalid
-- **THEN** integration cannot advance to verifying or silently replace the agreement, skip blockers or grant acceptance
-- **AND** an invalid return cannot partially adopt a new candidate while failed sessions retain the existing accountability guarantees
+- **WHEN** the candidate is dirty, agreed files changed, a required safeguard fails or supplied Builder evidence is invalid
+- **THEN** initial integration cannot partially adopt a candidate or grant acceptance
 
 #### Scenario: Repair the same assignment
 
-- **WHEN** the Coordinator runs `repair` after verification or an eligible blocked result
-- **THEN** the Factory returns to building, advances the current attempt once, consumes the existing repair budget and invalidates preceding evidence
-- **AND** ineligible attempts are refused and exhausted limits retain the existing blocker and recovery guidance
+- **WHEN** the Coordinator runs `repair` after verification or an eligible constrained result
+- **THEN** the next attempt consumes the existing repair budget and returns to building, releasing the pin and invalidating previous verification
+- **AND** exhausted limits and other safeguards stay in force
+
+#### Scenario: Materially revise a Builder assignment
+
+- **WHEN** the Coordinator supplies `repair --assignment FILE` for a materially revised brief
+- **THEN** the Factory starts the new assignment in building, preserves earlier records, releases the pin and consumes the existing run-wide allowance once
+- **AND** identical briefs, renaming and repeating a previous assignment cannot reset the budget and a revised brief cannot change the agreement
 
 #### Scenario: Cancel active work
 
-- **WHEN** the Coordinator runs `cancel` during an active run, including while blocked
-- **THEN** the run ends as cancelled without requiring successful verification or adopting unrelated changes and preserves its records for inspection
-- **AND** unfinished checks still require explicit `cancel --ack-stopped` after confirming their processes and descendants have stopped
+- **WHEN** the Coordinator runs `cancel [REASON]` on an active run including during recovery
+- **THEN** the run ends as cancelled without requiring a passing result, replaying a command or adopting current files
+- **AND** local history records the supplied explanation or a generated cancellation message when omitted
+- **AND** the explanation does not affect acceptance or enter tracing payloads
+- **AND** the Coordinator is responsible for accounting for any surviving workers first
 
 #### Scenario: Continue checkpointing progress
 
-- **WHEN** the Coordinator checkpoints progress, changes blockers, updates the agreement or records a session or report
-- **THEN** the existing operations and validation remain available without any generic phase setter
-- **AND** only successful `complete` can grant completion after all required evidence passes
+- **WHEN** a Coordinator performs a meaningful delivery action
+- **THEN** the Factory saves history, applicable tracing and handoff guidance without a public checkpoint, manual blocker, or standalone note operation
+- **AND** only successful complete grants completion
 
 ### Requirement: Pin the feature candidate only at integration
 
@@ -377,7 +358,7 @@ branch moving independently SHALL have no effect on that pin.
 #### Scenario: Work freely during building
 
 - **WHEN** the Coordinator edits ordinary files, creates commits, incorporates parallel work or updates ordinary configured guides during building
-- **THEN** normal progress, Builder reporting, resume and development checks work without adopting the checkout, even with uncommitted work
+- **THEN** normal progress, Builder reporting, resume and external development diagnostics work without adopting the checkout, even with uncommitted work
 - **AND** handoff and resume distinguish the observed checkout from a pinned candidate and do not treat ordinary development as a mismatch
 - **AND** the helper still protects selected requirements, project identity, saved assignment, Factory revision, role selections and evidence integrity
 
@@ -385,7 +366,7 @@ branch moving independently SHALL have no effect on that pin.
 
 - **WHEN** the Coordinator successfully integrates a clean committed checkout
 - **THEN** the Factory pins that commit and snapshots ordinary committed document changes for verification
-- **AND** a development check can count only if its clean before and after states, inputs, required checks, integrity and current attempt match the integrated result
+- **AND** only Factory checks captured during verification with matching clean before and after states, inputs, required checks, output integrity and attempt can qualify
 - **AND** dirty checks, superseded evidence and stale reviews cannot count, and a failed integration leaves no pin
 
 #### Scenario: Protect the reviewed result
@@ -397,6 +378,26 @@ branch moving independently SHALL have no effect on that pin.
 
 #### Scenario: Acknowledge an interrupted check
 
-- **WHEN** the Coordinator confirms the worker and descendants have stopped and runs `checkpoint --ack-stopped` for unfinished checks
-- **THEN** those checks are recorded as interrupted without replay, adopting changed files or changing the candidate
-- **AND** recovery remains available even with checkout drift, unfinished checks still prevent overlapping work, and cancellation retains its explicit acknowledgement safeguard
+- **WHEN** a previous integration left a running check without a final outcome
+- **THEN** ordinary resume reports unfinished work and available process details without mutating run state or replaying anything
+- **AND** the Coordinator investigates side effects and ensures surviving workers and descendants have stopped before deliberately retrying integrate or cancelling
+- **AND** that action accounts for interrupted executions without an acknowledgement flag, preserves valid passes, and respects the checkout lock and existing pin
+- **AND** no other operation can silently credit an unfinished execution or start overlapping verification
+
+### Requirement: Derive delivery constraints from evidence
+
+The Factory SHALL determine outstanding constraints from observable state,
+validation, evidence and repair limits. It SHALL expose their causes and
+available recovery steps without a mutable manual blocker list.
+
+#### Scenario: Failure and recovery
+
+- **WHEN** required evidence fails, a limit is exhausted or checkout integrity is in doubt
+- **THEN** the affected operations remain protected and inspection, permitted recovery and cancellation remain possible
+- **AND** resolving a condition needs no separate unblock operation, changes no unrelated condition and never bypasses fresh verification
+
+#### Scenario: Explicit takeover
+
+- **WHEN** a replacement Coordinator requests `resume --takeover` on the active run
+- **THEN** the Factory records the new available identity, keeps existing selections, history and evidence, and protects against known displaced Coordinators
+- **AND** ordinary resume cannot transfer ownership or trigger retries
