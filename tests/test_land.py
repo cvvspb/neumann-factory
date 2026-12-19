@@ -1,4 +1,5 @@
 """Repository delivery fixtures. All Git and check commands use isolated homes."""
+import fcntl
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/land.py"
 BRANCH = "codex/example"
 PROPOSAL = "openspec/changes/example/proposal.md"
+RETIRED_SPEC = "openspec/specs/retired/spec.md"
 
 
 class LandingTests(unittest.TestCase):
@@ -43,10 +45,13 @@ class LandingTests(unittest.TestCase):
         self.config = {"project_id": "factory-fixture", "checks": self.checks}
         self.write(self.primary, ".agent/project.json", json.dumps(self.config))
         self.write(self.primary, "checks/file", "directory for the configured check")
+        self.write(self.primary, RETIRED_SPEC, "## Requirements\n\n### Requirement: Retire me\n")
         self.base = self.commit(self.primary)
         self.git(self.primary, "worktree", "add", "-b", BRANCH, self.project)
         self.write(self.project, PROPOSAL, "accepted")
         self.write(self.project, "openspec/changes/example/specs/cap/spec.md", "delta")
+        self.write(self.project, "openspec/changes/example/specs/retired/spec.md",
+                   "## REMOVED Requirements\n\n### Requirement: Retire me\n")
         self.write(self.project, "shared", "feature\n")
         self.write(self.project, "new.ignored", "committed feature output")
         self.git(self.project, "add", "-f", "new.ignored")
@@ -58,10 +63,11 @@ test "$pnpm_config_verify_deps_before_run" = false
 test "$*" = 'spec archive example --yes'
 openspec "$@"
 """).chmod(0o755)
-        self.write(self.primary, "node_modules/.bin/openspec", """#!/bin/sh
+        self.write(self.primary, "node_modules/.bin/openspec", f"""#!/bin/sh
 set -eu
 mkdir -p openspec/changes/archive openspec/specs/cap
 cp openspec/changes/example/specs/cap/spec.md openspec/specs/cap/spec.md
+rm {RETIRED_SPEC}
 mv openspec/changes/example openspec/changes/archive/2026-12-19-example
 """).chmod(0o755)
         lock = shlex.quote(str(self.primary / ".git/neumann-factory/refs/heads/main.lock"))
@@ -173,6 +179,7 @@ printf 'checked %s\n' "$1"
         landed = self.land(attempt)
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
         self.assertTrue((self.primary / "openspec/specs/cap/spec.md").is_file())
+        self.assertFalse(self.git(self.primary, "ls-files", "--", RETIRED_SPEC))
         archived = self.archived(attempt)
         self.assertFalse(self.project.exists())
         self.assertFalse(Path(prepared["worktree"]).exists())
@@ -243,9 +250,14 @@ fi
 
     def test_dirty_source_changed_candidate_and_foreign_lock_block_update(self):
         record = self.project / ".agent/runs/run/run.json"
+        builder_lock = record.parent.parent / ".builder.lock"
         self.make_run("run", "verifying", self.feature)
         self.prepare(error="must be complete")
+        self.assertFalse(builder_lock.exists())
         self.make_run("run", "complete", self.feature)
+        with builder_lock.open("x") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.prepare(error=f"Checkout is busy: {builder_lock}")
         dirty = self.write(self.project, "untracked", "keep")
         self.prepare(error="dirty or has drifted")
         dirty.unlink()

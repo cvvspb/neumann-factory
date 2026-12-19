@@ -47,9 +47,18 @@ def safe(root, relative):
     return path
 
 
-def read(path):
+def read_bytes(path):
     require(stat.S_ISREG(path.lstat().st_mode), f"Expected a regular file: {path}")
-    return json.loads(path.read_text())
+    return path.read_bytes()
+
+
+def read(path):
+    return json.loads(read_bytes(path).decode())
+
+
+def read_with_fingerprint(path):
+    data = read_bytes(path)
+    return json.loads(data.decode()), hashlib.sha256(data).hexdigest()
 
 
 def save(path, data):
@@ -168,8 +177,13 @@ def source_locks(project):
         descriptors = []
         for name in RUN_LOCKS:
             path = safe(directory, name)
+            builder = name == ".builder.lock"
+            # The Coordinator lock already prevents a new dispatch. Older
+            # helpers interpret an unexpected Builder lock as a run ID.
+            if builder and not path.exists():
+                continue
             require(not path.exists() or path.is_file(), f"Invalid checkout lock: {path}")
-            lock = stack.enter_context(path.open("a"))
+            lock = stack.enter_context(path.open("r+" if builder else "a"))
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -191,7 +205,7 @@ def source_records(attempt, *, pin=False, verify_artifacts=True):
     records, originals = {}, set()
     for run_id in ids:
         record = safe(directory, Path(run_id) / "run.json")
-        state = read(record)
+        state, records[run_id] = read_with_fingerprint(record)
         require(state["run_id"] == run_id and state["checkout_root"] == str(project)
                 and state["project_id"] == attempt["project_id"]
                 and state["phase"] in {"complete", "cancelled"}
@@ -207,7 +221,6 @@ def source_records(attempt, *, pin=False, verify_artifacts=True):
         if pin:
             originals.update(value for value in (state["starting_commit"], state.get("accepted_revision"),
                                                   (state["candidate"] or {}).get("commit")) if value)
-        records[run_id] = fingerprint(record)
         if run_id == ids[0]:
             require(state["phase"] == "complete" and state["candidate"]["commit"] == attempt["feature"]
                     and state["candidate"]["status"] == "" and state["active_verifier"],
@@ -231,8 +244,8 @@ def verify_source_evidence(directory, state):
     reports = {report["id"]: report for report in state["reports"] if report["kind"] == "verifier"}
     metadata = reports[state["active_verifier"]]
     path = safe(directory, metadata["path"])
-    verdict = read(path)
-    require(fingerprint(path) == metadata["sha256"] and verdict["verdict"] == "pass"
+    verdict, digest = read_with_fingerprint(path)
+    require(digest == metadata["sha256"] and verdict["verdict"] == "pass"
             and verdict["candidate_commit"] == state["candidate"]["commit"],
             "The completed Verifier verdict is missing, stale or changed.")
     latest = {check["check_id"]: check for check in state["checks"]}
@@ -351,11 +364,11 @@ def finish_prepare(path, attempt):
         allowed.extend(Path("openspec/specs") / item.parent.name / "spec.md"
                        for item in (project / active / "specs").glob("*/spec.md"))
         changed = (git(candidate, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--")
-                   + git(candidate, "ls-files", "--others", "--exclude-standard", "-z"))
+                   + git(candidate, "ls-files", "--others", "--exclude-standard", "-z")).split("\0")[:-1]
         require(all(any(Path(name).is_relative_to(scope) for scope in allowed)
-                    for name in changed.split("\0") if name), "OpenSpec changed unrelated paths.")
-        git(candidate, "add", "-A", "--", *allowed[:2],
-            *(scope for scope in allowed[2:] if (candidate / scope).exists()))
+                    for name in changed), "OpenSpec changed unrelated paths.")
+        if changed:
+            git(candidate, "--literal-pathspecs", "add", "-A", "--", *changed)
         git(candidate, "commit", "-m", f"Archive OpenSpec change {change}")
         observed = observe(candidate)
         require(clean(observed) and not observed["ref"], "Candidate is dirty after archival.")
