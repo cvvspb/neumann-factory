@@ -395,43 +395,36 @@ settings. It SHALL reject `--role worker`, `--model`, `--effort` and
 - **THEN** the dispatch uses the current unambiguous thread and available turn for correlation
 - **AND** a missing thread does not block a valid launch or cause an earlier thread to be attributed to it
 
-### Requirement: Choose access from the resolved role
+### Requirement: Delegate tool permissions to the runtime
 
-The Factory SHALL use built-in role defaults when preparing a fresh dispatch.
-The CLI SHALL reject the former `launch` command and the Factory options
-`--tools` and `--allowed-tools`. It SHALL provide no new permission settings
-or caller overrides. It SHALL use the runtime's permission controls and
-respect tighter host restrictions. Role instructions SHALL distinguish
-permitted duties from restrictions the runtime can enforce.
+The Factory SHALL leave tool availability, permission modes and sandbox policy
+to the runtime for every role. It SHALL preserve role instructions and
+coordination duties, apply the selected model and effort, and enforce the
+existing evidence and session checks. It SHALL introduce no permission
+settings, caller overrides or automatic approval bypasses.
 
-#### Scenario: Verify or observe without manual permissions
+#### Scenario: Dispatch any delivery role
 
-- **WHEN** the Coordinator invokes `neumann-factory dispatch` in verifying with the shipped Verifier or explicitly dispatches a Claude Code Observer
-- **THEN** the selected role can read and search the project, inspect relevant changes, accepted inputs, pinned instructions and captured evidence
-- **AND** the Factory grants read-only access with no general-purpose writable shell, edits to the candidate or run state, or automatic grants to unrelated files
-- **AND** additional authoritative checks remain the Coordinator's responsibility
+- **WHEN** the Factory dispatches an implicit or explicit Claude Code role
+- **THEN** it supplies no Factory tool lists, permission mode, role-specific MCP or browser restrictions, or permission bypass
+- **AND** it retains unattended prompt handling with `--permission-prompts none`, the existing safe-mode default and explicit tracing integration startup
+- **AND** the CLI continues to reject `launch`, `--tools` and `--allowed-tools` before side effects
 
-#### Scenario: Implement and diagnose in the workspace
+#### Scenario: Investigate with available tools
 
-- **WHEN** a Claude Code Builder is selected by phase or explicit role
-- **THEN** the Builder receives workspace development access to read, search, edit, create files and run local builds, tests and diagnostics within runtime restrictions
-- **AND** diagnostic results remain worker claims and the Coordinator owns integration and recorded checks
+- **WHEN** a Verifier investigates the candidate
+- **THEN** it may use available tools for independent diagnostics while its instructions require preserving the candidate, acceptance criteria, shared run state and evidence
+- **AND** the existing review context remains available to Verifier and Observer
+- **AND** diagnostics do not replace captured checks or grant permission to repair the candidate
 
-#### Scenario: Support design and coordination
+#### Scenario: A runtime refuses access
 
-- **WHEN** the Factory dispatches a Designer or Coordinator in Claude Code
-- **THEN** Designer receives workspace access for specifications, validation and the agreed local Git workflow
-- **AND** Coordinator receives access for the Factory lifecycle, delegated work, checks and authorised local integration
-- **AND** no role gets blanket approval to bypass host restrictions, publish to a remote or deploy
+- **WHEN** a required action or source is unavailable
+- **THEN** role guidance requires the agent to report the limitation and continue independent work without silently escalating access
+- **AND** missing mandatory evidence prevents a passing verification
 
-#### Scenario: Use native sessions
+#### Scenario: Use a native host
 
-- **WHEN** a role is opened through the native host
-- **THEN** guidance describes equivalent access for that role and keeps Explorer and Architect read-only by default and outside run dispatch
-- **AND** the Factory does not claim to enforce permissions for a session it does not control
-
-#### Scenario: Reject obsolete interfaces and preserve tracing
-
-- **WHEN** a caller uses the former subcommand or either removed tool option
-- **THEN** the helper refuses before starting a worker, creating a capture or publishing a trace
-- **AND** valid `dispatch` trace retries use the existing saved capture without creating a worker or applying fresh permissions
+- **WHEN** an operator opens a Factory role directly, including Explorer or Architect
+- **THEN** instructions describe its duties and leave technical access decisions to the host without claiming Factory enforcement
+- **AND** controlled evaluation retains its independent isolation requirements
