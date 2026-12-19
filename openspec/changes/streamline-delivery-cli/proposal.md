@@ -21,8 +21,10 @@ to resume and review.
 - Record dispatched sessions and reports automatically. Native workers supply
   reports and available identity together. Preserve captured observations,
   explicit failure evidence, producer validation and independent verification.
-- Keep optional `--reason` on integrate, repair and cancel. Keep initial role
-  selection, project setup, tracing policy and local landing outside this change.
+- Remove `--reason` from all three lifecycle commands. Generate history
+  automatically and allow an optional explanation on `cancel [REASON]`.
+- Keep initial role selection, project setup, tracing policy and local landing
+  outside this change.
 
 ## Capabilities
 

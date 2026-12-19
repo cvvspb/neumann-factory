@@ -116,14 +116,19 @@ control flow or approval. Inspection with resume SHALL preserve the authoritativ
 
 The Coordinator SHALL be able to integrate, repair and cancel with separate
 commands. Each SHALL operate under the existing checkout lock and Coordinator
-identity rules, record meaningful history with optional `--reason`, derive
+identity rules, record meaningful history automatically, derive
 current guidance and retain the applicable tracing and evidence safeguards.
-Ordinary operations SHALL generate history without requiring explanations.
-The CLI SHALL reject obsolete flags and commands without aliases.
+Only `cancel` SHALL accept an optional positional explanation. The CLI SHALL
+reject obsolete flags and commands without aliases.
+
+#### Scenario: Reject obsolete explanations before changing a run
+
+- **WHEN** the Coordinator supplies `--reason` to `integrate`, `repair` or `cancel`, or a positional explanation to `integrate` or `repair`
+- **THEN** the CLI reports a usage error without changing the run or executing checks
 
 #### Scenario: Integrate and verify the current implementation
 
-- **WHEN** the Coordinator runs `integrate [--report FILE] [--session-id ID] [--reason TEXT]` on reviewed, committed work
+- **WHEN** the Coordinator runs `integrate [--report FILE] [--session-id ID]` on reviewed, committed work
 - **THEN** integration optionally records a native Builder return, pins the clean candidate, enters verifying and executes the required checks
 - **AND** the result identifies the candidate, check outcomes and next action without committing files or automatically dispatching a Verifier
 
@@ -140,7 +145,7 @@ The CLI SHALL reject obsolete flags and commands without aliases.
 
 #### Scenario: Repair the same assignment
 
-- **WHEN** the Coordinator runs `repair [--reason TEXT]` after verification or an eligible constrained result
+- **WHEN** the Coordinator runs `repair` after verification or an eligible constrained result
 - **THEN** the next attempt consumes the existing repair budget and returns to building, releasing the pin and invalidating previous verification
 - **AND** exhausted limits and other safeguards stay in force
 
@@ -152,8 +157,10 @@ The CLI SHALL reject obsolete flags and commands without aliases.
 
 #### Scenario: Cancel active work
 
-- **WHEN** the Coordinator runs `cancel [--reason TEXT]` on an active run including during recovery
+- **WHEN** the Coordinator runs `cancel [REASON]` on an active run including during recovery
 - **THEN** the run ends as cancelled without requiring a passing result, replaying a command or adopting current files
+- **AND** local history records the supplied explanation or a generated cancellation message when omitted
+- **AND** the explanation does not affect acceptance or enter tracing payloads
 - **AND** the Coordinator is responsible for accounting for any surviving workers first
 
 #### Scenario: Continue checkpointing progress
