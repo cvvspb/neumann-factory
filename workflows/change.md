@@ -93,9 +93,11 @@ mandatory, block the dependent step and continue independent work.
    changes, `checkpoint --reconcile` accepts the
    current candidate and inputs, including all currently configured checks.
    It retains old evidence for inspection and invalidates earlier results and
-   approval. For a changed binding file, agree and commit the revisions first,
-   then provide the new `--accepted-revision` on reconciliation. Diagnose any
-   unfinished check and confirm its process has stopped before acknowledging it.
+   approval. When HEAD changes during verification, reconciliation returns the
+   run to building for integration. For a changed binding file, agree and commit the
+   revisions first, then provide the new `--accepted-revision` on reconciliation.
+   Diagnose any unfinished check and confirm its process has stopped before
+   acknowledging it.
 5. Resolve and clear outstanding blockers, then use `integrate` in building
    to adopt the clean committed candidate and start verification. Optionally
    include the Builder claim with `--report FILE` and its session evidence.

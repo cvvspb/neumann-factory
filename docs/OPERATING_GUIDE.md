@@ -762,7 +762,8 @@ The example saves the returned `run_id` in `RUN` for inspection and evidence.
 `dispatch`, `checkpoint`, `integrate`, `repair`, `cancel`, `check`,
 `complete` and plain `resume` select the
 checkout's sole active run, including a blocked run. The helper refuses
-delivery when it cannot safely identify that run.
+delivery when it cannot safely identify that run or an incomplete record
+prevents saving progress and regenerating its handoff.
 The run starts in `building` with a generated history entry naming the accepted
 change. No Builder has been launched. Open the returned
 `handoff` path to review the saved assignment and dispatch the Builder directly
@@ -789,7 +790,8 @@ Completion requires eligible passing results for every configured check.
 Each `checkpoint`, `integrate`, `repair` and `cancel` generates a history entry.
 Use the optional `--reason` to retain additional context locally. If the configuration changes,
 `checkpoint --reconcile` adopts the full current list of checks and
-invalidates earlier results and approval.
+invalidates earlier results and approval. Reconciling a replacement HEAD in
+verifying returns the run to building for an explicit `integrate` decision.
 
 After the Builder returns, review the work and commit only the authorised
 assignment files. Resolve and clear outstanding blockers. In building,
@@ -905,8 +907,8 @@ python3 "$FACTORY/neumann-factory" checkpoint \
   --reason 'Accepted revised success example'
 ```
 
-The run keeps the earlier agreement and snapshots. In building, run `integrate`
-when the candidate is ready. Capture fresh required checks
+The run keeps the earlier agreement and snapshots. If the run is in building,
+use `integrate` when the candidate is ready. Capture fresh required checks
 and obtain a fresh verifier for the revised inputs. Verify an OpenSpec change
 against the active files across as many bounded runs as needed. Follow the
 project's sync and archive procedure once the whole change is accepted.
@@ -978,7 +980,9 @@ capture or specify `--session-id ID`. For a separate report, use
 `--report-session-id ID` or give the recorded ID in the Verifier report's
 `session_id` or `session.session_id` field. All supplied IDs must agree. A
 separate import can use a matching retry's recorded ID. A delayed report from
-the mismatched session remains blocked.
+the mismatched session remains blocked. A concrete Builder session ID is bound
+to its recorded assignment attempt. Use the new Builder's ID for each repair
+attempt or revised assignment.
 
 If the runtime rejects a requested setting, preserve its reason and report
 the role and saved settings. A native rejection can be recorded using

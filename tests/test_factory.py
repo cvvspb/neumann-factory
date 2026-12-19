@@ -530,6 +530,32 @@ class FactoryTests(unittest.TestCase):
                      ("dispatch",)):
             self.assertIn("Execution files are already tracked", self.call(*args, expected=2).stderr)
 
+    def test_lifecycle_commands_refuse_incomplete_records_before_writing(self):
+        self.create_run()
+        saved = self.state()
+        record = self.directory / "run.json"
+        handoff = self.directory / "handoff.md"
+        original_handoff = handoff.read_bytes()
+        for command, phase in (("integrate", "building"), ("repair", "verifying"), ("cancel", "building")):
+            for field, missing in (("candidate", None), ("candidate", "commit"),
+                                   ("assignments", "path"), ("assignments", "attempt"),
+                                   ("required_check_ids", None), ("history", None), ("reports", None)):
+                with self.subTest(command=command, field=field, missing=missing):
+                    state = json.loads(json.dumps(saved))
+                    state["phase"] = phase
+                    if missing is None:
+                        del state[field]
+                    elif field == "assignments":
+                        del state[field][-1][missing]
+                    else:
+                        del state[field][missing]
+                    before = json.dumps(state).encode()
+                    record.write_bytes(before)
+                    refusal = self.call(command, expected=2)
+                    self.assertIn(f"Incomplete or invalid run record: {record.resolve()} ({field})", refusal.stderr)
+                    self.assertEqual(record.read_bytes(), before)
+                    self.assertEqual(handoff.read_bytes(), original_handoff)
+
     def test_project_refuses_missing_checkout_and_explicit_subdirectory(self):
         self.invoke("init", cwd=self.area, expected=2)
         self.assertFalse((self.area / ".agent").exists())
@@ -915,6 +941,35 @@ class FactoryTests(unittest.TestCase):
         report, = state["reports"]
         self.assertEqual(state["sessions"][report["session_index"]]["session_id"], "retry")
 
+    def test_native_builder_session_cannot_be_reimported_for_another_attempt_or_assignment(self):
+        self.create_run()
+        builder = self.area / "builder.md"
+        builder.write_text("Builder claim from the original attempt.")
+        args = ("integrate", "--report", str(builder))
+        native = ("--session-role", "builder")
+        self.cp(*native, "--session-id", "original")
+        self.call(*args, "--session-id", "original")
+        self.call("repair")
+        for prior in ("original", "retry"):
+            before = self.state()
+            handoff = (self.directory / "handoff.md").read_bytes()
+            self.assertIn("no recorded builder session in this assignment attempt",
+                          self.call(*args, "--report-session-id", prior, expected=2).stderr)
+            for command in (args, ("checkpoint", *native)):
+                refusal = self.call(*command, "--session-id", prior, expected=2)
+                self.assertIn("outside the current assignment attempt", refusal.stderr)
+                self.assertEqual(self.state(), before)
+                self.assertEqual((self.directory / "handoff.md").read_bytes(), handoff)
+            self.cp(*native)
+            fresh = "retry" if prior == "original" else "revised"
+            builder.write_text(f"Builder claim from {fresh}.")
+            self.call(*args, "--session-id", fresh)
+            state = self.state()
+            self.assertEqual(state["sessions"][state["reports"][-1]["session_index"]]["session_id"], fresh)
+            if prior == "original":
+                self.assignment.write_text("Materially revised assignment for R1.")
+                self.cp("--new-assignment", str(self.assignment))
+
     def test_integrate_validates_finished_builder_capture_and_attempt(self):
         settings = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
         self.create_run(*self.start_settings({"builder": settings}))
@@ -1142,6 +1197,7 @@ class FactoryTests(unittest.TestCase):
                                  (".agent/project.json", project.read_bytes())):
             entry = next(item for item in state["inputs"] if item["source"] == source)
             self.assertEqual((self.directory / entry["path"]).read_bytes(), expected)
+        self.call("integrate")
         self.assertTrue(self.check()["eligible"])
         self.report()
         self.assertEqual(self.call("complete")["phase"], "complete")
@@ -1972,6 +2028,8 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256((self.directory / artifact["path"]).read_bytes()).hexdigest(), artifact["sha256"])
         self.assertIsNone(current["active_verifier"])
         self.assertFalse(current["checks"][0]["eligible"])
+        self.assertEqual(current["phase"], "building")
+        self.call("integrate")
         self.report(requirement_references=[scenario.name], evidence_ids=[old_check])
         self.call("complete", expected=2)
         self.cp("--clear-blockers")
@@ -3227,6 +3285,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.state()["checks"][-1]["exit_status"], 7)
         self.change_command("print('now passes')")
         self.cp("--reconcile", "--clear-blockers")
+        self.call("integrate")
         self.report(evidence_ids=[])
         self.call("complete", expected=2)
         self.cp("--clear-blockers")
@@ -3240,15 +3299,28 @@ class FactoryTests(unittest.TestCase):
         self.start()
         old = self.check()["id"]
         self.report()
+        before = self.state()
         (self.root / "code.py").write_text("print('new candidate')\n")
         commit(self.root)
         self.call("complete", expected=2)
-        self.cp("--reconcile", "--clear-blockers")
-        self.assertEqual(self.state()["checks"][0]["id"], old)
-        self.report()
-        self.call("complete", expected=2)
+        blockers = self.state()["blockers"]
+        self.assertTrue(blockers)
+        self.assertEqual(self.cp("--reconcile")["phase"], "building")
+        state = self.state()
+        self.assertEqual(state["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
+        self.assertEqual(state["blockers"], blockers)
+        self.assertEqual(state["assignments"], before["assignments"])
+        self.assertEqual(state["run_repairs"], before["run_repairs"])
+        self.assertEqual(state["checks"][0]["id"], old)
+        self.assertFalse(state["checks"][0]["eligible"])
+        self.assertIsNone(state["active_verifier"])
         self.cp("--clear-blockers")
-        self.check()
+        self.assertTrue(self.check()["eligible"])
+        self.assertIn("verifying phase", self.report(expected=2).stderr)
+        self.assert_completion_refused("Completion requires the verifying phase.")
+        self.call("integrate")
+        self.assert_completion_refused("Missing current verifier report.")
+        self.cp("--clear-blockers")
         self.report()
         self.call("complete")
 
@@ -3318,6 +3390,8 @@ class FactoryTests(unittest.TestCase):
         self.assertIn(reason, state["checks"][0]["invalidated_reason"])
         self.assertIn("project configuration changed", state["checks"][0]["invalidated_reason"])
         self.assertIsNone(state["active_verifier"])
+        self.assertEqual(state["phase"], "building")
+        self.call("integrate")
         self.assertTrue(self.check(identity="second")["eligible"])
         self.report()
         self.assert_completion_refused("Required evidence is failed, unfinished or ineligible: " + original["id"])
@@ -3335,6 +3409,7 @@ class FactoryTests(unittest.TestCase):
         old = self.state()["accepted_input_fingerprint"]
         self.cp("--reconcile")
         state = self.state()
+        self.assertEqual(state["phase"], "verifying")
         self.assertEqual(old, state["accepted_input_fingerprint"])
         self.assertFalse(state["checks"][0]["eligible"])
         entries = sorted([x["role"], x["source"], x["sha256"]] for x in state["inputs"])

@@ -54,11 +54,12 @@ def _build_worker_prompt(project, run, state, role_name, instructions, assignmen
 def _describe_launch(state, role, session_id, observations, **evidence):
     selection = state.get("role_settings", {}).get(role)
     metadata = {"role": role, "session_id": session_id, "at": now(), **evidence}
+    assignment = state["assignments"][-1]
+    if selection is not None or role == "builder":
+        metadata.update(assignment_id=assignment["id"], attempt=assignment["attempt"])
     if selection is None:
         return {**metadata, "runtime": observations["runtime"], "model": observations["model"]}
-    assignment = state["assignments"][-1]
-    return {**metadata, "assignment_id": assignment["id"], "attempt": assignment["attempt"],
-            "requested": get_requested_settings(selection), "observed": observations,
+    return {**metadata, "requested": get_requested_settings(selection), "observed": observations,
             "mismatches": find_setting_mismatches(selection, observations)}
 
 
@@ -168,6 +169,16 @@ def _import_session(run, state, args):
         evidence = {"launch_failure": args.launch_failure} if args.launch_failure and state.get("role_settings") else {}
         observed = get_observed_settings(args)
         observed_id = args.session_id
+        if args.session_role == "builder" and observed_id.strip() and observed_id != "unknown":
+            assignment = state["assignments"][-1]
+            current = (assignment["id"], assignment["attempt"])
+            # Older observations without a binding could only be current if the run never advanced.
+            unbound = current if state["run_repairs"] == 0 else (None, None)
+            require(not any(item["role"] == "builder" and item["session_id"] == observed_id
+                            and (item.get("assignment_id", unbound[0]), item.get("attempt", unbound[1])) != current
+                            for item in state["sessions"]),
+                    f"Builder session {observed_id} was already recorded outside the current assignment attempt. "
+                    "Use the session ID of the current Builder.")
         if args.session_role == "coordinator":
             runtime, session_id, thread_id = runtime_identity()
             if runtime and args.runtime in ("unknown", runtime) and args.session_id.lower() in (

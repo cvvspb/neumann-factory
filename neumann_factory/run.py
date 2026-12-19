@@ -78,18 +78,40 @@ def load_run(root, run_id):
         raise Refused(f"Invalid run record {record}: {error}") from error
     require(isinstance(state, dict) and state.get("run_id") == run_id, "Invalid run record: " + str(record))
     require(state.get("checkout_root") == str(root), "Run belongs to another checkout. Inspect " + str(record))
+    invalid = "Incomplete or invalid run record: " + str(record)
     phase = state.get("phase")
     require(isinstance(phase, str) and phase in PHASES
             and isinstance(state.get("project_id"), str) and state["project_id"]
             and isinstance(state.get("blockers"), list)
             and all(isinstance(blocker, str) and blocker.strip() for blocker in state["blockers"])
-            and all(isinstance(state.get(key), list)
-                    and all(isinstance(item, dict) and field in item for item in state[key])
-                    for key, field in (("checks", "outcome"), ("sessions", "role"), ("assignments", "id")))
-            and state["assignments"]
-            and all(isinstance(item.get("session_id"), str) and isinstance(item.get("thread_id", "unknown"), str)
-                    and isinstance(item.get("observed", {}), dict) for item in state["sessions"]),
-            "Incomplete or invalid run record: " + str(record))
+            and isinstance(state.get("sessions"), list)
+            and all(isinstance(item, dict) and isinstance(item.get("role"), str)
+                    and isinstance(item.get("session_id"), str) and isinstance(item.get("thread_id", "unknown"), str)
+                    and isinstance(item.get("observed", {}), dict) for item in state["sessions"]), invalid)
+    candidate = state.get("candidate")
+    require(isinstance(candidate, dict) and isinstance(candidate.get("commit"), str) and candidate["commit"]
+            and isinstance(candidate.get("status"), str) and isinstance(candidate.get("dirty_fingerprint"), str),
+            invalid + " (candidate)")
+    assignments = state.get("assignments")
+    require(isinstance(assignments, list) and assignments
+            and all(isinstance(item, dict) and all(type(item.get(key)) is int for key in ("id", "attempt", "repairs"))
+                    and all(isinstance(item.get(key), str) and item[key] for key in ("path", "sha256"))
+                    for item in assignments), invalid + " (assignments)")
+    # Check the saved fields used when deriving progress and regenerating the handoff.
+    for field in ("change", "framework_revision", "accepted_input_fingerprint", "created_at", "updated_at"):
+        require(isinstance(state.get(field), str) and state[field], f"{invalid} ({field})")
+    require(isinstance(state.get("config"), dict) and "active_verifier" in state
+            and all(type(state.get(key)) is int for key in ("repair_limit", "run_repairs")), invalid)
+    required = state.get("required_check_ids")
+    require(isinstance(required, list) and all(isinstance(item, str) for item in required),
+            invalid + " (required_check_ids)")
+    for field, keys in (("inputs", ("role", "source", "path", "sha256")),
+                        ("history", ("at", "event", "reason")),
+                        ("reports", ("id", "kind", "path", "sha256")),
+                        ("checks", ("id", "check_id", "outcome", "before", "eligible"))):
+        rows = state.get(field)
+        require(isinstance(rows, list) and all(isinstance(item, dict) and item.keys() >= set(keys) for item in rows),
+                f"{invalid} ({field})")
     return run, state
 
 
@@ -428,6 +450,9 @@ class Run:
                 "superseded_at": now(), "reason": _with_context(revised_agreement, reason),
             })
             activities.append(revised_agreement)
+        if state["phase"] == "verifying" and updates["candidate"]["commit"] != state["candidate"]["commit"]:
+            state["phase"] = "building"
+            activities.append("Returned to building. Use integrate to start verification of the replacement commit.")
         state.update(updates, inputs=save_snapshot(run, entries))
         return " ".join(activities)
 
@@ -518,7 +543,7 @@ class Run:
         problems = self._find_mismatches(candidate)
         unfinished = self.evidence.list_unfinished_checks()
         next_action = self._derive_next_action(problems, unfinished)
-        self._write_handoff(next_action, problems)
+        atomic(local(run, "handoff.md"), self._render_handoff(next_action, problems))
         return {"run_id": state["run_id"], "phase": state["phase"], "blocked": is_blocked(state), "change": state["change"],
                 "candidate": candidate, "mismatches": problems,
                 "role_settings": state.get("role_settings"),
@@ -563,11 +588,15 @@ class Run:
             except (OSError, Refused) as error:
                 problems = ["Cannot inspect current progress: " + str(error)]
         next_action = self._derive_next_action(problems, unfinished)
+        handoff = local(run, "handoff.md")
+        require(not handoff.exists() or handoff.is_file(), "Invalid handoff path: " + str(handoff))
+        timestamp = now()
         state["next_action"] = next_action
-        state["updated_at"] = now()
-        state["history"].append({"at": now(), "event": event, "reason": reason})
-        atomic(local(run, "run.json"), json.dumps(state, indent=2).encode() + b"\n")
-        self._write_handoff(next_action, problems)
+        state["history"].append({"at": timestamp, "event": event, "reason": reason})
+        handoff_data = self._render_handoff(next_action, problems)
+        atomic(local(run, "run.json"), json.dumps(dict(state, updated_at=timestamp), indent=2).encode() + b"\n")
+        state["updated_at"] = timestamp
+        atomic(handoff, handoff_data)
         return next_action
 
     def _derive_next_action(self, mismatches, unfinished):
@@ -586,7 +615,8 @@ class Run:
                         "changes, then use `integrate`. Use checkpoint --reconcile for approved input changes "
                         "that require reconciliation.")
             return ("Inspect mismatches and resolve them before continuing. Use checkpoint --reconcile "
-                    "to record approved changes, then obtain fresh checks and verification as needed.")
+                    "to record approved changes. If HEAD changed, use `integrate` before starting verification. "
+                    "Obtain fresh checks and verification as needed.")
         if REPAIR_LIMIT_BLOCKER in state["blockers"] and self._repair_budget_exhausted(same_assignment=True):
             return "Stop repairs. Review evidence and decide whether to end or materially rescope the work."
         if is_blocked(state):
@@ -639,7 +669,7 @@ class Run:
             return problem + " Inspect the failure before obtaining fresh verification using the saved settings."
         return "Obtain a fresh Verifier review of the current candidate and checks, then record the report and session evidence."
 
-    def _write_handoff(self, next_action, mismatches):
+    def _render_handoff(self, next_action, mismatches):
         run, state = self.directory, self._state
         assignment = state["assignments"][-1]
         try:
@@ -668,7 +698,7 @@ class Run:
         rows += [f'- {x["role"]}: {x["source"]} → {x["path"]}' for x in state["inputs"]]
         rows += ["", "## Recent history / completed work", ""]
         rows += [f'- {h["at"]} {h["event"]}: {h["reason"]}' for h in state["history"][-12:]]
-        atomic(local(run, "handoff.md"), ("\n".join(rows) + "\n").encode())
+        return ("\n".join(rows) + "\n").encode()
 
     @contextmanager
     def observe_updates(self):
