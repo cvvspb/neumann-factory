@@ -955,7 +955,7 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual((record.read_bytes(), handoff.read_bytes()), saved)
             self.assertEqual(sorted(self.directory.rglob("*")), paths)
 
-        for name in (selected[0], selected[-1]):
+        for name in selected:
             path = self.root / name
             original = path.read_bytes()
             with self.subTest(name=name, candidate="missing blob"):
@@ -1915,9 +1915,10 @@ class FactoryTests(unittest.TestCase):
         source.write_text("print('committed')\n")
         git(self.root, "add", "code.py")
         self.call("integrate")
-        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
-                                     "FACTORY_FIXTURE_EXIT": "0"}):
+        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0"}
+        with patch.dict(os.environ, env):
             record = self.call("dispatch", "--role", "observer")
+            verifier = self.call("dispatch")
         capture = Path(record["capture_directory"])
         diff = (capture / "review.diff").read_text()
         self.assertIn(f"from run start {base} to pinned candidate {head}", diff)
@@ -1926,11 +1927,40 @@ class FactoryTests(unittest.TestCase):
         self.assertIn(f"Pinned candidate: {head}\n", (capture / "prompt.md").read_text())
         self.assertFalse((self.area / "diff-called").exists())
 
+        run_record = self.directory / "run.json"
+        handoff = self.directory / "handoff.md"
+        saved = run_record.read_bytes(), handoff.read_bytes()
+        captures = sorted(capture.parent.iterdir())
+        marker = self.area / "claude-called"
+        (self.area / "claude").write_text(
+            f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
+        diagnostic = "Pinned candidate HEAD or working-tree contents changed."
         source.write_text("print('drift after integration')\n")
-        pinned = self.state()
-        refused = self.dispatch(expected=2)
-        self.assertIn("Pinned candidate HEAD or working-tree contents changed.", refused.stderr)
-        self.assertEqual(self.state(), pinned)
+        with patch.dict(os.environ, env):
+            self.assertIn(diagnostic, self.dispatch(expected=2).stderr)
+            commit(self.root)
+            self.assertEqual(git(self.root, "status", "--porcelain"), "")
+            self.assertIn(diagnostic, self.dispatch(expected=2).stderr)
+            self.assertIn(diagnostic, self.dispatch("--role", "verifier", expected=2).stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual(sorted(capture.parent.iterdir()), captures)
+        invocation = Path(verifier["capture_directory"]) / "invocation.json"
+        drifted_head = git(self.root, "rev-parse", "HEAD")
+        self.assertIn(diagnostic, self.report(
+            session_args=("--session-capture", str(invocation)), candidate_commit=drifted_head, expected=2).stderr)
+        self.assertEqual((run_record.read_bytes(), handoff.read_bytes()), saved)
+        self.assert_completion_refused(diagnostic)
+
+        self.assertEqual(self.call("repair")["phase"], "building")
+        self.assertIsNone(self.state()["candidate"])
+        self.assertIsNone(self.state()["active_verifier"])
+        self.cp("--clear-blockers")
+        self.assertIn("during the verifying phase",
+                      self.cp("--report-kind", "verifier", "--report", str(self.area / "report.json"),
+                              expected=2).stderr)
+        self.assert_completion_refused("Completion requires the verifying phase.")
+        self.assertEqual(self.call("integrate")["phase"], "verifying")
+        self.assertEqual(self.state()["candidate"]["commit"], drifted_head)
 
     def test_review_dispatch_revalidates_after_subscription_preflight(self):
         self.start()
@@ -2696,15 +2726,15 @@ class FactoryTests(unittest.TestCase):
 
         binding_snapshot, = [self.directory / item["path"] for item in self.state()["inputs"]
                              if item["role"] == "binding"]
+        original = binding_snapshot.read_bytes()
         binding_snapshot.unlink()
         self.assertIn("Snapshot/assignment altered or missing", " ".join(self.call("resume")["mismatches"]))
-        binding_snapshot.write_bytes(binding.read_bytes())
+        binding_snapshot.write_bytes(original)
         self.assertFalse(self.call("resume")["mismatches"])
         self.fixture_executable("claude")
         with patch.dict(os.environ, env | {"FACTORY_FIXTURE_EXIT": "0"}):
-            self.dispatch("--role", "verifier", expected=0)
-        binding_snapshot, = [item for item in self.state()["inputs"] if item["role"] == "binding"]
-        (self.directory / binding_snapshot["path"]).unlink()
+            self.assertEqual(self.call("dispatch", "--role", "verifier")["worker_role"], "verifier")
+        binding_snapshot.unlink()
         self.assertEqual(self.call("cancel")["phase"], "cancelled")
 
     def fixture_executable(self, name):
