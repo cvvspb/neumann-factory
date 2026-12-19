@@ -407,7 +407,7 @@ settings, caller overrides or automatic approval bypasses.
 
 - **WHEN** the Factory dispatches an implicit or explicit Claude Code role
 - **THEN** it supplies no Factory tool lists, permission mode, role-specific MCP or browser restrictions, or permission bypass
-- **AND** it retains unattended prompt handling with `--permission-prompts none`, the existing safe-mode default and explicit tracing integration startup
+- **AND** it retains unattended prompt handling with `--permission-prompts none` and the existing explicitly selected native tracing startup
 - **AND** the CLI continues to reject `launch`, `--tools` and `--allowed-tools` before side effects
 
 #### Scenario: Investigate with available tools
@@ -428,3 +428,10 @@ settings, caller overrides or automatic approval bypasses.
 - **WHEN** an operator opens a Factory role directly, including Explorer or Architect
 - **THEN** instructions describe its duties and leave technical access decisions to the host without claiming Factory enforcement
 - **AND** controlled evaluation retains its independent isolation requirements
+
+#### Scenario: Ordinary Claude Code startup
+
+- **WHEN** a Coordinator dispatches any Claude Code role without a selected native tracing plugin
+- **THEN** Factory omits `--safe-mode` and adds no substitute that disables the runtime's usual customisations
+- **AND** it leaves the runtime's own safe-mode choice intact, including an inherited `CLAUDE_CODE_SAFE_MODE`
+- **AND** this applies with Factory tracing off, on a local-only dispatch, in metadata mode and when tracing preparation fails
