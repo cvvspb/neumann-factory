@@ -3,6 +3,10 @@
 A worker can run for a long time. The Coordinator may need to inspect the
 run or save a checkpoint while that worker is running.
 
+This decision supersedes the requirement in `extract-factory-modules` to
+keep both executable names. It retains the module boundaries and revision
+checks from that change.
+
 ## Goals / Non-Goals
 
 Give the Coordinator one Factory command for launching a Claude Code session.

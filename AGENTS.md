@@ -19,9 +19,9 @@ replacing a Factory interface, remove the old one and update affected callers,
 role instructions, documentation, specs and tests in the same change. This
 includes CLI commands and flags. Avoid compatibility wrappers and aliases.
 
-Keep the Factory CLI and launcher standard-library only. Put reusable logic in
-`neumann_factory/`. When adding runtime modules, cover them in revision checks,
-snapshots and isolated evaluation.
+Keep the Factory CLI and its Python modules standard-library only. Put
+reusable logic in `neumann_factory/`. When adding runtime modules, cover them
+in revision checks, snapshots and isolated evaluation.
 Use the installed runtime for agents and tools. Do not introduce a scheduler,
 database, provider layer, permanent observer or automatic policy updates.
 Record justified future work in `TODO.md` with a trigger.

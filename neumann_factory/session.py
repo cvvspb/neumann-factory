@@ -2,9 +2,12 @@
 import json
 from pathlib import Path
 
-from . import claude, role
+from . import claude
 from .common import FACTORY_ROOT, Refused, digest, intact, local, now, require, slug
-from .role import ROLE_FIELDS, get_observed_settings, get_requested_settings, find_setting_mismatches
+from .role import (
+    ROLE_FIELDS, find_setting_mismatches, get_observed_settings, get_requested_settings,
+    read_instructions, select_worker,
+)
 
 
 def _capture_identity(state):
@@ -22,8 +25,8 @@ def _capture_identity(state):
 
 def launch(project, run, state, assignment, args):
     """Launch the selected worker and leave its finished capture for explicit import."""
-    worker, selection = role.select_worker(state, args)
-    instructions = role.read_instructions(run, state, worker)
+    worker, selection = select_worker(state, args)
+    instructions = read_instructions(run, state, worker)
     brief = _build_worker_prompt(project, run, state, worker, instructions, assignment, args.brief)
     return claude.capture(project, run, args, role=worker, selection=selection,
                           brief=brief, identity=_capture_identity(state))

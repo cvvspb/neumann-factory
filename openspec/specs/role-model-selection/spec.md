@@ -123,9 +123,16 @@ apply the caller's settings and carry the caller's overrides into the run.
 
 #### Scenario: A Codex Coordinator launches the shipped Claude Verifier
 
-- **WHEN** a Codex Coordinator reaches verification with the shipped Claude Code Verifier settings
-- **THEN** it launches the pinned Verifier through `capture-claude` with the saved model and effort
-- **AND** the existing capture records the session identity and outcome for the run
+- **WHEN** the Coordinator invokes `neumann-factory --project PROJECT launch --run RUN --role verifier`
+- **THEN** the Factory launches the pinned Claude Code Verifier with the saved model and effort without requiring either flag
+- **AND** it captures the session identity and outcome without holding the Coordinator write lock or modifying run state
+- **AND** the Coordinator can import the finished invocation with `checkpoint --session-capture` for the current assignment and attempt
+
+#### Scenario: Reject a launch that contradicts the saved role
+
+- **WHEN** the selected role belongs to Codex or an explicit model or effort conflicts with its saved Claude Code settings
+- **THEN** `launch` refuses before starting Claude or creating a capture
+- **AND** the run remains unchanged
 
 ### Requirement: Check the settings of an already-open Coordinator chat
 

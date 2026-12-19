@@ -125,7 +125,7 @@ def parser():
     return p
 
 
-def execute(args):
+def execute_record_command(args):
     root, framework = checkout(args.project), checkout(args.framework)
     if args.command == "init":
         return initialize(args, root, framework)
@@ -143,8 +143,10 @@ def execute(args):
             if args.command == "checkpoint":
                 changes = Checkpoint(**{f.name: getattr(args, f.name) for f in fields(Checkpoint)})
                 result = run.commit_checkpoint(changes)
-            else:
+            elif args.command == "complete":
                 result = run.complete_if_verified()
+            else:
+                raise Refused(f"Unsupported run command: {args.command}")
         return {**result, **receipt}
 
 
@@ -157,7 +159,7 @@ def main():
             os.umask(0o077)
             # Launch emits its own capture summary, including on interrupted workers.
             return launch_session(checkout(args.project), args)
-        result = execute(args)
+        result = execute_record_command(args)
         print(json.dumps(result, indent=2))
         return result.get("exit_code", 0)
     except (Refused, OSError, ValueError, KeyError, TypeError, IndexError) as error:
