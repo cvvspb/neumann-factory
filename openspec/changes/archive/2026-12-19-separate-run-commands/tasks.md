@@ -6,5 +6,5 @@
 
 ## 2. Verify and integrate
 
-- [ ] 2.1 Run the full unit suite, strict OpenSpec validation and whitespace checks.
-- [ ] 2.2 Obtain independent verification. Distinguish fixture checks from actual sessions.
+- [x] 2.1 Run the full unit suite, strict OpenSpec validation and whitespace checks.
+- [x] 2.2 Obtain independent verification. Distinguish fixture checks from actual sessions.

@@ -205,8 +205,8 @@ generated start history and accept optional `checkpoint --reason` for human cont
 ### Requirement: Select the active run in the checkout
 
 The Factory SHALL use the selected checkout's sole active run for
-`dispatch`, `checkpoint`, `check`, `complete` and unqualified `resume`. The first
-four commands SHALL reject `--run`. The Factory SHALL retain generated run
+`dispatch`, `checkpoint`, `integrate`, `repair`, `cancel`, `check`, `complete` and
+unqualified `resume`. Only `resume` among these SHALL accept `--run`. The Factory SHALL retain generated run
 IDs, checkout ownership checks, evidence identity and explicit lookups via
 `resume --run ID` and `role-settings --run ID`.
 
@@ -314,3 +314,49 @@ attempt. Terminal runs SHALL remain terminal.
 - **WHEN** the completion gate rejects evidence or a repair hits its limit
 - **THEN** the Factory records the blocker and failure history without introducing a separate phase or losing the interrupted phase
 - **AND** recovery instructions and the limits on repairs continue to apply
+
+### Requirement: Use explicit commands for lifecycle decisions
+
+The Coordinator SHALL be able to integrate, repair and cancel with separate
+commands. Each SHALL operate under the existing checkout lock and Coordinator
+identity rules, record meaningful history with optional `--reason`, derive
+current guidance and retain the applicable tracing and evidence safeguards.
+The Factory SHALL reject `checkpoint --phase` and `checkpoint --repair`
+before mutation and SHALL offer no compatibility aliases.
+
+#### Scenario: Integrate and verify the current implementation
+
+- **WHEN** the Coordinator reviews and commits work in building and runs `integrate --report builder.md`
+- **THEN** the Factory validates the candidate against the accepted inputs, adopts the clean committed checkout and records the supplied report as a Builder claim without requiring a role or phase
+- **AND** the Coordinator can include the relevant native session observations or finished Builder capture while preserving producer and attempt validation
+- **AND** the run enters verifying with superseded checks and approval invalidated and guidance to collect required evidence, all without a separate reconciliation of ordinary implementation changes
+
+#### Scenario: Verify a previously integrated candidate
+
+- **WHEN** the reviewed clean candidate already exists at the recorded commit or the Builder's report was recorded separately
+- **THEN** `integrate` can start verification without a new commit or duplicate report
+- **AND** merely recording a Builder return, changing HEAD or reconciling progress never declares an implementation ready
+
+#### Scenario: Integration cannot proceed
+
+- **WHEN** the candidate is dirty, the accepted revision no longer matches, a required safeguard fails or supplied Builder evidence is invalid
+- **THEN** integration cannot advance to verifying or silently replace the agreement, skip blockers or grant acceptance
+- **AND** an invalid return cannot partially adopt a new candidate while failed sessions retain the existing accountability guarantees
+
+#### Scenario: Repair the same assignment
+
+- **WHEN** the Coordinator runs `repair` after verification or an eligible blocked result
+- **THEN** the Factory returns to building, advances the current attempt once, consumes the existing repair budget and invalidates preceding evidence
+- **AND** ineligible attempts are refused and exhausted limits retain the existing blocker and recovery guidance
+
+#### Scenario: Cancel active work
+
+- **WHEN** the Coordinator runs `cancel` during an active run, including while blocked
+- **THEN** the run ends as cancelled without requiring successful verification or adopting unrelated changes and preserves its records for inspection
+- **AND** unfinished checks still require explicit `cancel --ack-stopped` after confirming their processes and descendants have stopped
+
+#### Scenario: Continue checkpointing progress
+
+- **WHEN** the Coordinator checkpoints progress, changes blockers, reconciles inputs or records a session or report
+- **THEN** the existing operations and validation remain available without any generic phase setter
+- **AND** only successful `complete` can grant completion after all required evidence passes
