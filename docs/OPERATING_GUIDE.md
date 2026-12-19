@@ -968,9 +968,10 @@ repair rules and obtain the scope decision if the old run hit its limit.
 ## Dispatch a Claude Code worker
 
 The Coordinator uses `dispatch` for delivery roles assigned to Claude Code.
-A fresh dispatch requires an active run and subscription sign-in. It applies
-the selected role's saved model and effort automatically. For roles assigned
-to Codex, use the host or native CLI as described above.
+Its task options are `--role` and `--brief`. Dispatch requires an active
+run and subscription sign-in. It applies the selected role's saved model
+and effort automatically. For roles assigned to Codex, use the host or
+native CLI as described above.
 
 **Dispatch only in projects you trust.** Unattended Claude Code can read
 project instructions, load skills and plugins, and run project or user hooks
@@ -1052,9 +1053,8 @@ Run and dispatch commands use one consumer selected in the target checkout's loc
 | Off, including existing runs and Factory-selected native hooks | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin off` |
 | Restore the checkout's previous defaults | `git -C "$PROJECT" config --local --unset neumannFactory.tracingPlugin` |
 
-An explicit selection takes precedence over saved LangSmith settings and
-applies to fresh dispatches and both saved-capture commands. With the
-selection unset, existing LangSmith settings and Factory run receipts can
+An explicit selection takes precedence over saved LangSmith settings.
+With the selection unset, existing LangSmith settings and Factory run receipts can
 still select the bundled adapter. Without configuration the Factory exports
 no traces. Set the selection to `off` to disable Factory tracing for the
 checkout. Claude Code still communicates with its model provider, and
@@ -1175,42 +1175,22 @@ git -C "$PROJECT" config --local neumannFactory.langsmithCodexNesting true
 ```
 
 A dispatch from an active, full-tracing Codex desktop turn records that turn
-alongside the Claude session. The Factory retries for up to an hour while the
-native traces become visible. It copies the published Claude spans into the
-Codex trace and links back to the original Claude Threads entry. The copied
+alongside the Claude session. After successful worker publication, the
+LangSmith adapter starts a background job tied to the original capture and
+recorded destination. It retries for up to an hour while the native traces
+become visible. Selecting `off` or a different integration stops further
+nesting. The job copies published Claude spans into the Codex trace and
+links back to the original Claude Threads entry. The copied
 spans carry their source IDs and omit usage accounting fields. Building and
 verifying phases give the branches their default names. Use `--role` to select
 a different delivery role.
 
-The local `codex-nesting.json` receipt records the submission separately from
-Factory progress. To retry nesting an eligible capture after the job stops,
-reuse the recorded turn and span IDs.
-
-```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
-  --nest-dispatch "$CLAUDE_SESSION_ID"
-```
-
-To submit a saved capture or retry a failed submission, supply the captured
-session ID.
-
-```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
-  --publish-session "$CLAUDE_SESSION_ID"
-```
-
-Both commands find the unique capture by Claude session ID in the selected
-checkout, including after its original run ends or is replaced. They reuse
-the existing capture without starting another worker. Nesting uses the
-destination recorded in the original publication receipt. Publication needs
-both the configured EU LangSmith project and profile. If either differs from
-the receipt, restore the original settings before retrying publication.
-
-Publication reuses its trace and session IDs. The capture's `langsmith.json`
-records the submission status separately from the worker's exit status.
-For a previously submitted summary trace, this can add observed activity spans
-under the existing session without rewriting the original capture or receipt.
-Native plugin content is recorded during the original dispatch.
+The capture's `langsmith.json` records worker publication status.
+`codex-nesting.json` records the background job's status and
+`codex-nesting.log` records job errors when available. These receipts are
+independent of the worker's exit status and verification. Tracing settings
+apply to new dispatches. Existing captures remain local and cannot be
+submitted or retried through dispatch.
 
 ## Verify the helper
 
@@ -1233,8 +1213,7 @@ available tools while preserving the candidate and shared evidence. For each
 additional check needed as evidence, the Verifier asks the Coordinator to
 capture it. Completion requires captured evidence. A checkout-wide lock
 serializes helper writes and run selection. The helper releases it before
-starting a worker or retrying a trace. Each checkout has one active run and
-one Builder.
+starting a worker. Each checkout has one active run and one Builder.
 
 The coordinator commits only assignment files. Never automatically stage, reset,
 clean or stash unrelated work. Ignored test output is allowed; unignored output

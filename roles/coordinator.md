@@ -65,7 +65,8 @@ only in trusted projects. Unattended startup can run project and user hooks
 without a trust prompt, even with Factory tracing off. Run
 `python3 "$FACTORY/neumann-factory" dispatch --role ROLE` in the
 feature worktree. From elsewhere, put `--project "$PROJECT"` before `dispatch`.
-The command uses the pinned role and applies its saved model and effort.
+Dispatch uses the pinned role and applies its saved model and effort. Any
+configured tracing runs automatically and is separate from delivery evidence.
 Omit `--role` to select Builder in building or Verifier in verifying.
 For a fresh dispatch from a blocked run, name the delivery role explicitly.
 The helper records the current unambiguous Coordinator thread and any

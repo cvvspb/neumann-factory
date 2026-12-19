@@ -19,9 +19,9 @@ if __name__ == "__main__":
     # Direct plugin execution puts tracing/ on the search path, one level below the package.
     sys.path.insert(0, str(FACTORY))
 
-from neumann_factory.claude import worker_observation
 from neumann_factory.common import Refused, atomic, encoded, git, local, read_json, require, slug
-from neumann_factory.run import TERMINAL
+from neumann_factory.project import verify_run_storage
+from neumann_factory.run import TERMINAL, load_run
 from neumann_factory.tracing import tracing_plugin
 
 EU_LANGSMITH_API = "https://eu.api.smith.langchain.com"
@@ -182,8 +182,7 @@ def validate_trace_receipt(receipt, record, destination):
             "The trace receipt belongs to a different dispatch.")
     require(receipt.get("api_url") == EU_LANGSMITH_API
             and all(receipt.get(key) == destination[key] for key in ("project", "profile")),
-            "The configured EU LangSmith destination does not match the trace receipt. "
-            "Restore the original project and profile.")
+            "The EU LangSmith destination does not match the trace receipt.")
 
 
 def publish_eu_trace(destination, directory, record, observation):
@@ -203,22 +202,15 @@ def submit_eu_trace(destination, directory, record, observation):
         "api_url": EU_LANGSMITH_API, **destination, "trace_id": record["dispatch_id"],
         "trace_start_time": record["started_at"], "claude_session_id": record["claude_session_id"],
     }
-    enrich_existing = False
     if receipt_path.is_file():
         previous = read_json(receipt_path)
         validate_trace_receipt(previous, record, destination)
-        if previous.get("status") == "submitted":
-            if previous.get("activity_spans_version") == 1:
-                return previous
-            enrich_existing = True
+        require(previous.get("status") in {"submitted", "failed"}, "Invalid trace receipt status.")
+        return previous, False
 
     try:
         runs = langsmith_runs({**observation, "langsmith_native_plugin": record.get("langsmith_native_plugin")},
                              destination["project"])
-        if enrich_existing:
-            runs = runs[2:]
-            if not runs:
-                return previous
         link_factory_trace(directory, receipt, record, runs)
         payload = {"post": runs}
         env = os.environ.copy()
@@ -233,12 +225,10 @@ def submit_eu_trace(destination, directory, record, observation):
                        cli_exit_status=sent.returncode, activity_spans_version=1)
     except (Refused, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         receipt.update(status="failed", error_type=type(error).__name__)
-    if not enrich_existing:
-        atomic(receipt_path, json.dumps(receipt, indent=2).encode() + b"\n")
+    atomic(receipt_path, json.dumps(receipt, indent=2).encode() + b"\n")
     if receipt["status"] == "failed":
-        print("EU LangSmith activity submission failed." if enrich_existing else
-              f"EU LangSmith submission failed. See {receipt_path}", file=sys.stderr)
-    return receipt
+        print(f"EU LangSmith submission failed. See {receipt_path}", file=sys.stderr)
+    return receipt, receipt["status"] == "submitted"
 
 
 def langsmith_setting(project, name):
@@ -351,15 +341,30 @@ def worker_children(rows, record, parent, project_id, standalone_url):
     return copies
 
 
-def nest_dispatch(project, run, directory, record):
+def nest_worker_trace(project, directory, record, publication):
+    """Nest the original publication without selecting a delivery run."""
+    verify_run_storage(project)
+    run, state = load_run(project, record["run_id"])
+    session = str(uuid.UUID(record["claude_session_id"]))
+    require(directory == local(run, "artifacts/claude-" + session)
+            and record["project_root"] == str(project) and record["project_id"] == state["project_id"]
+            and session == record["claude_session_id"] and record.get("worker_role") and record.get("finished_at")
+            and read_json(local(directory, "invocation.json")) == record,
+            "Capture must be finished and match the original checkout, project, run and Claude worker session.")
+    require(any(record.get("assignment_id") == assignment["id"]
+                and record.get("assignment_sha256") == assignment["sha256"]
+                and type(record.get("attempt")) is int and 1 <= record["attempt"] <= assignment["attempt"]
+                for assignment in state["assignments"]),
+            "Capture does not match an assignment and attempt of the original run.")
+    ignored = git(project, "check-ignore", "-q", "--no-index",
+                  str(directory.relative_to(project)) + "/", ok=False)
+    require(ignored.returncode == 0, "The capture directory must be ignored by Git.")
     validate_dispatch(directory, record)
     receipt = read_json(local(directory, "langsmith.json"))
+    validate_trace_receipt(receipt, record, publication)
     path = local(directory, "codex-nesting.json")
     require(
-        record.get("langsmith_native_plugin")
-        and record.get("coordinator_trace_id") and receipt["status"] == "submitted"
-        and receipt["claude_session_id"] == record["claude_session_id"]
-        and receipt["trace_id"] == record["dispatch_id"] and receipt["api_url"] == EU_LANGSMITH_API,
+        eligible_for_nesting(record, publication) and receipt == publication,
         "The capture is not eligible for coordinator nesting.",
     )
     expected_parent = str(uuid.uuid5(
@@ -401,15 +406,14 @@ def nest_dispatch(project, run, directory, record):
             previous = read_json(path)
             require(isinstance(previous, dict) and all(previous.get(k) == v for k, v in traces.items()),
                     "The nesting receipt belongs to a different dispatch.")
-            if previous.get("status") == "submitted":
-                return 0
+            return 0 if previous.get("status") == "submitted" else 1
         save("pending")
         deadline = time.monotonic() + 3600
         delay = 2
         copies = None
         retry_submission_at = 0
         while time.monotonic() < deadline:
-            if tracing_plugin(project, run, retry=True) != "langsmith":
+            if tracing_plugin(project, run, default="langsmith") != "langsmith":
                 save("paused")
                 return 1
             try:
@@ -427,38 +431,51 @@ def nest_dispatch(project, run, directory, record):
                     if not missing:
                         save("submitted", nested_run_id=copies[0]["id"], span_count=len(copies))
                         return 0
-                    if time.monotonic() >= retry_submission_at:
+                    if retry_submission_at <= time.monotonic() < deadline:
+                        if tracing_plugin(project, run, default="langsmith") != "langsmith":
+                            save("paused")
+                            return 1
                         cloud("api", "runs/batch", "-X", "POST", "--input", "-", payload={"post": missing})
                         retry_submission_at = time.monotonic() + 30
             except (OSError, Refused, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
                 pass
-            time.sleep(delay)
+            time.sleep(min(delay, max(0, deadline - time.monotonic())))
             delay = min(delay * 2, 30)
         save("failed")
         return 1
 
 
-def queue_nesting(directory, record, receipt):
-    if not record.get("coordinator_trace_id") or receipt["status"] != "submitted":
+def eligible_for_nesting(record, receipt):
+    return (receipt["status"] == "submitted" and record.get("finished_at") and record.get("langsmith_native_plugin")
+            and not record.get("interrupted") and all(record.get(key) for key in (
+                "coordinator_chat_id", "coordinator_turn_id", "coordinator_trace_id")))
+
+
+def queue_nesting(project, directory, record, receipt):
+    if not eligible_for_nesting(record, receipt):
         return
     try:
-        subprocess.Popen(
-            [sys.executable, str(FACTORY / "neumann-factory"), "--project", record["project_root"], "dispatch",
-             "--nest-dispatch", record["claude_session_id"]],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True, cwd=directory,
-        )
-    except OSError:
-        print("Could not start Codex trace nesting.", file=sys.stderr)
-
-
-def publish_saved_capture(project, directory, record):
-    destination = trace_destination(project, required=True)
-    observation = worker_observation(directory, record, "worker_outcome")
-    receipt = publish_eu_trace(destination, directory, record, observation)
-    queue_nesting(directory, record, receipt)
-    print(json.dumps({"capture_directory": str(directory), "langsmith": receipt}, indent=2))
-    return 0 if receipt["status"] == "submitted" else 1
+        child = os.fork()
+    except OSError as error:
+        print(f"Could not start Codex trace nesting: {error}", file=sys.stderr)
+        return
+    if child:
+        return
+    # The one-shot adapter exits after replying. The child owns this job and
+    # closes the observation pipes so delivery cannot wait for trace ingestion.
+    status = 1
+    try:
+        os.setsid()
+        with open(os.devnull, "r+b", buffering=0) as null:
+            for descriptor in (0, 1, 2):
+                os.dup2(null.fileno(), descriptor)
+        status = nest_worker_trace(project, directory, record, receipt)
+    except (OSError, Refused, ValueError, TypeError, KeyError) as error:
+        path = local(project, directory.relative_to(project) / "codex-nesting.log")
+        with path.open("a") as log:
+            print(f"LangSmith nesting failed: {error}", file=log)
+    finally:
+        os._exit(status)
 
 
 def prepare_dispatch(project, request):
@@ -612,8 +629,9 @@ def main():
         session = str(uuid.UUID(event["worker_session_id"]))
         directory = local(run, "artifacts/claude-" + session)
         record = read_json(local(directory, "invocation.json"))
-        receipt = publish_eu_trace(destination, directory, record, event)
-        queue_nesting(directory, record, receipt)
+        receipt, published = publish_eu_trace(destination, directory, record, event)
+        if published:
+            queue_nesting(project, directory, record, receipt)
     else:
         return
     if receipt:

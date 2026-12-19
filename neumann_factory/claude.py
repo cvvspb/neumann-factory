@@ -218,7 +218,7 @@ def stream_metadata(directory, record):
 
 
 def worker_observation(directory, record, kind):
-    """Build the metadata-only tracing event for a new or saved capture."""
+    """Build the metadata-only tracing event for a worker dispatch."""
     identity = {key: record[key] for key in ("project_id", "run_id", "assignment_id", "attempt",
                 "dispatch_id", "worker_role", "coordinator_chat_id", "coordinator_turn_id") if key in record}
     identity.update(runtime="claude-code", worker_session_id=record["claude_session_id"])

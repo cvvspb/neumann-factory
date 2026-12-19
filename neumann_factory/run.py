@@ -15,7 +15,7 @@ from .project import (
     read_project_configuration, resolve_commit, save_snapshot, select_framework_revision,
     validate_config, verify_dispatch_sources, verify_run_storage,
 )
-from .tracing import observe_run, retry_trace
+from .tracing import observe_run
 
 TERMINAL = {"complete", "cancelled"}
 PHASES = {"building", "verifying", "blocked", "complete", "cancelled"}
@@ -114,32 +114,6 @@ def select_active_run(root):
     return active[0]
 
 
-def find_trace_capture(root, session_id):
-    matches = []
-    for run in run_directories(root):
-        directory = local(run, "artifacts/claude-" + session_id)
-        if directory.exists():
-            matches.append((run, directory))
-    require(matches, "No saved capture for Claude session " + session_id + " in this checkout.")
-    require(len(matches) == 1, "Multiple saved captures for Claude session " + session_id + " in this checkout.")
-    run, directory = matches[0]
-    _, state = load_run(root, run.name)
-    manifest = local(directory, "invocation.json")
-    require(manifest.is_file(), "Missing or invalid capture record: " + str(manifest))
-    record = read_json(manifest)
-    require(isinstance(record, dict) and record.get("project_root") == str(root)
-            and record.get("project_id") == state["project_id"] and record.get("run_id") == state["run_id"]
-            and record.get("claude_session_id") == session_id and record.get("worker_role")
-            and record.get("finished_at"),
-            "Capture must be finished and match the original checkout, project, run and Claude worker session.")
-    require(any(record.get("assignment_id") == assignment["id"]
-                and record.get("assignment_sha256") == assignment["sha256"]
-                and type(record.get("attempt")) is int and 1 <= record["attempt"] <= assignment["attempt"]
-                for assignment in state["assignments"]),
-            "Capture does not match an assignment and attempt of the original run.")
-    return run, directory, record
-
-
 def lookup_role_settings(args, root, framework):
     """Read saved choices for a run or resolve a fresh launch against the selected revision."""
     roles = role.RUN_ROLES
@@ -164,11 +138,7 @@ def lookup_role_settings(args, root, framework):
 
 
 def dispatch_session(project, args):
-    """Select under the checkout lock and dispatch or retry after releasing it."""
-    if args.nest_dispatch or args.publish_session:
-        with lock_checkout(project):
-            run, directory, record = find_trace_capture(project, str(args.nest_dispatch or args.publish_session))
-        return retry_trace(project, run, directory, record, nest=args.nest_dispatch is not None)
+    """Select under the checkout lock and dispatch after releasing it."""
     with lock_checkout(project):
         run, state = select_active_run(project)
         session.require_current_coordinator(state)

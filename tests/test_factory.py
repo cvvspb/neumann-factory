@@ -2024,265 +2024,218 @@ class FactoryTests(unittest.TestCase):
                     self.assertEqual(tool["extra"]["metadata"]["result_capture_line"], 4)
                     self.assertEqual(worker["outputs"]["usage"], {"input_tokens": 42})
                     self.assertEqual(summary["langsmith"]["status"], "submitted")
-                    publish = ["--publish-session", worker["id"]]
-                    retry_env = {**env, "CODEX_THREAD_ID": original_chat}
-                    published_manifest = manifest
-                    capture_bytes = manifest.read_bytes()
-                    event_bytes = events_path.read_bytes()
-                    with patch.dict(os.environ, retry_env):
-                        retry = self.invoke("dispatch", *publish, cwd=directory)
-                    self.assertEqual(retry["langsmith"], summary["langsmith"])
-                    manifest.write_text(json.dumps({**json.loads(capture_bytes), "worker_role": "builder"}))
-                    self.assertIn("dispatch events", self.dispatch(*publish, env=retry_env, expected=2).stderr)
-                    manifest.write_bytes(capture_bytes)
-                    receipt_path = directory / "langsmith.json"
-                    legacy = dict(summary["langsmith"])
-                    del legacy["activity_spans_version"]
-                    receipt_path.write_text(json.dumps(legacy))
-                    legacy_bytes = receipt_path.read_bytes()
-                    uploaded_path.unlink()
-                    for obsolete in (("launch", *publish), ("dispatch", *publish, "--tools", "Read"),
-                                     ("dispatch", *publish, "--allowed-tools", "Read")):
-                        with patch.dict(os.environ, retry_env):
-                            refused = self.call(*obsolete, expected=2)
-                        self.assertEqual(refused.stdout, "")
-                        self.assertFalse(uploaded_path.exists())
-                    self.dispatch(*publish, expected=0, cwd=self.framework, env=retry_env)
-                    self.assertEqual(json.loads(uploaded_path.read_bytes())["post"], [model, tool])
-                    self.assertEqual(receipt_path.read_bytes(), legacy_bytes)
-                    self.assertEqual(manifest.read_bytes(), capture_bytes)
-                    self.assertEqual(events_path.read_bytes(), event_bytes)
-                    self.assertEqual(list(directory.parent.iterdir()), [directory])
                 else:
                     self.assertNotIn("langsmith", summary)
                     self.assertFalse((directory / "langsmith.json").exists())
         self.assertEqual(len(dispatch_ids), 2)
         self.assertEqual(state_file.read_bytes(), before)
-        self.cp("--phase", "cancelled")
-        self.start()
-        replacement = (self.directory / "run.json").read_bytes()
-        uploaded_path.unlink()
-        git(self.root, "config", "--local", "--unset", "neumannFactory.tracingPlugin")
-        self.dispatch(*publish, expected=0, env=retry_env)
-        self.assertEqual(json.loads(uploaded_path.read_bytes())["post"], [model, tool])
-        self.assertEqual(published_manifest.read_bytes(), capture_bytes)
-        self.assertEqual((self.directory / "run.json").read_bytes(), replacement)
 
-    def test_saved_publication_uses_only_the_configured_destination(self):
+    def test_removed_dispatch_options_refuse_saved_captures_before_side_effects(self):
         self.start()
-        claude = self.fixture_executable("claude")
+        self.fixture_executable("claude")
         os.symlink(shutil.which("git"), self.area / "git")
         cli = self.area / "langsmith"
-        cli.write_text(f"#!{sys.executable}\n" + dedent("""\
-            import json
-            import os
-            from pathlib import Path
-            import sys
-
-            assert sys.argv[1:] == ["--profile", "fixture-eu", "--api-url",
-                "https://eu.api.smith.langchain.com", "api", "runs/batch", "-X", "POST", "--input", "-"]
-            with Path(__file__).with_name("posts.jsonl").open("a") as log:
-                print(json.dumps(json.load(sys.stdin)), file=log)
-            sys.exit(int(os.environ.get("FIXTURE_LANGSMITH_EXIT", "0")))
-            """))
+        cli.write_text(f"#!{sys.executable}\nfrom pathlib import Path\n"
+                       "Path(__file__).with_name('sent').touch()\n")
         cli.chmod(0o700)
-        posts = self.area / "posts.jsonl"
-        env = {"PATH": str(self.area), "FACTORY_FIXTURE_EXIT": "17"}
-        with patch.dict(os.environ, env):
+        with patch.dict(os.environ, {"PATH": str(self.area), "FACTORY_FIXTURE_EXIT": "17"}):
             summary = json.loads(self.dispatch(expected=17).stdout)
             directory = Path(summary["capture_directory"])
+            session = summary["claude_session_id"]
             capture = {path.name: path.read_bytes() for path in directory.iterdir()}
             self.assertNotIn("langsmith.json", capture)
             self.assertNotIn("langsmith", summary)
-            claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(self.area / 'called')!r}).touch()\n")
-            session = summary["claude_session_id"]
-            publish = ("--publish-session", session)
-            receipt = directory / "langsmith.json"
-            self.assertIn("Set both", self.dispatch(*publish, expected=2).stderr)
-            project_key = "neumannFactory.langsmithEuProject"
-            profile_key = "neumannFactory.langsmithProfile"
-            git(self.root, "config", "--local", project_key, "fixture-project")
-            self.assertIn("Set both", self.dispatch(*publish, expected=2).stderr)
-            git(self.root, "config", "--local", profile_key, "   ")
-            self.assertIn("is empty", self.dispatch(*publish, expected=2).stderr)
-            git(self.root, "config", "--local", profile_key, "fixture-eu")
-            self.assertFalse(receipt.exists())
-            self.assertFalse(posts.exists())
-
-            with (directory / "events.jsonl").open("rb") as events:
-                fcntl.flock(events, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.assertIn("Another publication", self.dispatch(*publish, expected=2).stderr)
-                self.assertFalse(receipt.exists())
-                self.assertFalse(posts.exists())
-
-            with patch.dict(os.environ, {"FIXTURE_LANGSMITH_EXIT": "23"}):
-                attempted = self.dispatch(*publish, expected=1)
-            self.assertIn("EU LangSmith submission failed", attempted.stderr)
-            failed = receipt.read_bytes()
-            self.assertEqual(json.loads(failed)["status"], "failed")
-            first_post = posts.read_bytes()
-
-            for key, original in ((project_key, "fixture-project"), (profile_key, "fixture-eu")):
-                with self.subTest(key=key):
-                    git(self.root, "config", "--local", key, "other")
-                    self.assertIn("destination does not match", self.dispatch(*publish, expected=2).stderr)
-                    git(self.root, "config", "--local", key, original)
-                    self.assertEqual(receipt.read_bytes(), failed)
-                    self.assertEqual(posts.read_bytes(), first_post)
-
-            for field in ("trace_id", "claude_session_id", "trace_start_time", "api_url"):
-                with self.subTest(field=field):
-                    receipt.write_text(json.dumps({**json.loads(failed), field: "other"}))
-                    changed = receipt.read_bytes()
-                    result = self.dispatch(*publish, expected=2)
-                    self.assertIn("destination does not match" if field == "api_url" else "different dispatch",
-                                  result.stderr)
-                    self.assertEqual(receipt.read_bytes(), changed)
-                    self.assertEqual(posts.read_bytes(), first_post)
-            receipt.write_bytes(failed)
-
-            result = json.loads(self.dispatch(*publish, expected=0).stdout)["langsmith"]
-            self.assertEqual(result["status"], "submitted")
-            self.assertEqual(result["trace_id"], summary["dispatch_id"])
-            self.assertEqual(result["claude_session_id"], session)
-            self.assertEqual(result["project"], "fixture-project")
-            self.assertEqual(result["profile"], "fixture-eu")
-            self.assertEqual(posts.read_bytes(), first_post * 2)
-            self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir() if path != receipt}, capture)
-            self.assertEqual(list(directory.parent.iterdir()), [directory])
-            self.assertFalse((self.area / "called").exists())
-
-            receipt_bytes = receipt.read_bytes()
-            for flag in (("--langsmith-eu-project", "other"), ("--langsmith-profile", "other"),
-                         ("--langsmith-native-plugin", "other"), ("--local-only",)):
-                for operation in ((), publish, ("--nest-dispatch", session)):
-                    with self.subTest(flag=flag, operation=operation):
-                        result = self.dispatch(*operation, *flag, expected=2)
-                        self.assertIn("unrecognized arguments: " + flag[0], result.stderr)
+            self.cp("--phase", "cancelled")
+            self.start()
+            for key, value in (("langsmithEuProject", "fixture-project"), ("langsmithProfile", "fixture-eu")):
+                git(self.root, "config", "--local", "neumannFactory." + key, value)
+            replacement = (self.directory / "run.json").read_bytes()
+            lock = self.runs / ".coordinator.lock"
+            with lock.open() as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for option in (("--publish-session", session), ("--nest-dispatch", session),
+                               ("--langsmith-eu-project", "other"), ("--langsmith-profile", "other"),
+                               ("--langsmith-native-plugin", "other"), ("--local-only",)):
+                    with self.subTest(option=option):
+                        result = self.dispatch(*option, expected=2)
+                        self.assertIn("unrecognized arguments: " + option[0], result.stderr)
                         self.assertEqual(result.stdout, "")
-            self.assertFalse((self.area / "called").exists())
-            self.assertEqual(list(directory.parent.iterdir()), [directory])
-            self.assertEqual(receipt.read_bytes(), receipt_bytes)
-            self.assertFalse((directory / "codex-nesting.json").exists())
-            self.assertEqual(posts.read_bytes(), first_post * 2)
+        self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, capture)
+        self.assertFalse((self.directory / "artifacts").exists())
+        self.assertEqual((self.directory / "run.json").read_bytes(), replacement)
+        self.assertFalse((self.area / "sent").exists())
 
-    def test_background_nesting_retries_through_the_factory_dispatch_command(self):
+    def nesting_capture(self, adapter):
         self.start()
-        self.check()
-        self.report()
-        self.call("complete")
-        os.symlink(shutil.which("git"), self.area / "git")
-        fixture_path = patch.dict(os.environ, {"PATH": str(self.area)})
-        fixture_path.start()
-        self.addCleanup(fixture_path.stop)
-        adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
-        session = "00000000-0000-4000-8000-000000000010"
-        chat = "00000000-0000-4000-8000-000000000011"
-        turn = "00000000-0000-4000-8000-000000000012"
-        current_chat = "00000000-0000-4000-8000-000000000013"
-        dispatch = "00000000-0000-4000-8000-000000000014"
+        state = self.state()
+        session, chat, turn, dispatch = (str(uuid.uuid4()) for _ in range(4))
         parent = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"langsmith-codex:{chat}:{turn}:0"))
         record = {"project_root": str(self.root.resolve()), "run_id": self.run_id,
-                  "project_id": self.state()["project_id"], "finished_at": self.state()["updated_at"],
+                  "project_id": state["project_id"], "finished_at": state["updated_at"],
                   "assignment_id": 1, "attempt": 1, "exit_status": 0,
-                  "assignment_sha256": self.state()["assignments"][0]["sha256"],
+                  "assignment_sha256": state["assignments"][0]["sha256"],
                   "claude_session_id": session, "coordinator_trace_id": parent, "dispatch_id": dispatch,
                   "coordinator_chat_id": chat, "coordinator_turn_id": turn,
                   "worker_role": "verifier", "langsmith_native_plugin": True,
-                  "started_at": self.state()["created_at"]}
-        directory = self.directory / "artifacts" / ("claude-" + session)
-        with patch("subprocess.Popen") as spawn:
-            adapter["queue_nesting"](directory, record, {"status": "submitted"})
-        command, = spawn.call_args.args
-        self.assertEqual(command, [sys.executable, str(SOURCE / "neumann-factory"), "--project", str(self.root.resolve()),
-                                   "dispatch", "--nest-dispatch", session])
-
-        git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
-        git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
-        git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
+                  "started_at": state["created_at"]}
+        directory = self.directory.resolve() / "artifacts" / ("claude-" + session)
         directory.mkdir(parents=True)
-        manifest = directory / "invocation.json"
-        manifest.write_text(json.dumps(record))
-        publication = directory / "langsmith.json"
-        publication.write_text(json.dumps({
-            "status": "submitted", "trace_id": dispatch, "api_url": adapter["EU_LANGSMITH_API"],
-            "claude_session_id": session, "trace_start_time": record["started_at"],
-            "project": "fixture-project", "profile": "fixture-eu",
-        }))
+        (directory / "invocation.json").write_text(json.dumps(record))
         (directory / "events.jsonl").write_text("".join(
             json.dumps({**record, "event": kind, "timestamp": record[when]}) + "\n"
             for kind, when in (("worker_dispatched", "started_at"), ("worker_outcome", "finished_at"))
         ))
-        receipt = directory / "codex-nesting.json"
-        receipt.write_text(json.dumps({
-            "status": "submitted", "coordinator_trace_id": parent, "worker_trace_id": dispatch,
-        }))
-        capture_bytes, receipt_bytes, publication_bytes = (path.read_bytes() for path in (manifest, receipt, publication))
-        self.start()
+        publication = {"status": "submitted", "trace_id": dispatch, "api_url": adapter["EU_LANGSMITH_API"],
+                       "claude_session_id": session, "trace_start_time": record["started_at"],
+                       "project": "fixture-project", "profile": "fixture-eu"}
+        (directory / "langsmith.json").write_text(json.dumps(publication))
+        return directory, record, publication
+
+    def test_nesting_waits_for_visibility_and_uses_original_capture_and_destination(self):
+        adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
+        directory, record, publication = self.nesting_capture(adapter)
         self.cp("--phase", "cancelled")
+        original_state = (directory.parent.parent / "run.json").read_bytes()
         self.start()
-        replacement = (self.directory / "run.json").read_bytes()
-        with patch.dict(os.environ, {"CODEX_THREAD_ID": current_chat}):
-            result = self.dispatch("--nest-dispatch", session, expected=0)
-        self.assertEqual(result.stdout, "")
-        self.assertEqual(manifest.read_bytes(), capture_bytes)
-        self.assertEqual(receipt.read_bytes(), receipt_bytes)
-        self.assertEqual(list(directory.parent.glob("claude-*")), [directory])
-        # Nesting uses the recorded destination even if the checkout defaults change or disappear.
-        for key in ("langsmithEuProject", "langsmithProfile", "tracingPlugin"):
-            git(self.root, "config", "--local", "--unset", "neumannFactory." + key)
-        self.dispatch("--nest-dispatch", session, expected=0)
-        git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "other")
-        git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "other-eu")
-        self.dispatch("--nest-dispatch", session, expected=0)
-        self.assertEqual(receipt.read_bytes(), receipt_bytes)
-        self.assertEqual(publication.read_bytes(), publication_bytes)
-        receipt.write_text(json.dumps({"status": "submitted", "worker_trace_id": str(uuid.uuid4()),
-                                       "coordinator_trace_id": parent}))
-        self.assertIn("different dispatch", self.dispatch("--nest-dispatch", session, expected=2).stderr)
-        receipt.write_bytes(receipt_bytes)
-        self.assertEqual((self.directory / "run.json").read_bytes(), replacement)
-        manifest.write_text(json.dumps(record | {"worker_role": "builder"}))
-        self.assertIn("dispatch events", self.dispatch("--nest-dispatch", session, expected=2).stderr)
-        self.assertEqual(receipt.read_bytes(), receipt_bytes)
-        manifest.write_bytes(capture_bytes)
-        self.assertIn("No saved capture", self.dispatch("--nest-dispatch", str(uuid.uuid4()), expected=2).stderr)
+        replacement_state = (self.directory / "run.json").read_bytes()
+        # A second capture with the same name cannot redirect the original job.
         duplicate = self.directory / "artifacts" / directory.name
         duplicate.mkdir(parents=True)
-        (duplicate / manifest.name).write_bytes(capture_bytes)
-        self.assertIn("Multiple saved captures", self.dispatch("--nest-dispatch", session, expected=2).stderr)
-        (duplicate / manifest.name).unlink()
-        duplicate.rmdir()
-        for field, value in (("run_id", self.run_id), ("project_root", str(self.area)),
-                             ("project_id", "foreign-project"), ("claude_session_id", str(uuid.uuid4())),
-                             ("finished_at", None)):
-            with self.subTest(field=field):
-                manifest.write_text(json.dumps(record | {field: value}))
-                self.assertIn("match the original", self.dispatch("--nest-dispatch", session, expected=2).stderr)
-                self.assertEqual(receipt.read_bytes(), receipt_bytes)
+        (duplicate / "invocation.json").write_text(json.dumps(record))
+        git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "other")
+        git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "other-eu")
 
-        manifest.write_bytes(capture_bytes)
-        receipt.write_text(json.dumps({**json.loads(receipt_bytes), "status": "failed"}))
         project_id = str(uuid.uuid4())
         nested_id = str(uuid.uuid4())
-        url = "https://eu.smith.langchain.com/trace/" + dispatch
-        cloud = Mock(side_effect=[json.dumps(result) for result in (
-            {"session_id": project_id}, {"session_id": project_id}, {"url": url},
-            {"runs": []}, [{"run_id": nested_id}],
-        )])
-        nest = adapter["nest_dispatch"]
-        with patch.dict(nest.__globals__, {"langsmith_cli": cloud,
-                                           "worker_children": Mock(return_value=[{"id": nested_id}])}):
-            self.assertEqual(nest(self.root, directory.parent.parent, directory, record), 0)
-        self.assertEqual([request.args[0] for request in cloud.call_args_list], ["fixture-eu"] * 5)
-        self.assertEqual(cloud.call_args_list[0].args[2], "runs/" + parent)
-        self.assertEqual(cloud.call_args_list[1].args[2], "runs/" + dispatch)
-        self.assertIn("fixture-project", cloud.call_args_list[2].args)
-        self.assertEqual(json.loads(receipt.read_bytes()), {
-            "status": "submitted", "coordinator_trace_id": parent, "worker_trace_id": dispatch,
+        parent = record["coordinator_trace_id"]
+        worker = record["dispatch_id"]
+        url = "https://eu.smith.langchain.com/trace/" + worker
+        cloud = Mock(side_effect=[OSError("parent not yet visible"), *(json.dumps(result) for result in (
+            {"session_id": project_id}, {"session_id": project_id}, {"url": url}, {"runs": []}, [], None,
+            {"session_id": project_id}, {"session_id": project_id}, [{"run_id": nested_id}],
+        ))])
+        clock = Mock(monotonic=Mock(return_value=0))
+        nest = adapter["nest_worker_trace"]
+        with (self.runs / ".coordinator.lock").open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.dict(nest.__globals__, {"langsmith_cli": cloud, "time": clock,
+                                               "worker_children": Mock(return_value=[{"id": nested_id}])}):
+                self.assertEqual(nest(self.root.resolve(), directory, record, publication), 0)
+                self.assertEqual(nest(self.root.resolve(), directory, record, publication), 0)
+        self.assertEqual(clock.sleep.call_count, 2)
+        self.assertEqual([request.args[0] for request in cloud.call_args_list], ["fixture-eu"] * 10)
+        self.assertEqual(cloud.call_args_list[1].args[2], "runs/" + parent)
+        self.assertEqual(cloud.call_args_list[2].args[2], "runs/" + worker)
+        self.assertIn("fixture-project", cloud.call_args_list[3].args)
+        self.assertEqual(cloud.call_args_list[6].kwargs["payload"], {"post": [{"id": nested_id}]})
+        self.assertEqual(json.loads((directory / "codex-nesting.json").read_bytes()), {
+            "status": "submitted", "coordinator_trace_id": parent, "worker_trace_id": worker,
             "nested_run_id": nested_id, "span_count": 1,
         })
-        self.assertEqual(publication.read_bytes(), publication_bytes)
+        self.assertFalse((duplicate / "codex-nesting.json").exists())
+        self.assertEqual(json.loads((directory / "langsmith.json").read_bytes()), publication)
+        self.assertEqual((directory.parent.parent / "run.json").read_bytes(), original_state)
+        self.assertEqual((self.directory / "run.json").read_bytes(), replacement_state)
+
+    def test_nesting_refuses_changed_capture_events_and_receipts_before_cloud_access(self):
+        adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
+        directory, record, publication = self.nesting_capture(adapter)
+        cloud = Mock()
+        nest = adapter["nest_worker_trace"]
+        def reject(path, changed, message):
+            before = path.read_bytes()
+            path.write_bytes(changed)
+            with self.assertRaisesRegex(adapter["Refused"], message):
+                nest(self.root.resolve(), directory, record, publication)
+            self.assertEqual(path.read_bytes(), changed)
+            path.write_bytes(before)
+
+        with patch.dict(nest.__globals__, {"langsmith_cli": cloud}):
+            manifest = directory / "invocation.json"
+            for key in ("project_root", "run_id", "project_id", "claude_session_id", "worker_role", "finished_at"):
+                with self.subTest(key=key):
+                    reject(manifest, json.dumps(record | {key: "stale"}).encode(), "match the original")
+            state_path = self.directory / "run.json"
+            state = self.state()
+            state["assignments"][0]["sha256"] = "stale"
+            reject(state_path, json.dumps(state).encode(), "match an assignment and attempt")
+            events = directory / "events.jsonl"
+            reject(events, events.read_bytes().replace(b'"worker_role": "verifier"', b'"worker_role": "builder"'),
+                   "dispatch events")
+            receipt = directory / "langsmith.json"
+            for field in ("trace_id", "claude_session_id", "trace_start_time", "api_url", "project", "profile"):
+                with self.subTest(field=field):
+                    reject(receipt, json.dumps(publication | {field: "stale"}).encode(),
+                           "different dispatch|destination does not match")
+            nesting = directory / "codex-nesting.json"
+            with (directory / ".codex-nesting.lock").open("a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(nest(self.root.resolve(), directory, record, publication), 0)
+                self.assertFalse(nesting.exists())
+            nesting.touch()
+            reject(nesting, b'{"status":"submitted","worker_trace_id":"stale"}', "different dispatch")
+        cloud.assert_not_called()
+
+    def test_nesting_stops_when_deselected_or_when_the_retry_window_expires(self):
+        adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
+        directory, record, publication = self.nesting_capture(adapter)
+        nest = adapter["nest_worker_trace"]
+        receipt = directory / "codex-nesting.json"
+        for selection in ("off", str(self.area / "other-plugin")):
+            git(self.root, "config", "--local", "neumannFactory.tracingPlugin", selection)
+            with patch.dict(nest.__globals__, {"langsmith_cli": Mock()}) as globals_:
+                self.assertEqual(nest(self.root.resolve(), directory, record, publication), 1)
+                globals_["langsmith_cli"].assert_not_called()
+            self.assertEqual(json.loads(receipt.read_bytes())["status"], "paused")
+            receipt.unlink()
+
+        git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
+        cloud = Mock(side_effect=OSError("fixture disagrees with hosted visibility"))
+        elapsed = 0
+        def sleep(delay):
+            nonlocal elapsed
+            elapsed += delay
+        clock = Mock(monotonic=Mock(side_effect=lambda: elapsed), sleep=Mock(side_effect=sleep))
+        with patch.dict(nest.__globals__, {"langsmith_cli": cloud, "time": clock}):
+            self.assertEqual(nest(self.root.resolve(), directory, record, publication), 1)
+            initial_calls = cloud.call_count
+            self.assertGreater(initial_calls, 1)
+            self.assertEqual(nest(self.root.resolve(), directory, record, publication), 1)
+            self.assertEqual(cloud.call_count, initial_calls)
+        self.assertEqual(elapsed, 3600)
+        self.assertEqual(json.loads(receipt.read_bytes())["status"], "failed")
+
+    def test_unpublished_or_ineligible_captures_do_not_start_nesting(self):
+        adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
+        directory, record, publication = self.nesting_capture(adapter)
+        with patch("os.fork") as fork:
+            for change in ({"langsmith_native_plugin": False}, {"coordinator_trace_id": None},
+                           {"coordinator_turn_id": None}, {"interrupted": True}):
+                adapter["queue_nesting"](self.root, directory, record | change, publication)
+            adapter["queue_nesting"](self.root, directory, record, publication | {"status": "failed"})
+            fork.assert_not_called()
+        self.assertFalse((directory / "codex-nesting.json").exists())
+
+    def test_worker_publication_validates_and_deduplicates_receipts_under_lock(self):
+        adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
+        directory, record, publication = self.nesting_capture(adapter)
+        receipt = directory / "langsmith.json"
+        destination = {key: publication[key] for key in ("project", "profile")}
+        publish = adapter["publish_eu_trace"]
+        with patch("subprocess.run") as submit:
+            for status in ("submitted", "failed"):
+                previous = {**publication, "status": status}
+                receipt.write_text(json.dumps(previous))
+                before = receipt.read_bytes()
+                self.assertEqual(publish(destination, directory, record, {}), (previous, False))
+                self.assertEqual(receipt.read_bytes(), before)
+            with self.assertRaisesRegex(adapter["Refused"], "destination does not match"):
+                publish({**destination, "project": "other"}, directory, record, {})
+            with (directory / "events.jsonl").open("rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(adapter["Refused"], "Another publication"):
+                    publish(destination, directory, record, {})
+            submit.assert_not_called()
 
     def test_nesting_binds_the_active_full_desktop_turn(self):
         from neumann_factory.claude import coordinator_context
@@ -2488,8 +2441,6 @@ class FactoryTests(unittest.TestCase):
                 self.assertNotIn("coordinator_chat_id", ambiguous)
                 self.assertNotIn("coordinator_turn_id", ambiguous)
             git(self.root, "config", "--local", "neumannFactory.tracingPlugin", str(recorder))
-            for operation in ("--publish-session", "--nest-dispatch"):
-                self.assertIn("selected", self.dispatch(operation, local["claude_session_id"], expected=2).stderr)
             self.cp("--phase", "cancelled", "--next", "PRIVATE_FIXTURE_NEXT")
         raw = (self.area / "observations.jsonl").read_text()
         for private in ("PRIVATE_FIXTURE", self.assignment.read_text().strip(), "requested-alias",
@@ -2550,7 +2501,7 @@ class FactoryTests(unittest.TestCase):
         time.sleep(1)
         self.assertFalse((self.area / "escaped-callback").exists())
 
-    def test_off_suppresses_old_receipt_hooks_and_retries(self):
+    def test_off_suppresses_old_receipt_hooks(self):
         self.start()
         # This deliberately unreadable receipt belongs to the earlier selection.
         receipt = self.directory / "langsmith-run.json"
@@ -2570,9 +2521,6 @@ class FactoryTests(unittest.TestCase):
             result = self.dispatch(expected=17)
             self.assertIn("verifier Claude Code with model claude-opus-5-5 and effort high", result.stderr)
             self.assertNotIn("Tracing", result.stderr)
-            session = json.loads(result.stdout)["claude_session_id"]
-            for operation in ("--publish-session", "--nest-dispatch"):
-                self.assertIn("selected", self.dispatch(operation, session, expected=2).stderr)
             self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
             self.assertTrue(self.check()["eligible"])
             self.report()
@@ -2638,6 +2586,80 @@ class FactoryTests(unittest.TestCase):
         summary = json.loads(result.stdout)
         self.assertTrue(summary["langsmith_native_plugin"])
         self.assertEqual(summary["langsmith"]["status"], "submitted")
+
+    def test_native_dispatch_starts_nesting_asynchronously_after_successful_publication(self):
+        self.start()
+        self.fixture_executable("claude")
+        os.symlink(shutil.which("git"), self.area / "git")
+        chat, turn = (str(uuid.uuid4()) for _ in range(2))
+        home = self.area / "codex"
+        rollout = home / "sessions/2026/12/19" / f"rollout-test-{chat}.jsonl"
+        rollout.parent.mkdir(parents=True)
+        rollout.write_text("".join(json.dumps(event) + "\n" for event in (
+            {"type": "session_meta", "payload": {"id": chat, "originator": "Codex Desktop"}},
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+        )))
+        (home / "langsmith_state_privacy.json").write_text(
+            json.dumps({"threads": {chat: {"turns": {turn: "full"}}}}))
+        native = self.root / "native/.claude-plugin/plugin.json"
+        native.parent.mkdir(parents=True)
+        native.write_text('{"name":"langsmith-tracing"}')
+        for key, value in (("langsmithEuProject", "fixture"), ("langsmithProfile", "eu"),
+                           ("langsmithNativePlugin", "native"), ("langsmithCodexNesting", "true")):
+            git(self.root, "config", "--local", "neumannFactory." + key, value)
+        cli = self.area / "langsmith"
+        cli.write_text(f"#!{sys.executable}\n" + dedent("""\
+            import os
+            from pathlib import Path
+            import sys
+            import time
+
+            area = Path(__file__).parent
+            if sys.argv[1:3] == ["--profile", "eu"]:
+                sys.stdin.read()
+                sys.exit(int(os.environ.get("FIXTURE_PUBLISH_EXIT", "0")))
+            assert sys.argv[-1] == "GET"
+            (area / "waiting").touch()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and not (area / "release").exists():
+                time.sleep(0.01)
+            if not (area / "release").exists():
+                (area / "lookup-timeout").touch()
+            sys.exit(23)
+            """))
+        cli.chmod(0o700)
+        env = {"PATH": str(self.area), "FACTORY_FIXTURE_EXIT": "17", "CODEX_HOME": str(home),
+               "CODEX_THREAD_ID": chat, "FACTORY_NATIVE_PLUGIN": str(native.parents[1].resolve()),
+               "CLAUDE_CODE_SAFE_MODE": "1"}
+        state = (self.directory / "run.json").read_bytes()
+        with patch.dict(os.environ, env):
+            with patch.dict(os.environ, {"FIXTURE_PUBLISH_EXIT": "23"}):
+                failure = self.dispatch(expected=17)
+            failed = json.loads(failure.stdout)
+            self.assertIn("EU LangSmith submission failed", failure.stderr)
+            self.assertEqual(failed["langsmith"]["status"], "failed")
+            self.assertFalse((self.area / "waiting").exists())
+            failed_directory = Path(failed["capture_directory"])
+            self.assertFalse((failed_directory / "codex-nesting.json").exists())
+            try:
+                summary = json.loads(self.dispatch(expected=17).stdout)
+                self.assertEqual(summary["langsmith"]["status"], "submitted")
+                directory = Path(summary["capture_directory"])
+                receipt = directory / "codex-nesting.json"
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not (self.area / "waiting").exists():
+                    time.sleep(0.01)
+                self.assertTrue((self.area / "waiting").exists())
+                self.assertFalse((self.area / "lookup-timeout").exists())
+                self.assertEqual(json.loads(receipt.read_bytes())["status"], "pending")
+            finally:
+                git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "off")
+                (self.area / "release").touch()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and json.loads(receipt.read_bytes())["status"] == "pending":
+                time.sleep(0.01)
+            self.assertEqual(json.loads(receipt.read_bytes())["status"], "paused")
+        self.assertEqual((self.directory / "run.json").read_bytes(), state)
 
     def test_one_active_run_cancellation_and_no_fake_complete_transition(self):
         self.start()

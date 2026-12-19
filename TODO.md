@@ -24,8 +24,8 @@ If an issue becomes an OpenSpec change, add its change ID here and track deliver
 in that change's `tasks.md`. Tick the box when the issue is resolved.
 
 - [ ] **NF-4 — Separate Claude worker launch from vendor tracing.** Keep worker
-  launch and local capture in the launcher. Move LangSmith-specific setup,
-  saved-capture publication and trace-link retries behind the integration.
+  launch and local capture in the launcher. Move LangSmith-specific setup
+  behind the integration.
   The same adapter currently behaves differently when selected by name or
   executable path. [OpenSpec change: adopt-opentelemetry-tracing](openspec/changes/adopt-opentelemetry-tracing/proposal.md).
 

@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import sys
-import uuid
 
 if __name__ == "__main__":
     # -B prevents writes only. A same-size checkout within a second can leave stale .pyc files.
@@ -33,16 +32,6 @@ def add_dispatch_arguments(parser):
                         help="Pinned delivery role (default: builder in building, verifier in verifying)")
     parser.add_argument("--brief", type=Path, dest="brief_path", metavar="FILE",
                         help="Use this role-specific task in place of the saved assignment")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--publish-session", type=uuid.UUID, help="Publish a capture by Claude session ID")
-    mode.add_argument("--nest-dispatch", type=uuid.UUID, help="Retry Codex nesting by Claude session ID")
-
-
-def validate_dispatch(parser, args):
-    if args.brief_path and (args.publish_session or args.nest_dispatch):
-        parser.error("--brief applies only to a fresh dispatch.")
-    if args.nest_dispatch and args.role:
-        parser.error("--nest-dispatch reuses the recorded role.")
 
 
 def parser():
@@ -63,7 +52,7 @@ def parser():
     begin.add_argument("--role-settings", type=Path, metavar="FILE",
                        help="Resolved JSON from role-settings --role coordinator.")
     add_dispatch_arguments(sub.add_parser("dispatch", allow_abbrev=False,
-                                          help="Dispatch a Claude Code worker or retry tracing a capture."))
+                                          help="Dispatch a Claude Code worker."))
     cp = sub.add_parser("checkpoint", allow_abbrev=False)
     cp.add_argument("--reason", required=True)
     cp.add_argument("--phase", choices=sorted(PHASES - {"complete"}))
@@ -122,7 +111,6 @@ def main():
     args = cli.parse_args()
     try:
         if args.command == "dispatch":
-            validate_dispatch(cli, args)
             os.umask(0o077)
             # Dispatch emits its own capture summary, including on interrupted workers.
             return dispatch_session(checkout(args.project), args)
