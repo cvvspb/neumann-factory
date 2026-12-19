@@ -74,7 +74,7 @@ def parser():
                        help="Additional canonical project file, repeatable. Requires --accepted-revision.")
     begin.add_argument("--accepted-revision", metavar="COMMIT",
                        help="Verify the selected change and binding files against this project commit.")
-    begin.add_argument("--assignment", required=True)
+    begin.add_argument("--assignment", required=True, help="Nonempty Builder assignment file.")
     begin.add_argument("--required")
     begin.add_argument("--reason")
     begin.add_argument("--role-overrides", type=Path, help="Caller role overrides JSON.")
@@ -84,7 +84,7 @@ def parser():
     cp = sub.add_parser("checkpoint")
     cp.add_argument("--run", required=True)
     cp.add_argument("--reason", required=True)
-    cp.add_argument("--phase", choices=sorted(PHASES - {"complete", "ready"}))
+    cp.add_argument("--phase", choices=sorted(PHASES - {"complete"}))
     cp.add_argument("--next")
     cp.add_argument("--blocker", action="append")
     cp.add_argument("--clear-blockers", action="store_true")

@@ -713,7 +713,8 @@ conventions. Designers, Coordinators and manual updaters of Neumann Factory's
 
 An assignment is an execution brief, not a new specification. State the outcome,
 canonical sources, allowed files, invariants, exclusions and next action in a
-temporary text file. `start` copies it into ignored run storage.
+temporary text file. `start` requires a nonempty assignment and copies it into
+ignored run storage.
 
 For a Designer handoff, set `PROJECT` to the absolute feature worktree path from
 the opening. For direct entry, set it to the supplied or newly created dedicated
@@ -742,23 +743,20 @@ the shared project configuration as it stands. For a single accepted Markdown
 file, pass `--change` and `--accepted-revision` without `--binding-file`.
 
 The example saves the returned `run_id` in `RUN` for subsequent commands.
-The run starts in the ready phase. Open the returned `handoff` path to see
-the saved assignment and steps for preparing Builder dispatch.
+The run starts in `building`. No Builder has been launched. Open the returned
+`handoff` path to review the saved assignment and dispatch the Builder directly
+with its saved settings. No initial checkpoint is needed.
 
 Use the same `--role-overrides "$OVERRIDES"` when the pre-launch resolution
 used caller overrides. For an [already-open Coordinator](#already-open-coordinator),
 omit `--coordinator-selection`. Record available runtime observations and
 the session ID at `start` or later through `checkpoint`.
 
-Immediately before dispatching a Builder through the host runtime, run the
-building checkpoint for the current assignment. Resolve any reported drift
-before launch. For Claude Code, `launch` also rechecks revision-bound files
-before starting a new worker.
-
-```sh
-python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
-  --reason 'Assignment ready for the builder' --phase building
-```
+Use the [host runtime](#fresh-sessions-in-the-installed-runtime) for Codex or
+[`launch --run "$RUN" --role builder`](#dispatch-a-claude-code-worker) for Claude
+Code. After an interruption, run `resume --run "$RUN"` and resolve any
+mismatches before dispatching through either runtime. Claude Code's `launch`
+also rechecks revision-bound files before starting a new worker.
 
 Use the run's **pinned role snapshots** under `inputs/`. `start` saves the
 effective Factory revision and reads its committed definitions. The executing
@@ -841,8 +839,10 @@ Missing observations stay unknown.
 
 `resume --run ID` compares current facts and regenerates `handoff.md` without
 changing `run.json` or rerunning anything. Read the handoff, current canonical
-documents and actual checkout. If a command is unfinished, confirm its process
-and descendants stopped before `checkpoint --reconcile --ack-stopped --reason ...`.
+documents and actual checkout. Resolve reported mismatches before dispatching a
+worker, including when returning before the first Builder dispatch. If a command
+is unfinished, confirm its process and descendants stopped before acknowledging
+it with `checkpoint --reconcile --ack-stopped --reason ...`.
 The acknowledgment is a coordinator assertion, not a process-liveness detector.
 Old evidence remains available but ineligible after reconciliation. On a
 revision-bound run, ordinary reconciliation retains the accepted project commit.
@@ -1016,7 +1016,7 @@ Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with time
 
 | Event | Additional metadata |
 | --- | --- |
-| `run_started`, `run_checkpoint`, `run_completed` | Saved `phase`, `created_at`, `framework_revision`, `blocker_count` and the runtime's Coordinator chat ID when available. Cancellation and saved completion blockers are checkpoints. Read-only resume has no callback. |
+| `run_started`, `run_checkpoint`, `run_completed` | Saved `phase` (`building` on `run_started`), `created_at`, `framework_revision`, `blocker_count` and the runtime's Coordinator chat ID when available. Cancellation and saved completion blockers are checkpoints. Read-only resume has no callback. |
 | `worker_dispatched` | `dispatch_id`, `worker_session_id`, `worker_role`, `runtime` (`claude-code`) and any observed Coordinator chat and turn IDs. The local dispatch record already exists. |
 | `worker_outcome` | The same worker identity, `started_at`, `duration_ms`, process `exit_status` (null if unavailable), `interrupted` when observed, and the stream metadata below. The local outcome has been saved. |
 

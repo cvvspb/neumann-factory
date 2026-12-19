@@ -63,12 +63,13 @@ mandatory, block the dependent step and continue independent work.
    at `start` or `checkpoint --session-role coordinator`. Continue if the
    chat's settings are unknown or differ from the saved launch choices.
    See [role settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
-   Use the returned `run_id` in subsequent commands. The ready run's handoff
-   includes the saved assignment and steps for preparing Builder dispatch.
-3. Immediately before a host dispatch, run `checkpoint --phase building` for the
-   current assignment. On success, launch a fresh Builder using the pinned role
-   snapshot, assignment and saved role settings. For Codex, use the host or
-   native CLI. For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
+   Use the returned `run_id` in subsequent commands. The run starts in building.
+   Its handoff includes the saved assignment and dispatch instructions.
+3. Dispatch a fresh Builder directly using the pinned role snapshot, assignment
+   and saved role settings. After an interruption, run `resume --run RUN` and
+   resolve mismatches before dispatch, even if the Builder has yet to start.
+   For Codex, use the host or native CLI.
+   For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
    use `launch --run RUN --role builder`
    and import the capture separately with `checkpoint --session-capture FILE`.
    Record the return as a claim. Only the Coordinator writes run state. Record

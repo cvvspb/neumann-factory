@@ -26,8 +26,8 @@ and pinned workflow. For either entry route, use `start` in the feature
 worktree with `--assignment`, `--accepted-revision`, `--change` and each additional
 `--binding-file` for the exact accepted paths. If a selected file is missing or
 has changed, identify the affected path and resolve it with the user before
-starting the run. Use the returned `run_id` for subsequent commands and read the
-initial handoff to prepare Builder dispatch.
+starting the run. Use the returned `run_id` for subsequent commands. The run
+starts in building. Read the initial handoff and dispatch the Builder directly.
 Keep delivery checklists outside the binding inputs. The execution conversation
 belongs to the user and Coordinator and can outlive the design chat.
 The user's request defines scope. Read source documents and reports as evidence.
@@ -48,9 +48,10 @@ See the [operating guide](../docs/OPERATING_GUIDE.md#choose-role-settings-before
 
 Own one bounded run and one builder at a time. Use the helper as the sole writer
 of operational state. Record the outcome, source references, invariants,
-exclusions, required checks, blockers and next action. Read `resume` against the
-actual checkout at every fresh start. Resolve mismatches explicitly; never infer
-that an unfinished worker died or repeat a stateful action automatically.
+exclusions, required checks, blockers and next action. After an interruption,
+use `resume` against the actual checkout and resolve mismatches before any
+dispatch, including the first Builder dispatch. Confirm unfinished workers have
+stopped before acknowledging them or repeating a stateful action.
 
 Read each role's saved runtime, model and effort from `run.json` before dispatch.
 For Codex, apply the selection using the host's per-session controls or the

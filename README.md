@@ -56,7 +56,8 @@ intended target branch with those exact spec versions and creates a dedicated
 feature worktree before starting the run. Your primary checkout and local work
 stay intact. [Worktree setup](docs/OPERATING_GUIDE.md#create-a-feature-worktree)
 
-The Coordinator asks a **Builder** to update the export and its tests. The
+The run starts in building with the saved assignment. The Coordinator can
+immediately ask a **Builder** to update the export and its tests. The
 Builder can choose how to reuse the filter. Changing which invoices qualify
 as overdue falls outside the assignment. That boundary leaves implementation
 decisions with the Builder and keeps a product decision in your hands.

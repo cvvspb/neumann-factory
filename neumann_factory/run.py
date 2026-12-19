@@ -18,7 +18,7 @@ from .project import (
 from .tracing import observe_run, retry_trace
 
 TERMINAL = {"complete", "cancelled"}
-PHASES = {"ready", "building", "verifying", "blocked", "complete", "cancelled"}
+PHASES = {"building", "verifying", "blocked", "complete", "cancelled"}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -109,8 +109,7 @@ def launch_session(project, args):
         read_change_inputs(project, state)
     verify_dispatch_sources(state)
     assignment = state["assignments"][-1]
-    saved = local(run, assignment["path"]).read_bytes()
-    require(digest(saved) == assignment["sha256"], "Saved assignment has changed.")
+    saved = _read_saved_assignment(run, assignment)
     return session.launch(project, run, state, saved, args)
 
 
@@ -123,12 +122,22 @@ def _select_checks(config, selected, reason):
     return sorted(chosen)
 
 
-def _save_assignment(run, source, number):
+def _read_assignment(source):
     data = Path(source).read_bytes()
-    require(data.strip(), "Assignment must state outcome, source references, boundaries and next action.")
+    require(data.decode().strip(), "Assignment must state outcome, source references, boundaries and next action.")
+    return data
+
+
+def _save_assignment(run, data, number):
     path = f"assignments/{number:03d}.md"
     atomic(local(run, path), data)
     return {"id": number, "path": path, "sha256": digest(data), "attempt": 1, "repairs": 0}
+
+
+def _read_saved_assignment(run, assignment):
+    saved = local(run, assignment["path"]).read_bytes()
+    require(digest(saved) == assignment["sha256"], "Saved assignment has changed.")
+    return saved
 
 
 class Run:
@@ -174,9 +183,13 @@ class Run:
         _, entries, fingerprint = read_inputs(root, framework, agreement, revision, configuration)
         selections = role.resolve_for_start(config, args.role_overrides, preflight)
         required = _select_checks(config, args.required, args.reason)
-        require(Path(args.assignment).read_bytes().strip(), "Empty assignment.")
+        assignment = _read_assignment(args.assignment)
         current = read_candidate(root)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
+        builder = selections["builder"]
+        dispatch = (f"Run `launch --run {run_id} --role builder`."
+                    if builder["runtime"] == "claude-code"
+                    else "Use the Codex host or CLI with the saved Builder model and effort.")
         run = local(root, ".agent/runs/" + run_id)
         run.mkdir()
         state = {"run_id": run_id, "project_id": config["project_id"],
@@ -185,15 +198,15 @@ class Run:
                  "framework_revision": revision, "accepted_input_fingerprint": fingerprint,
                  "inputs": save_snapshot(run, entries), "config": config, "required_check_ids": required,
                  "required_check_reason": args.reason or "All configured checks are mandatory.",
-                 "starting_commit": current["commit"], "candidate": current, "phase": "ready",
-                 "assignments": [_save_assignment(run, args.assignment, 1)], "sessions": [],
+                 "starting_commit": current["commit"], "candidate": current, "phase": "building",
+                 "assignments": [_save_assignment(run, assignment, 1)], "sessions": [],
                  "role_settings": selections,
                  "repair_limit": config.get("repair_limit", 2), "run_repairs": 0,
                  "blockers": [], "checks": [], "reports": [],
-                 "next_action": "To prepare Builder dispatch, review the saved assignment, pinned role "
-                                "instructions and Builder launch settings. "
-                                f"Then run `checkpoint --phase building --run {run_id} "
-                                "--reason 'Ready to dispatch the Builder'`.",
+                 "next_action": "Dispatch the Builder directly using the saved assignment and pinned Builder role. "
+                                f"{dispatch} "
+                                f"After an interruption, run `resume --run {run_id}` and resolve "
+                                "any mismatches before dispatch.",
                  "active_verifier": None, "history": []}
         session.record_coordinator(state, args.session_id, role.get_observed_settings(args))
         instance = cls(root, framework, run, state)
@@ -268,10 +281,11 @@ class Run:
             self._save("repair-limit", args.reason)
             raise Refused("Repair budget exhausted; run is blocked.")
         if args.new_assignment:
-            new_hash = digest(Path(args.new_assignment).read_bytes())
+            assignment = _read_assignment(args.new_assignment)
+            new_hash = digest(assignment)
             require(all(a["sha256"] != new_hash for a in state["assignments"]),
                     "Renaming the same assignment cannot reset its budget.")
-            state["assignments"].append(_save_assignment(run, args.new_assignment, len(state["assignments"]) + 1))
+            state["assignments"].append(_save_assignment(run, assignment, len(state["assignments"]) + 1))
         else:
             require(state["phase"] in {"verifying", "blocked"}, "Repairs follow verification or a blocked result.")
             state["assignments"][-1]["repairs"] += 1
@@ -283,8 +297,7 @@ class Run:
     def _update_progress(self, args):
         state = self._state
         if args.phase:
-            allowed = {"ready": {"building", "verifying", "blocked", "cancelled"},
-                       "building": {"verifying", "blocked", "cancelled"},
+            allowed = {"building": {"verifying", "blocked", "cancelled"},
                        "verifying": {"blocked", "cancelled"}, "blocked": {"verifying", "cancelled"}}
             require(args.phase == state["phase"] or args.phase in allowed.get(state["phase"], set()),
                     "Invalid phase transition; returning to building requires --repair or a materially new assignment.")
@@ -386,6 +399,10 @@ class Run:
             next_action = "Inspect unfinished workers; confirm they stopped before checkpoint --reconcile --ack-stopped. Do not replay commands."
         elif mismatches:
             next_action = "Inspect mismatches, then explicitly checkpoint --reconcile with a reason; obtain fresh checks and verification."
+        try:
+            assignment_text = _read_saved_assignment(run, assignment).decode()
+        except (OSError, Refused):
+            assignment_text = "Saved assignment unavailable. Restore the original assignment before dispatch."
         rows = ["# Generated handoff — edits are overwritten", "", "run.json is authoritative operational state.", "",
                 "Run: " + state["run_id"] + " · project: " + state["project_id"],
                 "Phase: " + state["phase"], "Accepted change: " + state["change"],
@@ -395,7 +412,7 @@ class Run:
                 "Accepted inputs: " + state["accepted_input_fingerprint"],
                 "Framework: " + state["framework_revision"],
                 "Required checks: " + ", ".join(state["required_check_ids"]), "",
-                "## Current assignment", "", local(run, assignment["path"]).read_text(),
+                "## Current assignment", "", assignment_text,
                 "Attempt: " + str(assignment["attempt"]) + "; repairs: " + str(assignment["repairs"]) +
                 "/" + str(state["repair_limit"]) + "; total repairs: " + str(state["run_repairs"]) + "/4", "",
                 "## Blockers and next action", "", *state["blockers"], *mismatches, next_action, "",

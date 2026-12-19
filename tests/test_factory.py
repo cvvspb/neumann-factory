@@ -414,7 +414,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(list(self.runs.glob("*/")), [])
 
         self.start()
-        self.assertEqual(self.invoke("resume", "--run", linked_run["run_id"], cwd=linked)["phase"], "ready")
+        self.assertEqual(self.invoke("resume", "--run", linked_run["run_id"], cwd=linked)["phase"], "building")
         self.assertEqual(self.invoke("--project", str(self.root), "resume", "--run", self.run_id,
                                      cwd=nested)["phase"], "verifying")
 
@@ -447,25 +447,43 @@ class FactoryTests(unittest.TestCase):
                 self.assertIn(obsolete[0], result.stderr)
                 self.assertFalse(self.runs.exists())
 
+    def test_start_requires_a_nonempty_assignment(self):
+        missing = self.call("start", "--change", "requirements.md", expected=2)
+        self.assertIn("--assignment", missing.stderr)
+        self.assertFalse(self.runs.exists())
+        for brief in ("", " \t\n"):
+            with self.subTest(brief=brief):
+                self.assignment.write_text(brief)
+                refused = self.call(*self.start_args(), expected=2)
+                self.assertIn("Assignment must state", refused.stderr)
+                self.assertEqual(list(self.runs.glob("*/")), [])
+
     def test_start_can_resume_before_builder_dispatch(self):
         started = self.create_run("--runtime", "codex", "--session-id", "coordinator")
         assignment = self.assignment.read_bytes()
         self.assignment.unlink()
         state_file = self.directory / "run.json"
         before = state_file.read_bytes()
+        initial = Path(started["handoff"]).read_bytes()
+        self.assertIn(b"Dispatch the Builder directly", initial)
+        self.assertIn(b"Use the Codex host or CLI", initial)
+        self.assertIn(f"resume --run {self.run_id}".encode(), initial)
+        self.assertNotIn(b"checkpoint --phase building", initial)
         resumed = self.call("resume", "--run", self.run_id)
         self.assertEqual(resumed["run_id"], started["run_id"])
-        self.assertEqual(resumed["phase"], "ready")
+        self.assertEqual(resumed["phase"], "building")
         self.assertEqual(resumed["handoff"], started["handoff"])
         self.assertFalse(resumed["mismatches"])
         handoff = Path(resumed["handoff"]).read_bytes()
+        self.assertEqual(handoff, initial)
         self.assertIn(self.run_id.encode(), handoff)
         self.assertIn(assignment, handoff)
-        self.assertIn(b"prepare Builder dispatch", handoff)
-        self.assertIn(f"checkpoint --phase building --run {self.run_id} --reason ".encode(), handoff)
         self.assertEqual(state_file.read_bytes(), before)
         state = self.state()
-        self.assertEqual((self.directory / state["assignments"][0]["path"]).read_bytes(), assignment)
+        saved, = state["assignments"]
+        self.assertEqual((saved["id"], saved["attempt"], saved["repairs"], state["run_repairs"]), (1, 1, 0, 0))
+        self.assertEqual((self.directory / saved["path"]).read_bytes(), assignment)
+        self.assertEqual([entry["event"] for entry in state["history"]], ["start"])
         self.assertEqual(state["next_action"], resumed["next_action"])
         coordinator, = state["sessions"]
         self.assertEqual(coordinator["role"], "coordinator")
@@ -474,8 +492,11 @@ class FactoryTests(unittest.TestCase):
         selected = self.call("role-settings", "--run", self.run_id, "--role", "builder")
         self.assertEqual(selected["role_settings"], state["role_settings"])
         updated = self.cp("--next", "Review Builder brief before dispatch")
-        self.assertEqual(updated["phase"], "ready")
+        self.assertEqual(updated["phase"], "building")
         self.assertEqual(updated["next_action"], "Review Builder brief before dispatch")
+        self.assertTrue(self.check()["eligible"])
+        self.assertIn("Completion requires the verifying phase.",
+                      self.call("complete", "--run", self.run_id, expected=2).stderr)
 
     def test_start_again_uses_a_distinct_run_id_for_the_same_change(self):
         self.create_run()
@@ -484,7 +505,7 @@ class FactoryTests(unittest.TestCase):
         self.create_run()
         self.assertNotEqual(self.run_id, first_id)
         self.assertEqual({path.name for path in self.runs.glob("*/")}, {first_id, self.run_id})
-        for run_id, phase in ((first_id, "cancelled"), (self.run_id, "ready")):
+        for run_id, phase in ((first_id, "cancelled"), (self.run_id, "building")):
             with self.subTest(run_id=run_id):
                 resumed = self.call("resume", "--run", run_id)
                 self.assertEqual(resumed["run_id"], run_id)
@@ -1360,19 +1381,50 @@ class FactoryTests(unittest.TestCase):
         refusal = self.call("resume", "--run", self.run_id, root=second, expected=2)
         self.assertIn("Run belongs to another checkout.", refusal.stderr)
 
+    def test_resume_reports_candidate_and_saved_assignment_drift_before_dispatch(self):
+        self.create_run()
+        before = self.state()
+        (self.root / "code.py").write_text("# changed during interruption\n")
+        saved = self.directory / before["assignments"][0]["path"]
+        original = saved.read_bytes()
+        for saved_text in ("Changed assignment", None):
+            with self.subTest(saved_text=saved_text):
+                if saved_text is None:
+                    saved.unlink()
+                else:
+                    saved.write_text(saved_text)
+                resumed = self.call("resume", "--run", self.run_id)
+                self.assertEqual(resumed["phase"], "building")
+                self.assertIn("Candidate HEAD or working-tree contents changed.", resumed["mismatches"])
+                self.assertIn("Snapshot/assignment altered or missing: assignments/001.md", resumed["mismatches"])
+                self.assertNotIn("Dispatch the Builder directly", resumed["next_action"])
+                self.assertEqual(self.state(), before)
+        self.assertIn("Assignment changed", self.cp("--reconcile", expected=2).stderr)
+        saved.write_bytes(original)
+        self.cp("--reconcile")
+        resumed = self.call("resume", "--run", self.run_id)
+        self.assertFalse(resumed["mismatches"])
+        self.assertIn("Dispatch the Builder directly", resumed["next_action"])
+
     def test_claude_refuses_changed_agreement_before_contacting_worker(self):
         delta = self.root / "scenario.md"
         delta.write_text("Accepted scenario.\n")
         commit(self.root)
-        self.create_run("--binding-file", delta.name, "--accepted-revision", "HEAD")
-        self.cp("--phase", "building")
+        builder = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
+        self.create_run("--binding-file", delta.name, "--accepted-revision", "HEAD",
+                        "--role-overrides", self.role_file({"builder": builder}))
         delta.write_text("Changed before dispatch.\n")
+        resumed = self.call("resume", "--run", self.run_id)
+        self.assertEqual(resumed["phase"], "building")
+        self.assertIn(delta.name, " ".join(resumed["mismatches"]))
+        self.assertNotIn("Dispatch the Builder directly", resumed["next_action"])
+        self.assertIn(delta.name, self.cp("--reconcile", expected=2).stderr)
         claude = self.area / "claude"
         marker = self.area / "called"
         claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
         claude.chmod(0o700)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
-            refused = self.dispatch("--local-only", expected=2)
+            refused = self.dispatch("--role", "builder", "--local-only", expected=2)
         self.assertIn(delta.name, refused.stderr)
         self.assertFalse(marker.exists())
         self.assertFalse((self.directory / "artifacts").exists())
@@ -1403,8 +1455,10 @@ class FactoryTests(unittest.TestCase):
         )
         roles = {role: {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
                  for role in ("builder", "designer", "observer", "coordinator")}
-        self.create_run("--role-overrides", self.role_file(roles))
-        self.cp("--phase", "building")
+        started = self.create_run("--role-overrides", self.role_file(roles))
+        handoff = Path(started["handoff"]).read_text()
+        self.assertIn(f"launch --run {self.run_id} --role builder", handoff)
+        self.assertNotIn("checkpoint --phase building", handoff)
         self.fixture_executable("claude")
         # Launch from just the CLI and package, without a Factory checkout or live roles.
         helper = self.copy_helper(self.area / "standalone")
@@ -1740,7 +1794,7 @@ class FactoryTests(unittest.TestCase):
         label = self.run_id.replace("-", " ")
         self.assertEqual(root["inputs"], {"input": f"Codex coordinator · {label}"})
         self.assertEqual(root["extra"]["metadata"]["run_id"], self.run_id)
-        self.assertEqual(root["outputs"]["output"], "Ready")
+        self.assertEqual(root["outputs"]["output"], "Building")
         self.assertNotIn("end_time", root)
         checkpoint, = blocked["body"]["post"]
         self.assertEqual(checkpoint["parent_run_id"], trace)
@@ -1779,35 +1833,32 @@ class FactoryTests(unittest.TestCase):
         append("event_msg", type="task_started", turn_id=turn)
         env = {"PATH": str(self.area), "TRACE_FIXTURE_PROJECT": str(self.root), "CODEX_THREAD_ID": chat,
                "CODEX_HOME": str(home), "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}
+        builder = {"runtime": "claude-code", "model": "requested-alias", "effort": "high"}
         with patch.dict(os.environ, env):
-            self.create_run()
-            self.legacy_run()
-            self.assertIsNone(self.call("role-settings", "--run", self.run_id)["role_settings"])
-            self.cp("--phase", "building", "--next", "PRIVATE_FIXTURE_NEXT")
+            self.create_run("--role-overrides", self.role_file({"builder": builder}))
             for model in ("claude-alpha", "claude-beta", ""):
                 if not model:
                     append("event_msg", type="task_complete", turn_id=turn)
                 with patch.dict(os.environ, {"FACTORY_OBSERVED_MODEL": model,
                                             "FACTORY_RESPONSE_MODEL": "claude-fallback" if model else ""}):
-                    result = self.dispatch("--model", "requested-alias", expected=17)
+                    result = self.dispatch("--role", "builder", expected=17)
                     summary = json.loads(result.stdout)
                     self.assertEqual(summary["exit_status"], 17)
                     self.assertIn("PRIVATE_FIXTURE_RESULT", (Path(summary["capture_directory"]) / "stdout.jsonl").read_text())
             self.dispatch("--local-only", expected=17)
-            self.cp("--phase", "cancelled")
+            self.cp("--phase", "cancelled", "--next", "PRIVATE_FIXTURE_NEXT")
         raw = (self.area / "observations.jsonl").read_text()
         for private in ("PRIVATE_FIXTURE", self.assignment.read_text().strip(), "requested-alias",
                         "private-profile", str(self.root), "langsmith", "msg_fixture", "call_fixture"):
             self.assertNotIn(private, raw)
         events = list(map(json.loads, raw.splitlines()))
         self.assertEqual([x["event"] for x in events],
-                         ["run_started", "run_checkpoint"] + ["worker_dispatched", "worker_outcome"] * 3 +
-                         ["run_checkpoint"])
-        self.assertEqual([events[i]["phase"] for i in (0, 1, -1)], ["ready", "building", "cancelled"])
+                         ["run_started"] + ["worker_dispatched", "worker_outcome"] * 3 + ["run_checkpoint"])
+        self.assertEqual([events[i]["phase"] for i in (0, -1)], ["building", "cancelled"])
         for event in events:
             self.assertEqual([event[k] for k in ("version", "project_id", "run_id", "assignment_id", "attempt")],
                              [1, "fixture-one", self.run_id, 1, 1])
-        for index, model in ((2, "claude-alpha"), (4, "claude-beta"), (6, None)):
+        for index, model in ((1, "claude-alpha"), (3, "claude-beta"), (5, None)):
             dispatch, outcome = events[index:index + 2]
             self.assertEqual(dispatch["dispatch_id"], outcome["dispatch_id"])
             self.assertEqual(dispatch["worker_session_id"], outcome["worker_session_id"])
@@ -1942,6 +1993,7 @@ class FactoryTests(unittest.TestCase):
         refused = self.call(*self.start_args(), expected=2)
         self.assertIn("Another run is active: " + self.run_id, refused.stderr)
         self.cp("--phase", "building", expected=2)
+        self.assertIn("invalid choice: 'ready'", self.cp("--phase", "ready", expected=2).stderr)
         self.cp("--phase", "complete", expected=2)
         self.cp("--phase", "cancelled", "--next", "Inspect any remaining worker")
         self.cp("--phase", "verifying", expected=2)
@@ -2266,7 +2318,7 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(len(self.state()["checks"]), 1)
             self.cp("--phase", "cancelled")
             replacement = self.call(*self.start_args())
-            self.assertEqual(self.call("resume", "--run", replacement["run_id"])["phase"], "ready")
+            self.assertEqual(self.call("resume", "--run", replacement["run_id"])["phase"], "building")
         finally:
             if child:
                 try:
