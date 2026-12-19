@@ -46,7 +46,7 @@ confirmation. Start with the current defaults or pass a resolved
 `--role-settings FILE` for a one-run override. The helper observes native
 Coordinator identity at `start`. On return, inspect the handoff with `resume`.
 When taking over from another chat, use `checkpoint --session-role coordinator`
-with a reason and any available session and settings observations.
+with any available session and settings observations.
 Leave unavailable observations unknown. Continue even if the chat's settings
 differ from the saved choices. Keep those launch choices intact.
 See the [operating guide](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
@@ -100,18 +100,20 @@ the shared Factory installation or name a skill in the target project. Carry
 decisions and references into handoffs. Keep skill bodies and previous roles'
 prompts out of briefs, and let later assignments start from their own defaults.
 Save the Builder's session identity when observable and record its return as a
-builder claim. Integrate and commit only authorised changes. Give a reason
-for each checkpoint. Reconcile any changes and run every configured check
-on the clean candidate. Launch a fresh Verifier with requirements and evidence
-before Builder explanations. All checks and the Verifier report must refer to
-this candidate and accepted inputs.
+builder claim. Integrate and commit only authorised changes. Use `--reason`
+when the checkpoint needs additional context. The helper records what the
+checkpoint did. Reconcile any changes, enter `verifying` explicitly and run
+every configured check on the clean candidate. Launch a fresh Verifier with
+requirements and evidence before Builder explanations. All checks and the
+Verifier report must refer to this candidate and accepted inputs.
 
 Allow at most the configured repair cycles (default two) for this assignment and
 four repairs total per run, including re-entry through revised assignments.
-Record a materially revised assignment and reason before resetting its budget;
-renaming the same work is not a reset. Invoke the advisory observer when evidence
-conflicts, a failure repeats or progress is inconsistent. Its advice grants no
-authority and resets no budget. Stop usefully blocked when the limit is reached.
+Record a materially revised assignment before resetting its budget.
+Renaming the same work leaves its budget in place. Invoke the advisory observer
+when evidence conflicts, a failure repeats or progress is inconsistent. Its
+advice grants no authority and resets no budget. Stop usefully blocked when the
+limit is reached.
 
 Honour binding decisions and make delegated choices within acceptance. If a
 cheaper alternative appears and the agreed outcome remains worthwhile, deliver
@@ -119,6 +121,9 @@ the agreement and mention the alternative at handoff. If acceptance is impossibl
 within scope or waiting for a decision would cause substantial avoidable rework,
 pause the affected work and promptly give the user the evidence, viable options,
 cost of delay and your recommendation. Continue independent work where possible.
+Set the current blockers with repeated `--blocker` flags. The run keeps its
+building or verifying phase. Resolve the blockers and record `--clear-blockers`
+before running configured checks or attempting completion.
 For a revised agreement, obtain the accepted project commit and use
 `checkpoint --reconcile --accepted-revision COMMIT` before fresh verification.
 

@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-from .common import Refused, digest, local, require
+from .common import Refused, digest, is_blocked, local, require
 
 RUN_ROLES = ("designer", "coordinator", "builder", "verifier", "observer")
 ROLE_DEFAULTS = {
@@ -173,6 +173,7 @@ def resolve_for_start(config, revision, path):
 def select_worker(state, requested_role):
     """Select a named delivery role and use the run's saved settings."""
     phase = state["phase"]
+    require(requested_role or not is_blocked(state), "Select a named Factory role with --role while the run is blocked.")
     role_name = requested_role or {"building": "builder", "verifying": "verifier"}.get(phase)
     require(role_name in RUN_ROLES, f"Select a named Factory role with --role in the {phase} phase.")
     role_settings = state.get("role_settings", {}).get(role_name)

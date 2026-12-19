@@ -54,10 +54,11 @@ def parser():
     add_dispatch_arguments(sub.add_parser("dispatch", allow_abbrev=False,
                                           help="Dispatch a Claude Code worker."))
     cp = sub.add_parser("checkpoint", allow_abbrev=False)
-    cp.add_argument("--reason", required=True)
+    cp.add_argument("--reason", help="Optional human context for the generated checkpoint history.")
     cp.add_argument("--phase", choices=sorted(PHASES - {"complete"}))
-    cp.add_argument("--blocker", action="append")
-    cp.add_argument("--clear-blockers", action="store_true")
+    blockers = cp.add_mutually_exclusive_group()
+    blockers.add_argument("--blocker", action="append", help="Replace the blocker list (repeat for multiple blockers).")
+    blockers.add_argument("--clear-blockers", action="store_true", help="Resolve the outstanding blockers.")
     cp.add_argument("--reconcile", action="store_true")
     cp.add_argument("--accepted-revision", metavar="COMMIT",
                     help="With --reconcile, accept the selected files at this new project commit.")

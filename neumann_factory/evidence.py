@@ -42,11 +42,15 @@ class Evidence:
         self._state["active_verifier"] = None
 
     def invalidate(self, reason):
-        """Keep prior results for inspection and withdraw their eligibility and approval."""
+        """Withdraw approval and report whether any checks were newly invalidated."""
+        invalidated = False
         for check in self._state["checks"]:
             check["eligible"] = False
-            check["invalidated_reason"] = reason
+            if "invalidated_reason" not in check:
+                check["invalidated_reason"] = reason
+                invalidated = True
         self._clear_approval()
+        return invalidated
 
     def record_return(self, request, imported, problem):
         """Supersede approval on a Verifier launch and retain only admissible claims."""

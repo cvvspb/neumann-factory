@@ -19,9 +19,9 @@ if __name__ == "__main__":
     # Direct plugin execution puts tracing/ on the search path, one level below the package.
     sys.path.insert(0, str(FACTORY))
 
-from neumann_factory.common import Refused, atomic, encoded, git, local, read_json, require, slug
+from neumann_factory.common import TERMINAL, Refused, atomic, encoded, git, local, read_json, require, slug
 from neumann_factory.project import verify_run_storage
-from neumann_factory.run import TERMINAL, load_run
+from neumann_factory.run import load_run
 from neumann_factory.tracing import tracing_plugin
 
 EU_LANGSMITH_API = "https://eu.api.smith.langchain.com"
@@ -63,8 +63,8 @@ def sync_run_trace(run, state):
     identity = receipt["trace_id"]
     phase = state["phase"]
     blockers = state["blocker_count"]
-    displayed_phase = "blocked" if blockers and phase not in TERMINAL else phase
-    outputs = {"output": displayed_phase.capitalize(), "phase": phase, "blocker_count": blockers,
+    status = "blocked" if blockers and phase not in TERMINAL else phase
+    outputs = {"output": status.capitalize(), "phase": phase, "blocker_count": blockers,
                "updated_at": state["timestamp"]}
     changes = {"outputs": outputs}
     metadata = {key: state[key] for key in ("project_id", "run_id", "framework_revision")}
@@ -81,7 +81,7 @@ def sync_run_trace(run, state):
             child_id = str(uuid.uuid5(uuid.UUID(identity), when))
             checkpoint = {
                 "id": child_id, "trace_id": identity, "parent_run_id": identity,
-                "name": "Factory checkpoint · " + displayed_phase, "run_type": "chain",
+                "name": "Factory checkpoint · " + status, "run_type": "chain",
                 "start_time": when, "end_time": when, "session_name": receipt["project"],
                 "dotted_order": receipt["dotted_order"] + "." + dotted_segment(datetime.fromisoformat(when), child_id),
                 "inputs": metadata, "outputs": outputs, "extra": {"metadata": metadata},

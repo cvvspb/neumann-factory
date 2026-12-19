@@ -87,7 +87,8 @@ mandatory, block the dependent step and continue independent work.
    waiting would cause substantial avoidable rework, pause the dependent work,
    raise the decision promptly and continue independent work where possible.
    Integrate and commit. `resume` compares the actual checkout with the run.
-   Supply `--reason` with every checkpoint. `checkpoint --reconcile` accepts the
+   Checkpoints describe their operations. Add context with `--reason` when
+   needed. `checkpoint --reconcile` accepts the
    current candidate and inputs, including all currently configured checks.
    It retains old evidence for inspection and invalidates earlier results and
    approval. For a changed binding file, agree and commit the revisions first,
@@ -110,12 +111,13 @@ mandatory, block the dependent step and continue independent work.
    question. Use `dispatch --role observer` if the saved Observer
    runtime is Claude Code. A fresh Claude dispatch from a blocked run requires
    an explicit delivery role. At the limit, stop blocked. A materially changed
-   assignment requires an explicit recorded reason to reset the budget. Observer
-   advice never resets it. Repair, reconcile, recheck and obtain a new verifier.
+   assignment can reset its own budget within the run ceiling. Observer advice
+   never resets it. Repair, reconcile, recheck and obtain a new verifier.
 7. `complete` validates candidate, inputs, required checks, output/report hashes
-   and the verifier verdict. If blocked, preserve the evidence and inspect
-   the recorded blocker and derived guidance. `checkpoint --phase cancelled` records cancellation;
-   reconcile any surviving worker before replacement work. Include the old run
+   and the verifier verdict. Outstanding blockers prevent completion. Preserve
+   the evidence, inspect the recorded blockers and guidance, and clear the list
+   after resolution. `checkpoint --phase cancelled` records cancellation.
+   Reconcile any surviving worker before replacement work. Include the old run
    ID and reason for replacement in the new run's assignment. For changed
    role choices, resolve a new selection and pass it to `start --role-settings`.
    Keep an OpenSpec change active across bounded runs and sync/archive only
@@ -134,11 +136,13 @@ mandatory, block the dependent step and continue independent work.
    [landing and cleanup recipe](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
    Stop after the applicable delivery steps.
 
-When pausing a run, checkpoint completed work and blockers. A fresh
-Coordinator reads its pinned role, runs `resume` in the worktree, and reads the
+When pausing a run, checkpoint completed work and set the current list with
+repeated `--blocker` flags. `--clear-blockers` is a separate operation. Pausing
+and clearing alone preserve the current phase, attempt, repair counts and
+evidence. A fresh Coordinator reads its pinned role, runs `resume` in the worktree, and reads the
 handoff, applicable instructions and canonical documents. The helper derives
 the next action from recorded progress and observations. Register a takeover
-from another chat with `checkpoint --session-role coordinator` and a reason.
+from another chat with `checkpoint --session-role coordinator`.
 The Coordinator must not automatically replay commands or trust stale
 completion. `run.json` is the sole operational authority. `handoff.md` is a
 regenerated view. Checks are trusted local commands, not a security sandbox.

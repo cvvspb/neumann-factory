@@ -1,9 +1,9 @@
 ## 1. Simplify checkpoints
 
-- [ ] 1.1 Integrate derived next actions, make reasons optional, generate useful history and retain explanations when supplied.
-- [ ] 1.2 Derive blocked status consistently. Preserve recovery, cancellation, evidence and repair safeguards.
-- [ ] 1.3 Update affected callers, documentation, instructions, workflow, tracing and fixtures.
-- [ ] 1.4 Cover both phases, invalid combinations, automated blockers, attempted completion with a blocker, clean recovery, derived guidance and history.
+- [x] 1.1 Integrate derived next actions, make reasons optional, generate useful history and retain explanations when supplied.
+- [x] 1.2 Derive blocked status consistently. Preserve recovery, cancellation, evidence and repair safeguards.
+- [x] 1.3 Update affected callers, documentation, instructions, workflow, tracing and fixtures.
+- [x] 1.4 Cover both phases, invalid combinations, automated blockers, attempted completion with a blocker, clean recovery, derived guidance and history.
 
 ## 2. Verification
 

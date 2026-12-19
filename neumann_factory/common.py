@@ -12,6 +12,7 @@ import uuid
 
 FACTORY_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_IDENTITY_ENV = ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
+TERMINAL = {"complete", "cancelled"}
 
 
 class Refused(Exception):
@@ -21,6 +22,10 @@ class Refused(Exception):
 def require(condition, message):
     if not condition:
         raise Refused(message)
+
+
+def is_blocked(state):
+    return state["phase"] not in TERMINAL and bool(state["blockers"])
 
 
 def now():

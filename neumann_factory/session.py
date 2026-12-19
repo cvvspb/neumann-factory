@@ -129,7 +129,7 @@ def require_current_coordinator(state):
         return
     require(not different, f"Active run {state['run_id']} records a different Coordinator. "
             "Inspect the handoff with resume, then explicitly take over with "
-            "checkpoint --session-role coordinator --reason REASON.")
+            "checkpoint --session-role coordinator.")
 
 
 def _import_session(run, state, args):

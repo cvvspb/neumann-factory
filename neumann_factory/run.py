@@ -8,7 +8,7 @@ from pathlib import Path
 import uuid
 
 from . import role, session
-from .common import Refused, atomic, digest, intact, local, now, read_json, require, slug
+from .common import TERMINAL, Refused, atomic, digest, intact, is_blocked, local, now, read_json, require, slug
 from .evidence import Evidence, has_unfinished_checks
 from .project import (
     MAX_RUN_REPAIRS, read_candidate, read_change_inputs, read_inputs, read_pinned_helper,
@@ -17,15 +17,14 @@ from .project import (
 )
 from .tracing import observe_run
 
-TERMINAL = {"complete", "cancelled"}
-PHASES = {"building", "verifying", "blocked", "complete", "cancelled"}
+PHASES = {"building", "verifying", *TERMINAL}
 REPAIR_LIMIT_BLOCKER = "Repair budget exhausted; a human scope decision is needed."
 
 
 @dataclass(frozen=True, kw_only=True)
 class Checkpoint:
     """Changes requested together in one Coordinator checkpoint."""
-    reason: str
+    reason: str | None = None
     phase: str | None = None
     blocker: list[str] | None = None
     clear_blockers: bool = False
@@ -79,6 +78,8 @@ def load_run(root, run_id):
     phase = state.get("phase")
     require(isinstance(phase, str) and phase in PHASES
             and isinstance(state.get("project_id"), str) and state["project_id"]
+            and isinstance(state.get("blockers"), list)
+            and all(isinstance(blocker, str) and blocker.strip() for blocker in state["blockers"])
             and all(isinstance(state.get(key), list)
                     and all(isinstance(item, dict) and field in item for item in state[key])
                     for key, field in (("checks", "outcome"), ("sessions", "role"), ("assignments", "id")))
@@ -151,6 +152,10 @@ def dispatch_session(project, args):
 
 def _configured_check_ids(config):
     return sorted(check["id"] for check in config["checks"])
+
+
+def _with_context(description, reason):
+    return f"{description} Coordinator note — {reason}" if reason else description
 
 
 def _read_assignment(source):
@@ -239,34 +244,59 @@ class Run:
             session.require_current_coordinator(state)
         if args.phase != "cancelled" and args.session_role != "coordinator":
             session.require_coordinator_session(run, state)
+        require(args.blocker is None or not args.clear_blockers, "--blocker and --clear-blockers are mutually exclusive.")
+        require(args.blocker is None or (args.blocker and all(blocker.strip() for blocker in args.blocker)),
+                "Each --blocker must be nonempty.")
         require(not (args.repair and args.new_assignment), "Repair and new assignment are separate checkpoints.")
         require(args.accepted_revision is None or args.reconcile, "Updating the accepted revision needs --reconcile.")
-        if args.phase == "cancelled" and has_unfinished_checks(state):
-            require(args.ack_stopped, "Cancellation has unfinished checks. Confirm workers and descendants stopped, "
-                    "then pass --ack-stopped; replacement work must not overlap them.")
-            self.evidence.mark_unfinished_interrupted()
-            self.evidence.invalidate(args.reason)
-        if args.reconcile:
-            self._reconcile(args)
-        elif args.phase != "cancelled":
+        unfinished = has_unfinished_checks(state)
+        if unfinished:
+            require(args.reconcile or args.phase == "cancelled", "Unfinished checks require explicit reconciliation.")
+            require(args.ack_stopped, "Unfinished checks: confirm workers and descendants stopped, then pass "
+                    "--ack-stopped; never replay automatically.")
+        if not args.reconcile and args.phase != "cancelled":
             problems = self._find_mismatches()
             require(not problems, "; ".join(problems) + " Use checkpoint --reconcile.")
-            require(not has_unfinished_checks(state), "Unfinished checks require explicit reconciliation.")
+        reconciliation = self._read_reconciliation(args) if args.reconcile else None
         if args.repair or args.new_assignment:
-            self._advance_assignment(args)
-        self._update_progress(args)
+            self._require_repair_budget(args)
+
+        activities = []
+        if unfinished:
+            self.evidence.mark_unfinished_interrupted()
+            activities.append("Acknowledged stopped workers and marked unfinished checks interrupted.")
+        if reconciliation:
+            activities.append(self._reconcile(*reconciliation, reason=args.reason))
+        if args.repair or args.new_assignment:
+            activities.append(self._advance_assignment(args))
+        prior_verifier = state["active_verifier"]
+        if activities:
+            if self.evidence.invalidate(_with_context(" ".join(activities), args.reason)):
+                activities.append("Invalidated earlier checks.")
+        self._update_progress(args, activities)
+
+        report_count = len(state["reports"])
         imported, problem = session.record_launch(run, state, args)
         problem = self.evidence.record_return(args, imported, problem)
-        next_action = self._save("checkpoint", args.reason)
-        result = {"phase": state["phase"], "next_action": next_action, "run_id": state["run_id"]}
+        if imported:
+            action = "Imported the captured" if args.session_capture else "Recorded the"
+            activities.append(f"{action} {imported['role']} session {imported['session_id']}.")
+        if len(state["reports"]) > report_count:
+            activities.append(f"Recorded the {state['reports'][-1]['kind']} report.")
+        if problem:
+            activities.append(problem + (" Skipped the report." if args.report else ""))
+        if prior_verifier and prior_verifier != state["active_verifier"]:
+            activities.append("Superseded the previous Verifier report.")
+        next_action = self._save("checkpoint", _with_context(
+            " ".join(activities) or "Checkpointed current progress.", args.reason))
+        result = {"phase": state["phase"], "blocked": is_blocked(state),
+                  "next_action": next_action, "run_id": state["run_id"]}
         if problem:
             result.update(exit_code=2, session_problem=problem)
         return result
 
-    def _reconcile(self, args):
+    def _read_reconciliation(self, args):
         root, framework, run, state = self.root, self.framework, self.directory, self._state
-        require(not has_unfinished_checks(state) or args.ack_stopped,
-                "Unfinished checks: confirm worker/process status and pass --ack-stopped; never replay automatically.")
         agreement = state
         if args.accepted_revision is not None:
             revision = resolve_commit(root, args.accepted_revision)
@@ -274,25 +304,46 @@ class Run:
         config, entries, fingerprint = read_inputs(root, framework, agreement, state["framework_revision"])
         require(config["project_id"] == state["project_id"], "Stable project ID cannot change within a run.")
         require(all(intact(run, a) for a in state["assignments"]), "Assignment changed; preserve and inspect it.")
-        self.evidence.mark_unfinished_interrupted()
-        self.evidence.invalidate(args.reason)
-        if agreement.get("accepted_revision") != state.get("accepted_revision"):
+        updates = dict(config=config, accepted_input_fingerprint=fingerprint,
+                       candidate=read_candidate(root), required_check_ids=_configured_check_ids(config))
+        if args.accepted_revision is not None:
+            updates["accepted_revision"] = agreement["accepted_revision"]
+        return updates, entries
+
+    def _reconcile(self, updates, entries, *, reason):
+        run, state = self.directory, self._state
+        activities = ["Reconciled the candidate and accepted inputs."]
+        for key, description in (("candidate", "The candidate changed."),
+                                 ("config", "The project configuration changed."),
+                                 ("required_check_ids", "The required check set changed."),
+                                 ("accepted_input_fingerprint", "The accepted input fingerprint changed.")):
+            if updates[key] != state[key]:
+                activities.append(description)
+        revision = updates.get("accepted_revision")
+        if revision is not None and revision != state.get("accepted_revision"):
+            previous_revision = state.get("accepted_revision") or "an unpinned agreement"
+            revised_agreement = f"Revised the accepted agreement from {previous_revision} to {revision}."
             state.setdefault("previous_agreements", []).append({
                 "accepted_revision": state.get("accepted_revision"),
                 "accepted_input_fingerprint": state["accepted_input_fingerprint"],
                 "files": [item for item in state["inputs"] if item["role"] in {"change", "binding"}],
-                "superseded_at": now(), "reason": args.reason,
+                "superseded_at": now(), "reason": _with_context(revised_agreement, reason),
             })
-            state["accepted_revision"] = agreement["accepted_revision"]
-        state.update(config=config, inputs=save_snapshot(run, entries), accepted_input_fingerprint=fingerprint,
-                     candidate=read_candidate(root), required_check_ids=_configured_check_ids(config))
+            activities.append(revised_agreement)
+        state.update(updates, inputs=save_snapshot(run, entries))
+        return " ".join(activities)
+
+    def _require_repair_budget(self, args):
+        state = self._state
+        if self._repair_budget_exhausted(same_assignment=args.repair):
+            if REPAIR_LIMIT_BLOCKER not in state["blockers"]:
+                state["blockers"].append(REPAIR_LIMIT_BLOCKER)
+            action = "Repair refused" if args.repair else "New assignment refused"
+            self._save("repair-limit", _with_context(f"{action}. {REPAIR_LIMIT_BLOCKER}", args.reason))
+            raise Refused("Repair budget exhausted; run is blocked.")
 
     def _advance_assignment(self, args):
         run, state = self.directory, self._state
-        if self._repair_budget_exhausted(same_assignment=args.repair):
-            state.update(phase="blocked", blockers=[REPAIR_LIMIT_BLOCKER])
-            self._save("repair-limit", args.reason)
-            raise Refused("Repair budget exhausted; run is blocked.")
         if args.new_assignment:
             assignment = _read_assignment(args.new_assignment)
             new_hash = digest(assignment)
@@ -300,29 +351,39 @@ class Run:
                     "Renaming the same assignment cannot reset its budget.")
             state["assignments"].append(_save_assignment(run, assignment, len(state["assignments"]) + 1))
         else:
-            require(state["phase"] in {"verifying", "blocked"}, "Repairs follow verification or a blocked result.")
+            require(state["phase"] == "verifying" or is_blocked(state), "Repairs follow verification or a blocked result.")
             state["assignments"][-1]["repairs"] += 1
             state["assignments"][-1]["attempt"] += 1
         state["run_repairs"] += 1
-        self.evidence.invalidate(args.reason)
         state["phase"] = "building"
+        current = state["assignments"][-1]
+        if args.new_assignment:
+            return f"Started new assignment {current['id']} in building."
+        return f"Started repair attempt {current['attempt']} for assignment {current['id']} in building."
 
     def _repair_budget_exhausted(self, *, same_assignment):
         state = self._state
         return (state["run_repairs"] >= MAX_RUN_REPAIRS
                 or (same_assignment and state["assignments"][-1]["repairs"] >= state["repair_limit"]))
 
-    def _update_progress(self, args):
+    def _update_progress(self, args, activities):
         state = self._state
         if args.phase:
-            allowed = {"building": {"verifying", "blocked", "cancelled"},
-                       "verifying": {"blocked", "cancelled"}, "blocked": {"verifying", "cancelled"}}
+            allowed = {"building": {"verifying", "cancelled"}, "verifying": {"cancelled"}}
             require(args.phase == state["phase"] or args.phase in allowed.get(state["phase"], set()),
                     "Invalid phase transition; returning to building requires --repair or a materially new assignment.")
+            if args.phase == "cancelled":
+                activities.append("Cancelled the run.")
+            elif args.phase == state["phase"]:
+                activities.append(f"Kept the {args.phase} phase.")
+            else:
+                activities.append(f"Entered {args.phase}.")
             state["phase"] = args.phase
         if args.blocker is not None:
             state["blockers"] = args.blocker
+            activities.append(f"Set the outstanding blocker list ({len(args.blocker)}).")
         if args.clear_blockers:
+            activities.append(f"Cleared the outstanding blocker list ({len(state['blockers'])}).")
             state["blockers"] = []
 
     def execute_check(self, check_id: str):
@@ -331,6 +392,7 @@ class Run:
         session.require_current_coordinator(state)
         session.require_coordinator_session(run, state)
         require(state["phase"] in {"building", "verifying"}, "Checks require building or verifying phase.")
+        require(not is_blocked(state), "Checks cannot run while blockers are outstanding. Resolve and clear the blockers first.")
         problems = self._find_mismatches()
         require(not problems, "; ".join(problems) + " Use checkpoint --reconcile.")
         require(not has_unfinished_checks(state),
@@ -353,13 +415,14 @@ class Run:
         state = self._state
         session.require_current_coordinator(state)
         require(state["phase"] == "verifying", "Completion requires the verifying phase.")
+        require(not is_blocked(state), "Completion requires resolving and clearing outstanding blockers.")
         try:
             report_id = self._verify_completion()
         except Refused as error:
-            state.update(phase="blocked", blockers=[str(error)])
+            state["blockers"].append(str(error))
             self._save("completion-blocked", str(error))
             raise
-        state.update(phase="complete", blockers=[])
+        state["phase"] = "complete"
         self._save("complete", "Current candidate, accepted inputs, required checks and verifier hashes agree.")
         return {"run_id": state["run_id"], "phase": "complete", "candidate_commit": state["candidate"]["commit"],
                 "verifier_report": report_id}
@@ -372,7 +435,7 @@ class Run:
         unfinished = self.evidence.list_unfinished_checks()
         next_action = self._derive_next_action(problems, unfinished)
         self._write_handoff(next_action, problems)
-        return {"run_id": state["run_id"], "phase": state["phase"], "change": state["change"],
+        return {"run_id": state["run_id"], "phase": state["phase"], "blocked": is_blocked(state), "change": state["change"],
                 "candidate": candidate, "mismatches": problems,
                 "role_settings": state.get("role_settings"),
                 "unfinished_check_ids": unfinished,
@@ -406,7 +469,7 @@ class Run:
         problems = []
         # Start and successful checkpoints just read or reconciled the inputs and candidate.
         # A command can change either, and a refused completion may have detected drift.
-        if event in {"check-finished", "completion-blocked"}:
+        if event in {"check-finished", "completion-blocked", "repair-limit"}:
             try:
                 problems = self._find_mismatches()
             except (OSError, Refused) as error:
@@ -430,11 +493,11 @@ class Run:
             return ("Inspect unfinished workers; confirm they stopped before checkpoint --reconcile --ack-stopped. "
                     "Do not replay commands.")
         if mismatches:
-            return ("Inspect mismatches and resolve them before continuing. Use checkpoint --reconcile with a reason "
+            return ("Inspect mismatches and resolve them before continuing. Use checkpoint --reconcile "
                     "to record approved changes, then obtain fresh checks and verification as needed.")
-        if state["phase"] == "blocked" and REPAIR_LIMIT_BLOCKER in state["blockers"]:
+        if REPAIR_LIMIT_BLOCKER in state["blockers"] and self._repair_budget_exhausted(same_assignment=True):
             return "Stop repairs. Review evidence and decide whether to end or materially rescope the work."
-        if state["blockers"] or state["phase"] == "blocked":
+        if is_blocked(state):
             return "Inspect the blockers and decide how to resolve them before continuing delivery."
         try:
             session.require_current_coordinator(state)
@@ -493,7 +556,9 @@ class Run:
             assignment_text = "Saved assignment unavailable. Restore the original assignment before dispatch."
         rows = ["# Generated handoff — edits are overwritten", "", "run.json is authoritative operational state.", "",
                 "Run: " + state["run_id"] + " · project: " + state["project_id"],
-                "Phase: " + state["phase"], "Accepted change: " + state["change"],
+                "Phase: " + state["phase"],
+                *(["Status: blocked"] if is_blocked(state) else []),
+                "Accepted change: " + state["change"],
                 *(["Accepted project revision: " + state["accepted_revision"]] if state.get("accepted_revision") else []),
                 *["Additional binding file: " + path for path in state.get("binding_files", [])],
                 "Candidate: " + state["candidate"]["commit"],
