@@ -129,9 +129,9 @@ Factory revision and ensure only run storage is ignored by its added rule.
 
 The Factory SHALL require only a nonempty flat `documents` list of canonical
 project-relative files and a nonempty `checks` list of named argument arrays
-for attachment. It SHALL retain document and configuration integrity checks,
-optional role overrides and the optional repair limit, which defaults to two.
-Project configuration SHALL no longer require or define `execution_scope`.
+for attachment. It SHALL retain document and configuration integrity checks
+and optional role overrides. Project configuration SHALL no longer define
+`execution_scope` or the per-assignment `repair_limit` option.
 
 #### Scenario: Snapshot the supplied files
 
@@ -149,6 +149,11 @@ Project configuration SHALL no longer require or define `execution_scope`.
 
 - **WHEN** documents are grouped, empty, missing or outside the project, or checks are empty, duplicated, malformed or use invalid overrides
 - **THEN** the Factory refuses the configuration before creating an attachment or accepting a run
+
+#### Scenario: Remove a per-assignment setting
+
+- **WHEN** the project supplies the obsolete `repair_limit` setting for a new attachment or run
+- **THEN** the helper tells the caller to remove the setting before proceeding and never interprets it as a run-wide limit
 
 ### Requirement: Generate run identity and the first action
 
@@ -401,3 +406,36 @@ available recovery steps without a mutable manual blocker list.
 - **WHEN** a replacement Coordinator requests `resume --takeover` on the active run
 - **THEN** the Factory records the new available identity, keeps existing selections, history and evidence, and protects against known displaced Coordinators
 - **AND** ordinary resume cannot transfer ownership or trigger retries
+
+### Requirement: Count repairs across the entire run
+
+The Factory SHALL allow up to ten repairs per run across all assignments.
+Each successful repair SHALL consume exactly one repair. A revised assignment
+SHALL retain the run total and receive a distinct assignment identity. A run
+SHALL keep its counter through integration, inspection and Coordinator takeover.
+Existing verification safeguards and the need for fresh evidence after repair
+SHALL continue to apply.
+
+#### Scenario: Continue the same assignment
+
+- **WHEN** the Coordinator starts a run and later makes three eligible repairs to the same assignment
+- **THEN** the fourth attempt is available and the handoff shows three of ten repairs used
+- **AND** the Coordinator needs no replacement brief to continue
+
+#### Scenario: Revise the brief within the same agreement
+
+- **WHEN** a run has used three repairs and the Coordinator supplies a materially revised assignment with `repair --assignment FILE`
+- **THEN** the new assignment starts at attempt one with four of ten repairs used across the run
+- **AND** superseded evidence remains inspectable and cannot satisfy the new attempt
+
+#### Scenario: Preserve the count during recovery
+
+- **WHEN** the Coordinator retries checks on the same candidate, inspects the run, takes over or submits a rejected repair request
+- **THEN** the repair count stays unchanged
+
+#### Scenario: Finish the final attempt or stop for a scope decision
+
+- **WHEN** the Coordinator has used ten repairs
+- **THEN** either form of another repair is refused without starting a new attempt
+- **AND** the current attempt can still be integrated, verified and completed if eligible
+- **AND** inspection and cancellation remain available and the Coordinator needs a human scope decision before replacement work

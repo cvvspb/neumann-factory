@@ -6,5 +6,5 @@
 
 ## 2. Verify delivery
 
-- [ ] 2.1 Capture all project checks, including the unit suite and strict OpenSpec validation, on the committed candidate.
-- [ ] 2.2 Obtain fresh independent verification before completion and follow the shared archive and landing procedure.
+- [x] 2.1 Capture all project checks, including the unit suite and strict OpenSpec validation, on the committed candidate.
+- [x] 2.2 Obtain fresh independent verification before completion and follow the shared archive and landing procedure.
