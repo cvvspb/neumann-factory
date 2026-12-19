@@ -20,7 +20,7 @@ def retry_trace(project, run, args):
     spec.loader.exec_module(adapter)
     if args.nest_dispatch:
         return adapter.nest_dispatch(project, run, args.nest_dispatch)
-    return adapter.publish_saved_capture(args)
+    return adapter.publish_saved_capture(project, args)
 
 
 def select_worker_plugin(project, run, args):

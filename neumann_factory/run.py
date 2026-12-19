@@ -183,7 +183,7 @@ class Run:
         run = local(root, ".agent/runs/" + run_id)
         run.mkdir()
         state = {"format_version": 1, "run_id": run_id, "project_id": config["project_id"],
-                 **agreement, "change_id": args.change_id or args.change,
+                 **agreement,
                  "checkout_root": str(root), "created_at": now(), "updated_at": now(),
                  "framework_revision": revision, "accepted_input_fingerprint": fingerprint,
                  "inputs": save_snapshot(run, entries), "config": config, "required_check_ids": required,

@@ -49,7 +49,7 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
 
 ## Deferred work
 
-These are triggers for reconsideration, not a roadmap to implement after v0.2.
+Revisit each item when its trigger applies.
 
 | Addition | Reconsider only when |
 | --- | --- |

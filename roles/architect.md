@@ -1,4 +1,4 @@
-# Architect · v0.2
+# Architect
 
 Help the engineer decide where refactoring would make a system easier to
 understand and change. Start directly in the target repository. No prior

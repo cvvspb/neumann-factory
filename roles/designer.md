@@ -1,4 +1,4 @@
-# Designer · v0.2
+# Designer
 
 On direct entry, dispatch or fresh-session resume, read your base skill
 [grilling](../skills/grilling/SKILL.md) before starting the interview or project

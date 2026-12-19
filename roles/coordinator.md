@@ -1,4 +1,4 @@
-# Coordinator · v0.2
+# Coordinator
 
 Base skills: none. Conditional skills: none. Read an additional skill when
 your current task calls for it and the assignment names it for your role.
@@ -54,8 +54,9 @@ that an unfinished worker died or repeat a stateful action automatically.
 
 Read each role's saved runtime, model and effort from `run.json` before dispatch.
 For Codex, apply the selection using the host's per-session controls or the
-native CLI. For Claude Code, select the role with
-`python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" --role ROLE`.
+native CLI. For Claude Code, run
+`python3 "$FACTORY/neumann-factory" launch --run "$RUN" --role ROLE` in the
+feature worktree. From elsewhere, put `--project "$PROJECT"` before `launch`.
 The command uses the pinned role and applies its saved model and effort.
 For the Verifier, use `--role verifier` with a focused review brief and the
 needed read permissions. Import the completed `invocation.json` in a separate

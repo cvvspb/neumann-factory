@@ -1,4 +1,4 @@
-# One bounded change · v0.2
+# One bounded change
 
 For a vague idea, begin in a Designer chat with [the Designer role](../roles/designer.md).
 Explore the current project. If existing behaviour answers the question, show
@@ -42,8 +42,8 @@ mandatory, block the dependent step and continue independent work.
    Attach project config in the feature worktree if needed, with document
    references and named argument-array checks with finite timeouts. Commit the
    attachment separately from unrelated work. Use a clean fixture when unrelated
-   work prevents an honest committed candidate. Start and resume in the feature
-   worktree.
+   work prevents an honest committed candidate. Start and resume from inside
+   the feature worktree or pass `--project` with its root before the command.
 2. `start` a run with the primary `--change`, assignment, exclusions and next
    action. Supply the accepted project commit via `--accepted-revision` and each
    additional binding path via `--binding-file`. The helper checks the selected

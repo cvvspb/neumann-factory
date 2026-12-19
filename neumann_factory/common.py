@@ -59,9 +59,11 @@ def git(root, *args, ok=True):
 
 
 def checkout(path):
-    root = Path(path).resolve(strict=True)
-    top = Path(git(root, "rev-parse", "--show-toplevel").stdout.decode().strip()).resolve()
-    require(root == top, "--project/--framework must name the Git checkout root.")
+    """Discover the current worktree or verify an explicitly named root."""
+    start = Path.cwd() if path is None else Path(path).resolve(strict=True)
+    output = git(start, "rev-parse", "--show-toplevel").stdout
+    root = Path(os.fsdecode(output.removesuffix(b"\n"))).resolve()
+    require(path is None or start == root, f"Expected a Git checkout root: {start}")
     return root
 
 

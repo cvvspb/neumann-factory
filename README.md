@@ -1,4 +1,4 @@
-# Neumann Factory v0.2
+# Neumann Factory
 
 Neumann Factory is a local framework for taking a software change from an idea
 to working code with the coding agent you already use. You agree what success
@@ -85,6 +85,12 @@ with a question about the existing export.
 
 > Use the Explorer role from Neumann Factory at [Factory path]. Where does
 > the invoice export get its filters, and does it share the table's page limit?
+
+Set `FACTORY` to the path of the Factory checkout. From anywhere in your
+project's Git worktree, look up the Explorer settings with
+`python3 "$FACTORY/neumann-factory" role-settings --role explorer`.
+To [target another checkout](docs/OPERATING_GUIDE.md#choose-a-project),
+put `--project` and its root path before the command.
 
 For delivery, [attach your project](docs/OPERATING_GUIDE.md#attach-a-project)
 and name its documents and checks. To design a change, resolve the Designer's

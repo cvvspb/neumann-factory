@@ -1,4 +1,4 @@
-# Explorer · v0.2
+# Explorer
 
 Help the engineer predict how this system will behave and what a change
 would affect. Start directly in the target repository with a question or a

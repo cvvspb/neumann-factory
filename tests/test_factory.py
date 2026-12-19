@@ -79,9 +79,11 @@ class FactoryTests(unittest.TestCase):
         self.directory = self.root / ".agent/runs/risk"
 
     def call(self, *args, expected=0, root=None):
-        process = subprocess.run([sys.executable, str(self.framework / "neumann-factory"),
-                                  "--project", str(root or self.root), *args],
-                                 capture_output=True, text=True)
+        return self.invoke("--project", str(root or self.root), *args, expected=expected)
+
+    def invoke(self, *args, cwd=None, expected=0):
+        process = subprocess.run([sys.executable, str(self.framework / "neumann-factory"), *args],
+                                 cwd=cwd, capture_output=True, text=True)
         self.assertEqual(process.returncode, expected, process.stdout + process.stderr)
         return json.loads(process.stdout) if expected == 0 else process
 
@@ -239,6 +241,45 @@ class FactoryTests(unittest.TestCase):
         for role in STANDALONE_ROLES:
             self.assertIn(f"Helper differs from selected Factory revision {self.config['framework_ref']}",
                           self.call("role-settings", "--role", role, expected=2).stderr)
+
+    def test_project_defaults_to_current_worktree_and_explicit_root_wins(self):
+        linked = self.area / "feature"
+        git(self.root, "worktree", "add", "--detach", linked, "HEAD")
+        nested = linked / "src"
+        nested.mkdir()
+        (nested / "task.md").write_text("Build R1 from this worktree.")
+        self.invoke("start", "--run", "risk", "--change", "requirements.md",
+                    "--assignment", "task.md", "--next", "Build R1", cwd=nested)
+        state = json.loads((linked / ".agent/runs/risk/run.json").read_bytes())
+        self.assertEqual(state["checkout_root"], str(linked.resolve()))
+        self.assertEqual(state["framework_revision"], self.config["framework_ref"])
+        self.assertEqual(state["change"], "requirements.md")
+        self.assertNotIn("change_id", state)
+        self.assertFalse(self.directory.exists())
+
+        self.start()
+        resume = ("resume", "--run", "risk")
+        self.assertEqual(self.invoke(*resume, cwd=linked)["phase"], "ready")
+        self.assertEqual(self.invoke("--project", str(self.root), *resume, cwd=nested)["phase"], "verifying")
+
+    def test_project_refuses_missing_checkout_and_explicit_subdirectory(self):
+        attach = ("init", "--config", str(self.config_path))
+        self.invoke(*attach, cwd=self.area, expected=2)
+        self.assertFalse((self.area / ".agent").exists())
+        nested = self.root / "src"
+        nested.mkdir()
+        result = self.invoke("--project", str(nested), *attach, cwd=self.root, expected=2)
+        self.assertIn("Git checkout root", result.stderr)
+        self.assertFalse((nested / ".agent").exists())
+
+    def test_cli_rejects_removed_options(self):
+        start = ("start", "--change", "requirements.md", "--assignment", str(self.assignment), "--next", "Build")
+        for args in (("--version", "role-settings"), ("--framework=" + str(self.framework), "role-settings"),
+                     (*start, "--change-id", "extra")):
+            with self.subTest(args=args):
+                result = self.invoke(*args, cwd=self.root, expected=2)
+                self.assertIn("unrecognized arguments", result.stderr)
+        self.assertFalse((self.root / ".agent/runs").exists())
 
     def test_factory_exposes_launch_under_isolated_python(self):
         for args in ((), ("--project", str(self.root), "launch")):
@@ -640,6 +681,23 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(replacement["role_settings"]["builder"]["model"], "gpt-6.2-astra")
         self.assertEqual(self.state()["run_repairs"], 1)
         self.assertEqual(self.state()["role_settings"], saved)
+
+    def test_launch_from_subdirectory_uses_relative_brief_and_dispatches_at_project_root(self):
+        self.start()
+        nested = self.root / "src"
+        nested.mkdir()
+        brief = nested / "review.md"
+        brief.write_text("Review R1 against the accepted change.\n")
+        self.fixture_executable("claude")
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_FIXTURE_EXIT": "0"}):
+            record = self.invoke("launch", "--run", "risk", "--local-only", "--brief", brief.name, cwd=nested)
+        capture = Path(record["capture_directory"])
+        self.assertEqual(capture.parent, self.directory.resolve() / "artifacts")
+        self.assertEqual(record["project_root"], str(self.root.resolve()))
+        self.assertTrue((capture / record["prompt"]).read_bytes().endswith(brief.read_bytes()))
+        dispatch = json.loads((capture / record["events"]).read_text().splitlines()[0])
+        self.assertEqual(dispatch["launcher_cwd"], str(nested.resolve()))
 
     def test_launch_uses_saved_settings_while_the_coordinator_holds_the_checkout_lock(self):
         settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
@@ -1089,8 +1147,9 @@ class FactoryTests(unittest.TestCase):
                     self.assertEqual(worker["outputs"]["usage"], {"input_tokens": 42})
                     self.assertEqual(summary["langsmith"]["status"], "submitted")
                     publish = [*export_args, "--publish-session", worker["id"]]
-                    retry = self.dispatch(*publish, expected=0, cwd=self.framework, env=env)
-                    self.assertEqual(json.loads(retry.stdout)["langsmith"], summary["langsmith"])
+                    with patch.dict(os.environ, env):
+                        retry = self.invoke("launch", "--run", "risk", *publish, cwd=directory)
+                    self.assertEqual(retry["langsmith"], summary["langsmith"])
                     receipt_path = directory / "langsmith.json"
                     legacy = dict(summary["langsmith"])
                     del legacy["activity_spans_version"]
@@ -1469,6 +1528,14 @@ class FactoryTests(unittest.TestCase):
         summary = json.loads(result.stdout)
         self.assertTrue(summary["langsmith_native_plugin"])
         self.assertEqual(summary["langsmith"]["status"], "submitted")
+
+        nested = self.root / "src"
+        override = nested / "native"
+        shutil.copytree(plugin, override)
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_NATIVE_PLUGIN": str(override.resolve()), "FACTORY_FIXTURE_EXIT": "0"}):
+            explicit = self.invoke("launch", "--run", "risk", "--langsmith-native-plugin", "native", cwd=nested)
+        self.assertTrue(explicit["langsmith_native_plugin"])
 
     def test_one_active_run_cancellation_and_no_fake_complete_transition(self):
         self.start()

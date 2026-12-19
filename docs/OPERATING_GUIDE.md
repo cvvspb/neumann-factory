@@ -1,4 +1,4 @@
-# Neumann Factory v0.2 operating guide
+# Neumann Factory operating guide
 
 `neumann-factory` coordinates local software changes across projects. Project requirements, decisions and lessons stay
 in their authoritative documents; `.agent/project.json` only references them.
@@ -9,15 +9,33 @@ The Python helper uses the standard library. Use an installed agent runtime to
 launch fresh workers. Factory contributors use a project-local OpenSpec CLI for
 substantive changes. [Contributor setup and strict validation](OPENSPEC.md)
 
-## Explore an existing project
+## Choose a project
 
-Open [Explorer](../roles/explorer.md) for orientation, a focused question or
-a return to an earlier discussion. Set `FACTORY` and `PROJECT` to the absolute
-paths of the Factory and target Git checkouts. Resolve the launch before
-opening a fresh chat.
+Set `FACTORY` to the absolute path of the Factory checkout. The executable
+loads the helper from that installation and checks it against the selected
+Git revision. Run commands anywhere inside the target project's Git worktree.
+Git supplies its root, including when you work in a linked worktree.
+
+To target a different checkout or run from outside Git, set `PROJECT` to the
+checkout root and put `--project "$PROJECT"` before the command.
 
 ```sh
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings --role explorer
+```
+
+The helper refuses an explicit subdirectory or a missing worktree before
+creating project files. Project paths such as `--change` and `--binding-file`
+are relative to the selected root. Relative paths to files you supply, such
+as `--assignment` and `--brief`, start in the directory where you run the command.
+
+## Explore an existing project
+
+Open [Explorer](../roles/explorer.md) for orientation, a focused question or
+a return to an earlier discussion. [Choose a project](#choose-a-project) and
+resolve the launch from its worktree before opening a fresh chat.
+
+```sh
+python3 "$FACTORY/neumann-factory" role-settings --role explorer
 ```
 
 By default, this read-only lookup uses the attached project's pin or the
@@ -27,7 +45,7 @@ Use a selected revision that supports Explorer and keep the helper, role
 and skills at the returned `framework_revision`.
 
 Apply `role_settings.explorer` with the host's controls or pass `argv` to the
-selected runtime. Start in `PROJECT`. Substitute the Factory path, revision
+selected runtime. Start in the project. Substitute the Factory path, revision
 and resolved settings in this example.
 
 > Use roles/explorer.md from Neumann Factory at [Factory path], revision
@@ -46,12 +64,12 @@ Explorer opens independently of delivery. Omit `--run` and
 
 ## Review modules and interfaces
 
-Open [Architect](../roles/architect.md) directly in the project. Set
-`FACTORY` and `PROJECT` to the absolute checkout paths, then resolve the
+Open [Architect](../roles/architect.md) directly in the project. From the
+[project worktree](#choose-a-project), resolve the
 [launch settings](#choose-role-settings-before-launch).
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings --role architect
+python3 "$FACTORY/neumann-factory" role-settings --role architect
 ```
 
 For an attached project pinned to a revision without Architect, the
@@ -148,13 +166,13 @@ Fields inherit only from entries for the selected runtime. When switching a
 runtime, give the caller override a concrete model ID and any required effort
 that its runtime cannot inherit.
 
-Resolve a Designer or Coordinator before opening the chat. Set `OVERRIDES` to
-the absolute path of the caller override file when using one. Redirect the
-Coordinator selection to an absolute path you can pass to the chat.
+Resolve a Designer or Coordinator from the project worktree before opening
+the chat. When using an override file, set `OVERRIDES` to its absolute path.
+Redirect the Coordinator selection to an absolute path you can pass to the chat.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings --role designer
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings \
+python3 "$FACTORY/neumann-factory" role-settings --role designer
+python3 "$FACTORY/neumann-factory" role-settings \
   --role coordinator --overrides "$OVERRIDES" > "$SELECTION"
 ```
 
@@ -298,12 +316,13 @@ and source paths that matter to the next role.
 
 ## Attach a project
 
-Set `FACTORY` to this checkout and `PROJECT` to the target Git checkout root.
-Copy `templates/project.json` somewhere convenient, replace the project ID,
-document paths, checks and execution boundaries, then run:
+Set `FACTORY` to the absolute path of the Factory checkout. Copy
+`$FACTORY/templates/project.json` somewhere convenient and replace the
+project ID, document paths, checks and execution boundaries. Run the
+following command in the target Git worktree.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" init \
+python3 "$FACTORY/neumann-factory" init \
   --config /path/to/project-config.json --ref HEAD
 ```
 
@@ -618,13 +637,15 @@ temporary text file. `start` copies it into ignored run storage.
 
 For a Designer handoff, set `PROJECT` to the absolute feature worktree path from
 the opening. For direct entry, set it to the supplied or newly created dedicated
-feature worktree. Confirm the feature branch. Pass the accepted **project
-commit** and exact project-relative paths to `start`. This OpenSpec example
+feature worktree. Run the following commands there after confirming the branch.
+The primary `--change` path identifies the agreement. Pass the accepted
+**project commit** and exact project-relative paths to `start`. This OpenSpec example
 selects the proposal, behavioural delta and binding design file.
 
 ```sh
+cd "$PROJECT"
 CHANGE=openspec/changes/my-change
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" start --run change-001 \
+python3 "$FACTORY/neumann-factory" start --run change-001 \
   --change "$CHANGE/proposal.md" --binding-file "$CHANGE/specs/example/spec.md" \
   --binding-file "$CHANGE/design.md" --accepted-revision "$ACCEPTED_PROJECT_COMMIT" \
   --assignment /path/to/assignment.md --next 'Launch the Builder' \
@@ -649,7 +670,7 @@ before launch. For Claude Code, `launch` also rechecks revision-bound files
 before starting a new worker.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
+python3 "$FACTORY/neumann-factory" checkpoint --run change-001 \
   --reason 'Assignment ready for the builder' --phase building
 ```
 
@@ -665,12 +686,12 @@ checks; explicitly repeat a narrower selection and its reason if still justified
 After the builder returns, commit only the assignment files and record the return:
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" resume --run change-001
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
+python3 "$FACTORY/neumann-factory" resume --run change-001
+python3 "$FACTORY/neumann-factory" checkpoint --run change-001 \
   --reconcile --reason 'Integrated and committed the accepted assignment' \
   --report-kind builder --report /path/to/builder-return.txt --phase verifying \
   --next 'Capture required checks, then obtain a fresh verifier'
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" check --run change-001 --id unit
+python3 "$FACTORY/neumann-factory" check --run change-001 --id unit
 ```
 
 Run each required check. Commands execute as argument arrays, in the configured
@@ -686,10 +707,10 @@ It must list the latest captured evidence ID for every required check. Import th
 original report bytes, then complete:
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
+python3 "$FACTORY/neumann-factory" checkpoint --run change-001 \
   --reason 'Fresh verifier assessed this candidate and these inputs' \
   --report-kind verifier --report /path/to/verifier.json
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" complete --run change-001
+python3 "$FACTORY/neumann-factory" complete --run change-001
 ```
 
 Any subsequent check clears the active verifier. Changes to candidate, documents,
@@ -742,7 +763,7 @@ If a selected file changes, agree the revision with the user, commit the revised
 files, and explicitly name their new project commit.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
+python3 "$FACTORY/neumann-factory" checkpoint --run change-001 \
   --reconcile --accepted-revision "$REVISED_PROJECT_COMMIT" \
   --reason 'Accepted revised success example' --phase verifying
 ```
@@ -984,7 +1005,8 @@ git -C "$PROJECT" config --local neumannFactory.langsmithNativePlugin "$LANGSMIT
 ```
 
 To select native tracing for one dispatch or override the configured plugin
-path, pass the path explicitly:
+path, pass the path explicitly. A relative path starts in the directory
+where you invoke `launch`.
 
 ```sh
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \

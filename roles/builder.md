@@ -1,4 +1,4 @@
-# Builder · v0.2
+# Builder
 
 Base skills: none. Conditional skills: none. Read an additional skill when
 your current task calls for it and the assignment names it for your role.

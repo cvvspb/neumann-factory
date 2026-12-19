@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Neumann Factory v0.2: coordinate runs, launch Claude Code workers and record evidence."""
+"""Coordinate Neumann Factory runs, launch Claude Code workers and record evidence."""
 import argparse
 from dataclasses import fields
 import json
@@ -15,12 +15,10 @@ if __name__ == "__main__":
     # Always load the adjacent checkout, even under python -I or PYTHONSAFEPATH.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from neumann_factory.common import Refused, checkout
+from neumann_factory.common import FACTORY_ROOT, Refused, checkout
 from neumann_factory.project import initialize
 from neumann_factory.role import ROLE_DEFAULTS, ROLE_FIELDS, RUN_ROLES
 from neumann_factory.run import PHASES, Checkpoint, Run, launch_session, lock_checkout, lookup_role_settings
-
-VERSION = "0.2"
 
 
 def add_launch_arguments(parser):
@@ -56,13 +54,14 @@ def validate_launch(parser, args):
         parser.error("--brief applies only to a fresh dispatch.")
     if args.nest_dispatch and (args.langsmith_eu_project or args.role):
         parser.error("--nest-dispatch reuses the recorded destination and role.")
+    # The tracing adapter runs at the project root and handles ~ expansion and missing plugins.
+    if args.langsmith_native_plugin and not str(args.langsmith_native_plugin).startswith("~"):
+        args.langsmith_native_plugin = args.langsmith_native_plugin.absolute()
 
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--version", action="version", version=VERSION)
-    p.add_argument("--project", required=True)
-    p.add_argument("--framework", default=str(Path(__file__).resolve().parent))
+    p.add_argument("--project", help="Target Git checkout root (default: current worktree)")
     sub = p.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init", help="Attach references and exact ignore rule without overwriting.")
     init.add_argument("--config")
@@ -75,7 +74,6 @@ def parser():
     begin = sub.add_parser("start")
     begin.add_argument("--run")
     begin.add_argument("--change", required=True)
-    begin.add_argument("--change-id")
     begin.add_argument("--binding-file", action="append", default=[], metavar="PATH",
                        help="Additional canonical project file, repeatable. Requires --accepted-revision.")
     begin.add_argument("--accepted-revision", metavar="COMMIT",
@@ -125,8 +123,8 @@ def parser():
     return p
 
 
-def execute_record_command(args):
-    root, framework = checkout(args.project), checkout(args.framework)
+def execute_record_command(args, root):
+    framework = checkout(FACTORY_ROOT)
     if args.command == "init":
         return initialize(args, root, framework)
     if args.command == "role-settings":
@@ -154,12 +152,13 @@ def main():
     cli = parser()
     args = cli.parse_args()
     try:
+        root = checkout(args.project)
         if args.command == "launch":
             validate_launch(cli, args)
             os.umask(0o077)
             # Launch emits its own capture summary, including on interrupted workers.
-            return launch_session(checkout(args.project), args)
-        result = execute_record_command(args)
+            return launch_session(root, args)
+        result = execute_record_command(args, root)
         print(json.dumps(result, indent=2))
         return result.get("exit_code", 0)
     except (Refused, OSError, ValueError, KeyError, TypeError, IndexError) as error:

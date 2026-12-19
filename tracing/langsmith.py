@@ -21,7 +21,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(FACTORY))
 
 from neumann_factory.claude import worker_observation
-from neumann_factory.common import Refused, atomic, checkout, encoded, git, local, read_json, require, slug
+from neumann_factory.common import Refused, atomic, encoded, git, local, read_json, require, slug
 from neumann_factory.project import verify_run_storage
 from neumann_factory.run import TERMINAL, load_run
 from neumann_factory.tracing import tracing_plugin
@@ -433,8 +433,7 @@ def queue_nesting(directory, record, receipt):
         print("Could not start Codex trace nesting.", file=sys.stderr)
 
 
-def publish_saved_capture(args):
-    project = checkout(args.project)
+def publish_saved_capture(project, args):
     run, state = load_run(project, args.run)
     session_id = str(args.publish_session)
     directory = local(run, "artifacts/claude-" + session_id)

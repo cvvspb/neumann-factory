@@ -1,10 +1,10 @@
 # Maintaining Neumann Factory
 
-Neumann Factory (`neumann-factory`) v0.2 is a reusable, local, file-based coordination
-framework. Use this repository's
-local OpenSpec workflow for substantive changes. Read the accepted proposal,
-behavioural deltas and binding design choices under `openspec/changes/`.
-`docs/IMPLEMENTATION_PLAN.md` records the historical v0.2 baseline. Read it, `README.md`
+Neumann Factory (`neumann-factory`) is a reusable, local, file-based coordination
+framework. Use this repository's local OpenSpec workflow for substantive changes.
+Read the accepted proposal, behavioural deltas and binding design choices under
+`openspec/changes/`.
+`docs/IMPLEMENTATION_PLAN.md` records the historical baseline. Read it, `README.md`
 and [the operating guide](docs/OPERATING_GUIDE.md) before a substantial change.
 Contributor setup and strict validation commands are in `docs/OPENSPEC.md`.
 Consumer projects use their own conventions.

@@ -1,4 +1,4 @@
-# Advisory observer · v0.2
+# Advisory observer
 
 Base skills: none. Conditional skills: none. Read an additional skill when
 your current task calls for it and the assignment names it for your role.
