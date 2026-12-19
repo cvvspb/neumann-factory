@@ -75,6 +75,30 @@ def find_latest_session(state, role):
     return sessions[-1] if sessions else None
 
 
+def _session_key(role, session_id):
+    if role == "builder" and session_id is not None:
+        try:
+            return str(uuid.UUID(session_id.lower()))
+        except ValueError:
+            pass
+    return session_id
+
+
+def _require_current_builder(state, session_id):
+    if not session_id.strip() or session_id == "unknown":
+        return
+    assignment = state["assignments"][-1]
+    current = (assignment["id"], assignment["attempt"])
+    # Older observations without a binding could only be current if the run never advanced.
+    unbound = current if state["run_repairs"] == 0 else (None, None)
+    identity = _session_key("builder", session_id)
+    require(not any(item["role"] == "builder" and _session_key("builder", item["session_id"]) == identity
+                    and (item.get("assignment_id", unbound[0]), item.get("attempt", unbound[1])) != current
+                    for item in state["sessions"]),
+            f"Builder session {session_id} was already recorded outside the current assignment attempt. "
+            "Use the session ID of the current Builder.")
+
+
 def _find_session_problem(run, state, session):
     if session is None:
         return None
@@ -86,8 +110,10 @@ def _find_session_problem(run, state, session):
         label = f"{role} thread {thread_id}"
         related = [item for item in state["sessions"] if item["role"] == role and item.get("thread_id") == thread_id]
     elif session_id != "unknown":
+        identity = _session_key(role, session_id)
         related = [item for item in state["sessions"] if item["role"] == role
-                   and item.get("thread_id", "unknown") == "unknown" and item["session_id"] == session_id]
+                   and item.get("thread_id", "unknown") == "unknown"
+                   and _session_key(role, item["session_id"]) == identity]
     for item in related:
         # An interactive Coordinator reports observations. Captured dispatches must match their launch.
         if item.get("mismatches") and (role != "coordinator" or item.get("capture")):
@@ -169,16 +195,6 @@ def _import_session(run, state, args):
         evidence = {"launch_failure": args.launch_failure} if args.launch_failure and state.get("role_settings") else {}
         observed = get_observed_settings(args)
         observed_id = args.session_id
-        if args.session_role == "builder" and observed_id.strip() and observed_id != "unknown":
-            assignment = state["assignments"][-1]
-            current = (assignment["id"], assignment["attempt"])
-            # Older observations without a binding could only be current if the run never advanced.
-            unbound = current if state["run_repairs"] == 0 else (None, None)
-            require(not any(item["role"] == "builder" and item["session_id"] == observed_id
-                            and (item.get("assignment_id", unbound[0]), item.get("attempt", unbound[1])) != current
-                            for item in state["sessions"]),
-                    f"Builder session {observed_id} was already recorded outside the current assignment attempt. "
-                    "Use the session ID of the current Builder.")
         if args.session_role == "coordinator":
             runtime, session_id, thread_id = runtime_identity()
             if runtime and args.runtime in ("unknown", runtime) and args.session_id.lower() in (
@@ -210,18 +226,20 @@ def _resolve_producer(state, role, imported, session_id, report):
     require(session_id is None or claimed_id is None or claimed_id == session_id,
             "Verifier report session ID differs from --report-session-id.")
     producer_id = session_id or claimed_id
+    producer_key = _session_key(role, producer_id)
     sessions = _list_attempt_sessions(state, role)
     prior_mismatch = any(entry.get("mismatches") for entry in sessions[:-1])
     if imported is not None:
         imported_id = imported["session_id"]
-        require(producer_id is None or producer_id == imported_id,
+        require(producer_id is None or producer_key == _session_key(role, imported_id),
                 "Report session ID differs from the imported session.")
         require(not prior_mismatch or imported_id.strip() and imported_id != "unknown",
                 f"A {role} session reported a settings mismatch in this assignment attempt. "
                 "Import the report with a concrete --session-id or a capture from the producing session.")
         return imported
     if producer_id is not None:
-        producer = next((entry for entry in reversed(sessions) if entry["session_id"] == producer_id), None)
+        producer = next((entry for entry in reversed(sessions)
+                         if _session_key(role, entry["session_id"]) == producer_key), None)
         require(producer is not None,
                 f"Report session {producer_id} has no recorded {role} session in this assignment attempt.")
         return producer
@@ -248,6 +266,8 @@ def record_launch(run, state, request, *, expected_role=None):
     if session:
         require(expected_role is None or session["role"] == expected_role,
                 f"This operation requires a {expected_role} session.")
+        if session["role"] == "builder":
+            _require_current_builder(state, session["session_id"])
         state["sessions"].append(session)
     return session, _find_session_problem(run, state, session)
 
@@ -257,6 +277,8 @@ def identify_producer(run, state, role, imported, session_id, report):
     session = _resolve_producer(state, role, imported, session_id, report)
     if session is None:
         return None, None
+    if role == "builder" and session is not imported:
+        _require_current_builder(state, session["session_id"])
     index = next(i for i, item in enumerate(state["sessions"]) if item is session)
     return index, _find_session_problem(run, state, session)
 

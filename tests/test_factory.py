@@ -954,28 +954,47 @@ class FactoryTests(unittest.TestCase):
         builder.write_text("Builder claim from the original attempt.")
         args = ("integrate", "--report", str(builder))
         native = ("--session-role", "builder")
-        self.cp(*native, "--session-id", "original")
-        self.call(*args, "--session-id", "original")
+        original, retry, revised = (f"abcdef00-0000-4000-8000-00000000000{index}" for index in range(3))
+        self.cp(*native, "--session-id", original)
+        self.call(*args, "--report-session-id", original.upper())
         self.call("repair")
-        for prior in ("original", "retry"):
+        for prior, fresh in ((original, retry), (retry, revised)):
             before = self.state()
             handoff = (self.directory / "handoff.md").read_bytes()
             self.assertIn("no recorded builder session in this assignment attempt",
-                          self.call(*args, "--report-session-id", prior, expected=2).stderr)
+                          self.call(*args, "--report-session-id", prior.upper(), expected=2).stderr)
             for command in (args, ("checkpoint", *native)):
-                refusal = self.call(*command, "--session-id", prior, expected=2)
+                refusal = self.call(*command, "--session-id", prior.upper(), expected=2)
                 self.assertIn("outside the current assignment attempt", refusal.stderr)
                 self.assertEqual(self.state(), before)
                 self.assertEqual((self.directory / "handoff.md").read_bytes(), handoff)
             self.cp(*native)
-            fresh = "retry" if prior == "original" else "revised"
             builder.write_text(f"Builder claim from {fresh}.")
-            self.call(*args, "--session-id", fresh)
+            self.call(*args, "--session-id", fresh.upper(), "--report-session-id", fresh)
             state = self.state()
-            self.assertEqual(state["sessions"][state["reports"][-1]["session_index"]]["session_id"], fresh)
-            if prior == "original":
+            self.assertEqual(state["sessions"][state["reports"][-1]["session_index"]]["session_id"], fresh.upper())
+            if prior == original:
                 self.assignment.write_text("Materially revised assignment for R1.")
                 self.cp("--new-assignment", str(self.assignment))
+
+    def test_builder_uuid_aliases_keep_known_session_problems(self):
+        self.create_run()
+        builder = self.area / "builder.md"
+        builder.write_text("Builder claim.")
+        session = "abcdef00-0000-4000-8000-000000000001"
+        self.cp("--session-role", "builder", "--session-id", session, "--effort", "low", expected=2)
+        options = ("--report", str(builder))
+        for command in (("checkpoint", "--report-kind", "builder"), ("integrate",)):
+            refused = self.call(*command, *options, "--report-session-id", session.upper(), expected=2)
+            self.assertIn("reported a settings mismatch", json.loads(refused.stdout)["session_problem"])
+        refused = self.call("integrate", *options, "--session-id", uuid.UUID(session).hex, expected=2)
+        self.assertIn("reported a settings mismatch", json.loads(refused.stdout)["session_problem"])
+        self.assertEqual(self.state()["sessions"][-1]["session_id"], uuid.UUID(session).hex)
+        self.assertEqual(self.state()["phase"], "building")
+        self.assertEqual(self.state()["reports"], [])
+        self.call("integrate", *options, "--session-id", "abcdef00-0000-4000-8000-000000000002")
+        self.assertEqual(self.state()["phase"], "verifying")
+        self.assertEqual(len(self.state()["reports"]), 1)
 
     def test_integrate_validates_finished_builder_capture_and_attempt(self):
         settings = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
@@ -2149,6 +2168,43 @@ class FactoryTests(unittest.TestCase):
         self.assertIn(delta.name, refused.stderr)
         self.assertFalse(marker.exists())
         self.assertFalse((self.directory / "artifacts").exists())
+
+        commit(self.root)
+        saved = self.state()
+        record = self.directory / "run.json"
+        handoff = self.directory / "handoff.md"
+        original_handoff = handoff.read_bytes()
+        for field, value, diagnostic in (
+                ("accepted_revision", None, "accepted_revision"),
+                ("accepted_revision", "", "accepted_revision"),
+                ("accepted_revision", "f" * 40, "Unknown accepted project revision"),
+                ("accepted_revision", git(self.root, "rev-parse", "HEAD"), "differs from saved input"),
+                ("binding_files", None, "binding_files"),
+                ("binding_files", [], "differ from saved inputs"),
+                ("inputs", [item for item in saved["inputs"] if item["source"] != delta.name],
+                 "differ from saved inputs"),
+        ):
+            with self.subTest(field=field, value=value):
+                invalid = saved.copy()
+                if value is None:
+                    del invalid[field]
+                else:
+                    invalid[field] = value
+                before = json.dumps(invalid).encode()
+                record.write_bytes(before)
+                if field == "accepted_revision" and value is None:
+                    with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
+                        self.assertIn(diagnostic, self.dispatch("--role", "builder", expected=2).stderr)
+                self.assertIn(diagnostic, self.call("cancel", expected=2).stderr)
+                self.assertEqual(record.read_bytes(), before)
+                self.assertEqual(handoff.read_bytes(), original_handoff)
+                self.assertFalse(marker.exists())
+                self.assertFalse((self.directory / "artifacts").exists())
+        record.write_text(json.dumps(saved))
+        (self.root / "code.py").write_text("# unrelated dirty work\n")
+        self.assertEqual(self.call("cancel")["phase"], "cancelled")
+        self.assertEqual(self.state()["accepted_revision"], saved["accepted_revision"])
+        self.assertEqual(self.state()["candidate"], saved["candidate"])
 
     def fixture_executable(self, name):
         executable = self.area / name
@@ -3500,8 +3556,31 @@ class FactoryTests(unittest.TestCase):
         self.check()
         state = self.state()
         check, = state["checks"]
+        finished = check.copy()
         check.update(outcome="running", eligible=False, exit_status=None, finished_at=None)
         record = self.directory / "run.json"
+        handoff = self.directory / "handoff.md"
+        original_handoff = handoff.read_bytes()
+        self.fixture_executable("claude")
+        invalid = [dict(check, outcome=value) for value in (None, "unknown", "passed", "interrupted")]
+        invalid.extend([dict(finished, eligible="false"), dict(finished, outcome="failed", exit_status=1)])
+        for status in invalid:
+            with self.subTest(outcome=status["outcome"], eligible=status["eligible"]):
+                malformed = state | {"checks": [status]}
+                before = json.dumps(malformed).encode()
+                record.write_bytes(before)
+                with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
+                    self.assertIn("invalid saved status", self.dispatch("--role", "verifier", expected=2).stderr)
+                self.assertIn("invalid saved status", self.call("cancel", "--ack-stopped", expected=2).stderr)
+                self.assertEqual(record.read_bytes(), before)
+                self.assertEqual(handoff.read_bytes(), original_handoff)
+        malformed = state | {"phase": "cancelled", "checks": [dict(check, outcome=None)]}
+        before = json.dumps(malformed).encode()
+        record.write_bytes(before)
+        self.assertIn("invalid saved status", self.call(*self.start_args(), expected=2).stderr)
+        self.assertEqual(record.read_bytes(), before)
+        self.assertEqual(list(self.runs.glob("*/")), [self.directory])
+        self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
         record.write_text(json.dumps(state))
         self.assertIn("cancel --ack-stopped", self.call("resume")["next_action"])
         self.assertIn("Unfinished checks", self.call("integrate", expected=2).stderr)

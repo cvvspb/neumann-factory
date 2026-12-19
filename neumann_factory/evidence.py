@@ -21,6 +21,28 @@ def has_unfinished_checks(state):
     return any(c.get("outcome") == "running" for c in state.get("checks", []))
 
 
+def valid_check_status(check):
+    """Recognize only status combinations that check recording can produce."""
+    if not {"finished_at", "exit_status"} <= check.keys():
+        return False
+    outcome, finished, status = (check[field] for field in ("outcome", "finished_at", "exit_status"))
+    if type(check["eligible"]) is not bool or (check["eligible"] and outcome != "passed"):
+        return False
+    if outcome == "running":
+        return finished is None and status is None
+    if not isinstance(finished, str) or not finished.strip():
+        return False
+    if outcome == "passed":
+        return type(status) is int and status == 0
+    if outcome == "failed":
+        return type(status) is int and status != 0
+    if outcome == "timeout":
+        return type(status) is int
+    if outcome == "unavailable":
+        return status is None
+    return outcome in ("interrupted", "capture_failed") and (status is None or type(status) is int)
+
+
 class Evidence:
     """Manage one run's evidence in memory. Run persists changes under its lock."""
 

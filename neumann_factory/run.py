@@ -8,10 +8,10 @@ from pathlib import Path
 import uuid
 
 from . import role, session
-from .common import TERMINAL, Refused, atomic, digest, intact, is_blocked, local, now, read_json, require, slug
-from .evidence import Evidence, has_unfinished_checks
+from .common import TERMINAL, Refused, atomic, digest, encoded, intact, is_blocked, local, now, read_json, require, slug
+from .evidence import Evidence, has_unfinished_checks, valid_check_status
 from .project import (
-    MAX_RUN_REPAIRS, read_candidate, read_change_inputs, read_inputs, read_pinned_helper,
+    MAX_RUN_REPAIRS, _read_commit_file, read_candidate, read_change_inputs, read_inputs, read_pinned_helper,
     read_project_configuration, require_committed_document_changes, resolve_commit, save_snapshot,
     select_framework_revision, validate_config, verify_dispatch_sources, verify_run_storage,
 )
@@ -112,7 +112,37 @@ def load_run(root, run_id):
         rows = state.get(field)
         require(isinstance(rows, list) and all(isinstance(item, dict) and item.keys() >= set(keys) for item in rows),
                 f"{invalid} ({field})")
+    for check in state["checks"]:
+        require(valid_check_status(check), f"{invalid} (checks: invalid saved status for {check['id']})")
+    _validate_saved_agreement(root, state, invalid)
     return run, state
+
+
+def _validate_saved_agreement(root, state, invalid):
+    """Check the agreement against its manifest and pinned Git objects."""
+    bindings = state.get("binding_files", [])
+    require(isinstance(bindings, list) and all(isinstance(path, str) and path.strip() for path in bindings),
+            f"{invalid} (binding_files)")
+    selected = [state["change"], *bindings]
+    require(len(set(selected)) == len(selected), f"{invalid} (duplicate change or binding files)")
+    entries = state["inputs"]
+    require(all(isinstance(item[key], str) and item[key] for item in entries
+                for key in ("role", "source", "path", "sha256")), f"{invalid} (inputs)")
+    manifest = sorted((item["role"], item["source"], item["sha256"]) for item in entries)
+    agreement = [(role, source, sha256) for role, source, sha256 in manifest if role in {"change", "binding"}]
+    expected = [("change", state["change"])] + [("binding", path) for path in bindings]
+    require([(role, source) for role, source, _ in agreement] == sorted(expected),
+            f"{invalid} (change and binding_files differ from saved inputs)")
+    fingerprint = digest(encoded({"framework_revision": state["framework_revision"], "files": manifest}))
+    require(fingerprint == state["accepted_input_fingerprint"], f"{invalid} (saved input fingerprint)")
+
+    if "accepted_revision" in state or "binding_files" in state:
+        revision = state.get("accepted_revision")
+        require(isinstance(revision, str) and revision, f"{invalid} (accepted_revision)")
+        require(resolve_commit(root, revision) == revision, f"{invalid} (accepted_revision must be a full commit ID)")
+        for _, source, sha256 in agreement:
+            require(digest(_read_commit_file(root, source, revision)) == sha256,
+                    f"{invalid} (accepted_revision differs from saved input: {source})")
 
 
 def run_directories(root):
