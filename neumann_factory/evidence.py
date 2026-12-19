@@ -7,7 +7,7 @@ import uuid
 
 from . import session
 from .common import Refused, atomic, digest, intact, local, now, read_json, require, stop_group
-from .project import effective_check, read_candidate, read_inputs
+from .project import effective_check, read_candidate
 
 OUTPUT_SUFFIXES = (".stdout", ".stderr")
 
@@ -116,7 +116,7 @@ class Evidence:
         if kind == "verifier":
             state["active_verifier"] = identity
 
-    def execute_check(self, root, framework, check_id, save, checkout, fingerprint):
+    def execute_check(self, root, check_id, save, checkout, fingerprint, read_checked_inputs):
         """Persist the running check, PID and final evidence through Run's save callback."""
         run, state = self.directory, self._state
         definitions = {c["id"]: c for c in state["config"]["checks"]}
@@ -136,7 +136,7 @@ class Evidence:
         self._clear_approval()
         save("check-running", identity + ": " + check_id)
         _run_command(root, run, record, definition, save)
-        _record_result(root, framework, run, state, record)
+        _record_result(root, run, record, read_checked_inputs)
         save("check-finished", identity + ": " + record["outcome"])
         return {"id": identity, "outcome": record["outcome"], "eligible": record["eligible"],
                 "outputs": record["outputs"], "exit_code": 0 if record["outcome"] == "passed" else 1}
@@ -274,7 +274,7 @@ def _run_command(root, run, record, definition, save):
     record["finished_at"] = now()
 
 
-def _record_result(root, framework, run, state, record):
+def _record_result(root, run, record, read_checked_inputs):
     for path in record["output_paths"]:
         try:
             record["outputs"].append({"path": path, "sha256": digest(local(run, path).read_bytes())})
@@ -282,7 +282,7 @@ def _record_result(root, framework, run, state, record):
             record.update(outcome="capture_failed", error=str(error))
     try:
         record["after"] = read_candidate(root)
-        _, _, fingerprint = read_inputs(root, framework, state, state["framework_revision"])
+        _, fingerprint = read_checked_inputs(record["after"])
         record["eligible"] = (record["outcome"] == "passed" and _all_outputs_recorded(record)
                               and not record["before"]["status"] and not record["after"]["status"]
                               and record["before"] == record["after"]

@@ -93,9 +93,9 @@ pass the resulting file to `start --role-settings`.
 If the old run exhausted its repair budget, obtain the user's scope decision
 before proceeding.
 
-Delegate a concrete assignment in a fresh session. Give the worker only its own
-pinned role instructions, its task and the relevant source pointers. Each fresh
-worker loads its own defaults. To add a skill for this task, give its path,
+Delegate a concrete assignment in a fresh session using the run's saved role
+settings. Give the worker only its own pinned role instructions, its task and
+the relevant source pointers. To add a skill for this task, give its path,
 the role and reason for reading it, and say if a procedure is mandatory. Use
 the shared Factory installation or name a skill in the target project. Carry
 decisions and references into handoffs. Keep skill bodies and previous roles'
@@ -106,10 +106,12 @@ checks. Run `integrate` to pin the reviewed clean commit and enter
 `verifying`. Optionally record the Builder claim with
 `--report FILE` and include available native session observations or the finished
 Builder capture. Use `--reason` to add context to the generated history.
-Keep the original configuration and check definitions throughout the run.
+Keep the saved configuration and check definitions throughout the run.
+Valid project role-default edits apply to future runs.
 Capture any required check without eligible evidence. A development check
 can count if its observed inputs and clean checkout before and after execution
-match the integration and current attempt. Launch a fresh Verifier with
+match the integration and current attempt. Once the candidate is integrated
+and the current required results are ready, launch a fresh Verifier with
 requirements and evidence before Builder explanations. All checks and the
 Verifier report must refer to this candidate and accepted inputs.
 
@@ -124,7 +126,9 @@ limit is reached.
 
 If verification drifts, restore the pinned candidate and guide inputs or
 return to building through `repair` or `checkpoint --new-assignment FILE`.
-Both paths release the pin. Confirm unfinished check processes and descendants
+Both paths release the pin, including when an ordinary guide becomes
+unavailable. Restore valid guides before integrating again.
+Confirm unfinished check processes and descendants
 have stopped before running `checkpoint --ack-stopped`.
 
 Honour binding decisions and make delegated choices within acceptance. If a

@@ -9,7 +9,7 @@ import re
 from stat import S_ISREG
 import uuid
 
-from .common import FACTORY_ROOT, atomic, digest, encoded, git, local, read_json, require, slug
+from .common import FACTORY_ROOT, Refused, atomic, digest, encoded, git, local, read_json, require, slug
 from .role import RUN_ROLES, validate_entries
 
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
@@ -32,10 +32,12 @@ def _document_paths(root, documents):
             "documents must be a nonempty list of project-relative file paths.")
     paths = set()
     for path in documents:
-        require(isinstance(path, str) and Path(path).parts and Path(path).parts[0] not in {".agent", ".git"},
+        require(isinstance(path, str) and Path(path).parts and not Path(path).is_absolute()
+                and ".." not in Path(path).parts and "\0" not in path
+                and Path(path).parts[0] not in {".agent", ".git"},
                 "Canonical documents must be files outside .agent/ and .git/.")
         paths.add(str(Path(path)))
-    if local(root, "AGENTS.md").exists():
+    if os.path.lexists(root / "AGENTS.md"):
         paths.add("AGENTS.md")
     return paths
 
@@ -46,10 +48,10 @@ def validate_config(root, config, *, require_documents=True):
     require(isinstance(config.get("framework_ref"), str)
             and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", config["framework_ref"]),
             "framework_ref must be a full Factory commit ID. Run init to fill a missing pin.")
-    for path in _document_paths(root, config.get("documents")):
-        document = local(root, path)
-        if require_documents:
-            require(document.is_file(), "Missing canonical document: " + path)
+    paths = _document_paths(root, config.get("documents"))
+    if require_documents:
+        for path in paths:
+            require(local(root, path).is_file(), "Missing canonical document: " + path)
     checks = config.get("checks")
     require(isinstance(checks, list) and checks, "Configure at least one verification command.")
     ids = []
@@ -225,23 +227,41 @@ def read_project_configuration(root, *, require_documents=True):
     return validate_config(root, json.loads(raw), require_documents=require_documents), raw
 
 
-def read_project_inputs(root, agreement, configuration=None, *, missing_documents=None):
-    """Read project inputs, optionally collecting absent ordinary guides for drift inspection."""
+def read_run_configuration(root, run, state):
+    """Validate current settings, retaining the saved config input for a roles-only edit."""
+    config, raw = read_project_configuration(root, require_documents=False)
+    saved = state["config"]
+    if config.get("roles", {}) != saved.get("roles", {}):
+        current_fields = {key: value for key, value in config.items() if key != "roles"}
+        saved_fields = {key: value for key, value in saved.items() if key != "roles"}
+        if encoded(current_fields) == encoded(saved_fields):
+            snapshot = next((item for item in state["inputs"] if item["role"] == "configuration"), None)
+            require(snapshot is not None, "Saved project configuration snapshot is missing.")
+            return saved, local(run, snapshot["path"]).read_bytes()
+    return config, raw
+
+
+def read_project_inputs(root, agreement, configuration=None, *, guide_problems=None):
+    """Read project inputs and optionally collect unavailable ordinary guides."""
     if configuration is None:
-        configuration = read_project_configuration(root, require_documents=missing_documents is None)
+        configuration = read_project_configuration(root, require_documents=False)
     config, raw = configuration
     entries = [("configuration", ".agent/project.json", raw)]
     changes = read_change_inputs(root, agreement)
     paths = _document_paths(root, config["documents"])
     for path in sorted(paths - {str(Path(path)) for _, path, _ in changes}):
-        document = local(root, path)
         try:
+            document = local(root, path)
             require(S_ISREG(document.stat().st_mode), "Expected a regular project guide: " + path)
             data = document.read_bytes()
-        except FileNotFoundError:
-            if missing_documents is None:
-                raise
-            missing_documents.append(path)
+        except (OSError, Refused) as error:
+            if isinstance(error, FileNotFoundError):
+                problem = "Missing configured project guide: " + path
+            else:
+                problem = f"Unavailable configured project guide: {path}. {error}"
+            if guide_problems is None:
+                raise Refused(problem) from error
+            guide_problems.append(problem)
         else:
             entries.append(("document", path, data))
     entries.extend(changes)
@@ -252,9 +272,9 @@ def fingerprint_inputs(revision, manifest):
     return digest(encoded({"framework_revision": revision, "files": sorted(manifest)}))
 
 
-def read_inputs(root, framework, agreement, revision, configuration=None, *, missing_documents=None):
+def read_inputs(root, framework, agreement, revision, configuration=None, *, guide_problems=None):
     helper = read_pinned_helper(framework, revision, definitions=True)
-    config, entries = read_project_inputs(root, agreement, configuration, missing_documents=missing_documents)
+    config, entries = read_project_inputs(root, agreement, configuration, guide_problems=guide_problems)
     entries.extend(("framework", path, data) for path, data in helper.items())
     fingerprint = fingerprint_inputs(revision, ((role, path, digest(data)) for role, path, data in entries))
     return config, entries, fingerprint

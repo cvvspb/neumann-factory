@@ -796,7 +796,8 @@ passing results for every configured check.
 Each `checkpoint`, `integrate`, `repair` and `cancel` generates a history entry.
 Use the optional `--reason` to retain additional context locally. The run keeps
 the project configuration captured at startup, including every required check
-definition. Restore changed configuration or start a new run to use it.
+definition. Valid edits confined to project role defaults apply to future
+runs. Restore other configuration changes or start a new run to use them.
 
 After the Builder returns, review the work and commit only the authorised
 assignment files. Resolve and clear outstanding blockers. In building,
@@ -827,7 +828,11 @@ Dirty-tree results remain diagnostic even if the tree is cleaned later.
 Timeout/caught interruption terminates the process group. A killed coordinator
 can leave a worker alive; inspect it before acknowledging it stopped.
 
-A fresh verifier returns the JSON shape in [roles/verifier.md](../roles/verifier.md).
+A fresh Verifier launches after integration and after the required results
+are ready. A Verifier dispatch during building can help diagnose the work.
+Approval requires a review launched against the pinned candidate, accepted
+inputs and current check results. The Verifier returns the JSON shape in
+[roles/verifier.md](../roles/verifier.md).
 It must list the latest captured evidence ID for every required check. Import the
 original report bytes, then complete:
 
@@ -840,7 +845,8 @@ python3 "$FACTORY/neumann-factory" complete
 Any subsequent check clears the active verifier. If the feature checkout drifts
 while verifying, restore the pinned commit and inputs, or return to building
 through `repair` or `checkpoint --new-assignment FILE`. These recovery commands
-remain available if an ordinary configured guide is deleted. Restore the guide
+remain available if an ordinary configured guide is missing, has become a
+directory or symlink, or is otherwise unavailable. Restore valid guide files
 before integrating again. The shared target tip can move independently. Report
 references name accepted document paths (optional `#anchor`).
 Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
@@ -951,8 +957,10 @@ For each dispatch, read the role's selected `runtime`, `model` and `effort` in
 `run.json`. The read-only `role-settings --run RUN --role ROLE` returns these
 settings, their sources and the arguments for the selected role's native CLI.
 Run settings follow the run through fresh sessions, assignment changes and
-repairs. Edits to project and user defaults affect future runs. Restore a
-changed project attachment before continuing the current run. An earlier run
+repairs. Valid changes to project role defaults and changes to user defaults
+affect future runs. The current run retains its saved settings, sources and
+configuration snapshot. Restore other changes to the project attachment
+before continuing the current run. An earlier run
 with no saved role settings leaves model and effort to the runtime defaults.
 
 When using Codex's native fresh subagents (`fork_turns: "none"`), apply the saved
@@ -997,7 +1005,9 @@ capture or specify `--session-id ID`. For a separate report, use
 separate import can use a matching retry's recorded ID. A delayed report from
 the mismatched session remains blocked. A concrete Builder session ID is bound
 to its recorded assignment attempt. Use the new Builder's ID for each repair
-attempt or revised assignment.
+attempt or revised assignment. Record a native Verifier session against the
+integration and check results it reviewed. Use a fresh session ID after a new
+integration or another required check.
 
 If the runtime rejects a requested setting, preserve its reason and report
 the role and saved settings. A native rejection can be recorded using
@@ -1060,7 +1070,10 @@ the prompt identifies the pinned candidate and the diff compares the run's
 starting commit with that exact commit. During building, the diff compares the
 starting commit with dispatch HEAD and includes tracked working-tree changes.
 The helper uses Git's built-in diff and rechecks the selected run and any pin
-after subscription preflight and before launch. Read ignored evidence by its
+after subscription preflight, before launch and on worker return. Drift
+detected on return invalidates the review even if the checkout is restored
+before import. A Verifier capture retains its launch context when imported
+on its own or together with a report. Read ignored evidence by its
 recorded path because searches can skip those files. The Verifier can use
 available tools for independent diagnostics while preserving the candidate,
 acceptance criteria, run state and evidence. Only the Coordinator writes run

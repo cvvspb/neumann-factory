@@ -11,14 +11,13 @@ import uuid
 
 from .common import RUNTIME_IDENTITY_ENV, Refused, atomic, git, local, now, require, runtime_identity
 from .project import verify_run_storage
-from .role import get_requested_settings, build_runtime_arguments, find_setting_mismatches
+from .role import REVIEW_ROLES, get_requested_settings, build_runtime_arguments, find_setting_mismatches
 from .tracing import LANGSMITH_PLUGIN, observe, tracing_call, tracing_plugin
 
 BUILT_IN_TOOLS = {
     "Agent", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Skill",
     "Task", "TodoWrite", "WebFetch", "WebSearch", "Write",
 }
-REVIEW_ROLES = {"verifier", "observer"}
 
 
 def write_event(output, identity, event, timestamp, **details):
@@ -350,7 +349,7 @@ def _record_role_observations(directory, record, description):
 
 
 def capture(project, run, *, role_name, role_settings, prompt, identity, starting_commit, candidate,
-            revalidate_review):
+            revalidate_review, verification):
     """Execute a prepared dispatch, save its capture and return the CLI exit code."""
     plugin = tracing_plugin(project, run)
     session_id = str(uuid.uuid4())
@@ -399,6 +398,8 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
     }
     if role_settings:
         record["requested"] = get_requested_settings(role_settings)
+    if verification is not None:
+        record["verification"] = verification
     if review_diff is not None:
         review_path = directory / "review.diff"
         atomic(review_path, review_diff)
@@ -427,11 +428,20 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
         try:
             _run_worker(project, command, env, prompt, directory, record,
                         revalidate=revalidate_review if is_review else None)
+            if is_review:
+                record["review_problem"] = "Review revalidation was incomplete on worker return."
+                try:
+                    revalidate_review()
+                except (OSError, ValueError, TypeError, KeyError, Refused) as error:
+                    problem = str(error) or record["review_problem"]
+                    record["review_problem"] = problem
+                    raise Refused(f"Review became invalid after the worker returned: {problem}") from error
+                del record["review_problem"]
         finally:
             if role_settings:
                 _record_role_observations(directory, record, description)
             outcome = {key: record[key] for key in (
-                "exit_status", "duration_ms", "launch_error", "interrupted",
+                "exit_status", "duration_ms", "launch_error", "interrupted", "review_problem",
             ) if key in record}
             atomic(manifest, json.dumps(record, indent=2).encode() + b"\n")
             write_event(events, identity, "worker_outcome", record["finished_at"],

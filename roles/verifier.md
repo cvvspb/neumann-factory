@@ -23,8 +23,9 @@ runtime tools for independent diagnostics that preserve the candidate and
 shared evidence. Report any access limitation and continue independent work.
 
 Ask the Coordinator to capture any additional check through the helper. Leave
-state-changing helper commands to the Coordinator. Diagnostic results remain
-claims. Completion requires the captured checks.
+state-changing helper commands to the Coordinator. If another required check
+is captured, the Coordinator obtains a fresh review against the new results.
+Diagnostic results remain claims. Completion requires the captured checks.
 Separate observable results from claims. A separate context is useful separation,
 not proof of independent reasoning.
 

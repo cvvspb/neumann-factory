@@ -7,7 +7,7 @@ from . import claude
 from .common import FACTORY_ROOT, Refused, digest, intact, local, now, require, runtime_identity, slug
 from .role import (
     ROLE_FIELDS, find_setting_mismatches, get_observed_settings, get_requested_settings,
-    read_instructions, select_worker,
+    read_instructions,
 )
 
 
@@ -24,14 +24,27 @@ def _capture_identity(state):
     }
 
 
-def dispatch_worker(project, run, state, assignment, args, *, revalidate_review):
+def _verification_context(state):
+    """Identify the integration and check results available to a Verifier at launch."""
+    latest = {check["check_id"]: check["id"] for check in state["checks"]}
+    return {
+        "phase": state["phase"],
+        "candidate": state["candidate"],
+        "accepted_input_fingerprint": state["accepted_input_fingerprint"],
+        "integration": sum(entry["event"] == "integrate" for entry in state["history"]),
+        "checks": latest,
+    }
+
+
+def dispatch_worker(project, run, state, assignment, worker, brief_path, *, revalidate_review):
     """Launch the selected worker and leave its finished capture for explicit import."""
-    role_name, role_settings = select_worker(state, args.role)
+    role_name, role_settings = worker
     instructions = read_instructions(run, state, role_name)
-    prompt = _build_worker_prompt(project, run, state, role_name, instructions, assignment, args.brief_path)
+    prompt = _build_worker_prompt(project, run, state, role_name, instructions, assignment, brief_path)
     return claude.capture(project, run, role_name=role_name, role_settings=role_settings,
                           prompt=prompt, identity=_capture_identity(state), starting_commit=state["starting_commit"],
-                          candidate=state["candidate"], revalidate_review=revalidate_review)
+                          candidate=state["candidate"], revalidate_review=revalidate_review,
+                          verification=_verification_context(state) if role_name == "verifier" else None)
 
 
 def _build_worker_prompt(project, run, state, role_name, instructions, assignment, brief_path):
@@ -76,8 +89,9 @@ def find_latest_session(state, role):
     return sessions[-1] if sessions else None
 
 
-def _session_key(role, session_id):
-    if role == "builder" and session_id is not None:
+def _session_key(session_id):
+    """Group UUID spellings for worker provenance, preserving opaque IDs."""
+    if session_id is not None:
         try:
             return str(uuid.UUID(session_id.lower()))
         except ValueError:
@@ -92,15 +106,15 @@ def _require_current_builder(state, session_id):
     current = (assignment["id"], assignment["attempt"])
     # Older observations without a binding could only be current if the run never advanced.
     unbound = current if state["run_repairs"] == 0 else (None, None)
-    identity = _session_key("builder", session_id)
-    require(not any(item["role"] == "builder" and _session_key("builder", item["session_id"]) == identity
+    identity = _session_key(session_id)
+    require(not any(item["role"] == "builder" and _session_key(item["session_id"]) == identity
                     and (item.get("assignment_id", unbound[0]), item.get("attempt", unbound[1])) != current
                     for item in state["sessions"]),
             f"Builder session {session_id} was already recorded outside the current assignment attempt. "
             "Use the session ID of the current Builder.")
 
 
-def _find_session_problem(run, state, session):
+def _find_session_problem(run, state, session, *, for_report=False):
     if session is None:
         return None
     role, session_id = session["role"], session["session_id"]
@@ -111,18 +125,31 @@ def _find_session_problem(run, state, session):
         label = f"{role} thread {thread_id}"
         related = [item for item in state["sessions"] if item["role"] == role and item.get("thread_id") == thread_id]
     elif session_id != "unknown":
-        identity = _session_key(role, session_id)
+        identity = _session_key(session_id)
         related = [item for item in state["sessions"] if item["role"] == role
                    and item.get("thread_id", "unknown") == "unknown"
-                   and _session_key(role, item["session_id"]) == identity]
+                   and _session_key(item["session_id"]) == identity]
     for item in related:
         # An interactive Coordinator reports observations. Captured dispatches must match their launch.
         if item.get("mismatches") and (role != "coordinator" or item.get("capture")):
             return f"{label} reported a settings mismatch: " + "; ".join(item["mismatches"])
         if item.get("launch_failure"):
             return f"{label} failed with settings {item['requested']}: {item['launch_failure']}"
+        if item.get("review_problem"):
+            return f"{label} review became invalid: {item['review_problem']}"
         if item.get("capture") and not intact(run, item["capture"]):
             return f"{label} capture was altered or removed."
+    if for_report and role == "verifier":
+        current = _verification_context(state)
+        for item in related:
+            launch = item.get("verification")
+            if launch is None and not item.get("capture"):
+                continue
+            if (launch != current or current["phase"] != "verifying" or current["candidate"] is None
+                    or item.get("assignment_id") != state["assignments"][-1]["id"]
+                    or item.get("attempt") != state["assignments"][-1]["attempt"]):
+                return (f"{label} does not match the current integrated candidate, inputs and check results "
+                        "at verification launch. Obtain a fresh Verifier review.")
     return None
 
 
@@ -186,6 +213,10 @@ def _import_session(run, state, args):
                 all(isinstance(value, str) and value for value in values.values()),
                 f"{role}: capture has invalid observations.")
         evidence = {"capture": {"path": relative, "sha256": digest(raw)}}
+        if role == "verifier":
+            evidence["verification"] = capture.get("verification")
+        if capture.get("review_problem"):
+            evidence["review_problem"] = capture["review_problem"]
         if capture["exit_status"] != 0:
             failure = capture.get("launch_error") or (
                 "interrupted" if capture.get("interrupted") else f"exit status {capture['exit_status']}"
@@ -196,6 +227,8 @@ def _import_session(run, state, args):
         evidence = {"launch_failure": args.launch_failure} if args.launch_failure and state.get("role_settings") else {}
         observed = get_observed_settings(args)
         observed_id = args.session_id
+        if args.session_role == "verifier":
+            evidence["verification"] = _verification_context(state)
         if args.session_role == "coordinator":
             runtime, session_id, thread_id = runtime_identity()
             if runtime and args.runtime in ("unknown", runtime) and args.session_id.lower() in (
@@ -227,12 +260,12 @@ def _resolve_producer(state, role, imported, session_id, report):
     require(session_id is None or claimed_id is None or claimed_id == session_id,
             "Verifier report session ID differs from --report-session-id.")
     producer_id = session_id or claimed_id
-    producer_key = _session_key(role, producer_id)
+    producer_key = _session_key(producer_id)
     sessions = _list_attempt_sessions(state, role)
     prior_mismatch = any(entry.get("mismatches") for entry in sessions[:-1])
     if imported is not None:
         imported_id = imported["session_id"]
-        require(producer_id is None or producer_key == _session_key(role, imported_id),
+        require(producer_id is None or producer_key == _session_key(imported_id),
                 "Report session ID differs from the imported session.")
         require(not prior_mismatch or imported_id.strip() and imported_id != "unknown",
                 f"A {role} session reported a settings mismatch in this assignment attempt. "
@@ -240,7 +273,7 @@ def _resolve_producer(state, role, imported, session_id, report):
         return imported
     if producer_id is not None:
         producer = next((entry for entry in reversed(sessions)
-                         if _session_key(role, entry["session_id"]) == producer_key), None)
+                         if _session_key(entry["session_id"]) == producer_key), None)
         require(producer is not None,
                 f"Report session {producer_id} has no recorded {role} session in this assignment attempt.")
         return producer
@@ -281,13 +314,19 @@ def identify_producer(run, state, role, imported, session_id, report):
     if role == "builder" and session is not imported:
         _require_current_builder(state, session["session_id"])
     index = next(i for i, item in enumerate(state["sessions"]) if item is session)
-    return index, _find_session_problem(run, state, session)
+    problem = _find_session_problem(run, state, session, for_report=True)
+    if not problem and role == "verifier" and session.get("verification"):
+        launch = session["verification"]
+        if (report["candidate_commit"] != launch["candidate"]["commit"]
+                or report["accepted_input_fingerprint"] != launch["accepted_input_fingerprint"]):
+            problem = "Verifier report candidate or accepted inputs differ from its launch."
+    return index, problem
 
 
 def find_producer_problem(run, state, metadata):
     """Recheck the recorded producer, including related launches and capture integrity."""
     if "session_index" in metadata:
-        return _find_session_problem(run, state, state["sessions"][metadata["session_index"]])
+        return _find_session_problem(run, state, state["sessions"][metadata["session_index"]], for_report=True)
     return None
 
 

@@ -92,8 +92,9 @@ mandatory, block the dependent step and continue independent work.
    commit and guide changes can proceed between checkpoints and checks.
    `resume` reports the observed checkout separately from the candidate pin.
    Lifecycle commands and checkpoints generate history. Add context with
-   `--reason` when needed. Restore changes to the project configuration or
-   start a new run. For a changed agreement, agree and commit the revisions
+   `--reason` when needed. Valid role-default edits apply to future runs.
+   Restore other changes to the project configuration or start a new run.
+   For a changed agreement, agree and commit the revisions
    first, then run `checkpoint --accepted-revision COMMIT`. This preserves
    the prior agreement and invalidates earlier checks and approval.
    Confirm unfinished check processes and descendants have stopped before
@@ -102,7 +103,8 @@ mandatory, block the dependent step and continue independent work.
    to pin the clean committed candidate and start verification. Optionally
    include the Builder claim with `--report FILE` and its session evidence.
    Capture every outstanding required check. A clean development check can
-   count if its inputs, checkout, command, attempt and evidence match. Give a
+   count if its inputs, checkout, command, attempt and evidence match. Once the
+   current required results are ready for the integrated candidate, give a
    fresh Verifier its pinned role, saved launch settings, review task, candidate
    and authoritative inputs. In verifying, `dispatch` selects the
    Claude Code Verifier when that is the saved runtime and supplies the local
@@ -113,7 +115,8 @@ mandatory, block the dependent step and continue independent work.
    `checkpoint --report-kind verifier --report ...` with its session evidence.
 6. On failure or inconclusive evidence, `repair` starts the next attempt of
    the current assignment. If the checkout drifts during verification, restore
-   the pin or release it through a bounded repair or materially new assignment.
+   the pin and guides or release the pin through a bounded repair or materially
+   new assignment. Restore any unavailable guides before integrating again.
    Default budget: two per assignment and four per run including revised
    assignments. The run ceiling cannot be reset; reaching it needs a human scope
    decision. Repeated failure/conflicting evidence can

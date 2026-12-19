@@ -1597,7 +1597,8 @@ class FactoryTests(unittest.TestCase):
                 self.assertIsNone(building["active_verifier"])
                 self.assertFalse(building["checks"][-1]["eligible"])
                 self.assertEqual(building["inputs"], pinned["inputs"])
-                self.assert_next_action("Restore the missing configured project guides", checkpoint=recovered)
+                self.assert_next_action("Restore regular files at the configured project guide paths",
+                                        checkpoint=recovered)
 
                 commit(self.root)
                 self.assertIn(missing, self.call("integrate", expected=2).stderr)
@@ -1612,6 +1613,65 @@ class FactoryTests(unittest.TestCase):
                 self.assertEqual(integrated["phase"], "verifying")
                 self.assertEqual(self.state()["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
                 self.assert_next_action("`check --id unit`", checkpoint=integrated)
+
+    def test_unavailable_guide_allows_bounded_recovery_with_protected_inputs_intact(self):
+        guide = self.root / "guide.md"
+        guide.write_text("Ordinary guide.\n")
+        self.config_path.write_text(json.dumps(self.config | {"documents": ["requirements.md", guide.name]}))
+        commit(self.root)
+        self.start()
+        assignment = self.area / "replacement.md"
+        assignment.write_text("Restore the project guide within R1.")
+
+        for replacement, recovery in (
+            ("directory", ("repair",)),
+            ("symlink", ("checkpoint", "--new-assignment", str(assignment))),
+        ):
+            with self.subTest(replacement=replacement):
+                self.check()
+                self.report()
+                pinned = self.state()
+                guide.unlink()
+                if replacement == "directory":
+                    guide.mkdir()
+                else:
+                    guide.symlink_to(self.assignment)
+                problem = "Unavailable configured project guide: guide.md"
+                resumed = self.call("resume")
+                self.assertTrue(any(message.startswith(problem) for message in resumed["mismatches"]))
+                self.assertIn("`repair`", resumed["next_action"])
+                self.assertIn("`checkpoint --new-assignment FILE`", resumed["next_action"])
+                self.assertIn(problem, self.check(expected=2).stderr)
+
+                evidence = self.directory / pinned["checks"][-1]["outputs"][0]["path"]
+                original = evidence.read_bytes()
+                evidence.write_bytes(b"altered")
+                self.assertIn("Check output altered", self.call(*recovery, expected=2).stderr)
+                evidence.write_bytes(original)
+                saved_assignment = self.directory / pinned["assignments"][-1]["path"]
+                original = saved_assignment.read_bytes()
+                saved_assignment.write_bytes(b"altered")
+                self.assertIn("Snapshot/assignment altered", self.call(*recovery, expected=2).stderr)
+                saved_assignment.write_bytes(original)
+                self.assertEqual(self.state(), pinned)
+
+                self.call(*recovery)
+                recovered = self.state()
+                self.assertEqual(recovered["phase"], "building")
+                self.assertIsNone(recovered["candidate"])
+                self.assertIsNone(recovered["active_verifier"])
+                self.assertFalse(recovered["checks"][-1]["eligible"])
+                self.assertEqual(recovered["inputs"], pinned["inputs"])
+                commit(self.root)
+                self.assertIn(problem, self.call("integrate", expected=2).stderr)
+                self.assertEqual(self.state(), recovered)
+                if replacement == "directory":
+                    guide.rmdir()
+                else:
+                    guide.unlink()
+                guide.write_text(f"Restored after {replacement}.\n")
+                commit(self.root)
+                self.call("integrate")
 
     def test_interactive_coordinator_can_start_and_resume_with_unknown_settings(self):
         defaults = self.call("role-settings")["role_settings"]
@@ -1700,14 +1760,10 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.state()["sessions"][0]["observed"], {
             "runtime": "codex", "model": "unknown", "effort": "unknown",
         })
-        original_config = self.config_path.read_bytes()
         self.project_roles({"coordinator": {"runtime": "codex", "model": "gpt-6.2-sol"},
                             "builder": {"runtime": "codex", "model": "gpt-6.2-astra"}})
-        self.assertTrue(self.call("resume", "--run", self.run_id)["mismatches"])
-        self.assertIn("configuration", self.call("integrate", expected=2).stderr)
-        self.assertIn("configuration", self.cp(expected=2).stderr)
-        self.config_path.write_bytes(original_config)
-        commit(self.root)
+        self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
+        self.cp()
         self.user_defaults.parent.mkdir(parents=True)
         self.role_file({"builder": {"runtime": "codex", "model": "gpt-6.2-astra"}}, self.user_defaults)
         self.assertFalse(self.call("resume")["mismatches"])
@@ -1734,6 +1790,64 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.state(), cancelled)
         self.assertEqual(self.state()["run_repairs"], 1)
         self.assertEqual(self.state()["role_settings"], saved)
+
+    def test_project_defaults_preserve_run_inputs_and_saved_builder_dispatch(self):
+        builder = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
+        self.project_roles({"builder": builder})
+        self.start()
+        initial = self.state()
+        initial_config = self.config_path.read_bytes()
+        self.config_path.write_bytes(initial_config + b"\n")
+        self.assertTrue(any("configuration changed" in message for message in self.call("resume")["mismatches"]))
+        self.assertIn("configuration changed", self.call("repair", expected=2).stderr)
+        self.config_path.write_bytes(initial_config)
+
+        updated = {"builder": {"runtime": "codex", "model": "gpt-6.2-astra"}}
+        self.project_roles(updated)
+        candidate_drift = "Pinned candidate HEAD or working-tree contents changed."
+        self.assertEqual(self.call("resume")["mismatches"], [candidate_drift])
+        self.assertIn(candidate_drift, self.check(expected=2).stderr)
+        self.assertIn(candidate_drift, self.dispatch("--role", "builder", expected=2).stderr)
+
+        valid_config = self.config_path.read_bytes()
+        changed = json.loads(valid_config)
+        changed["checks"][0]["timeout_seconds"] = 1
+        changed["project_id"] = "other-project"
+        self.config_path.write_text(json.dumps(changed))
+        refused = self.call("repair", expected=2)
+        self.assertIn("Project identity changed", refused.stderr)
+        self.assertIn("Required checks differ", refused.stderr)
+        self.config_path.write_text(json.dumps(json.loads(valid_config) | {"unrelated": True}))
+        self.assertIn("configuration changed", self.call("repair", expected=2).stderr)
+        self.config_path.write_text(json.dumps(json.loads(valid_config) | {"roles": {"builder": {"model": "x"}}}))
+        self.assertIn(".roles.builder.runtime is required", self.call("repair", expected=2).stderr)
+        self.config_path.write_bytes(valid_config)
+
+        self.call("repair")
+        (self.root / "code.py").write_text("print('dirty development')\n")
+        self.fixture_executable("claude")
+        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0"}
+        with patch.dict(os.environ, env):
+            launch = self.call("dispatch", "--role", "builder")
+        self.assertEqual(launch["requested"], builder)
+        self.assertFalse(self.check()["eligible"])
+        self.assertIn("clean committed candidate", self.call("integrate", expected=2).stderr)
+        commit(self.root)
+        development = self.check()
+        self.assertTrue(development["eligible"])
+        self.call("integrate")
+        integrated = self.state()
+        for field in ("config", "inputs", "accepted_input_fingerprint", "role_settings"):
+            self.assertEqual(integrated[field], initial[field])
+        self.assertTrue(integrated["checks"][-1]["eligible"])
+        self.assertFalse(self.call("resume")["mismatches"])
+        with patch.dict(os.environ, env):
+            launch = self.call("dispatch", "--role", "verifier")
+        capture = Path(launch["capture_directory"]) / "invocation.json"
+        self.report(session_args=("--session-capture", str(capture)))
+        self.assertEqual(self.call("complete")["phase"], "complete")
+        self.create_run()
+        self.assertEqual(self.state()["role_settings"]["builder"]["model"], "gpt-6.2-astra")
 
     def test_dispatch_from_subdirectory_uses_relative_brief_and_dispatches_at_project_root(self):
         self.start()
@@ -1882,6 +1996,101 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("Pinned candidate", invocation["launch_error"])
         self.assertIsNotNone(invocation["finished_at"])
         self.assertEqual(self.state(), before)
+
+    def test_review_dispatch_preserves_drift_detected_on_worker_return(self):
+        self.start()
+        self.check()
+        executable = self.fixture_executable("claude")
+        shebang, fixture = executable.read_text().split("\n", 1)
+        source = self.root / "code.py"
+        original = source.read_bytes()
+        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0"}
+        change_run = [sys.executable, str(self.framework / "neumann-factory"), "checkpoint",
+                      "--reason", "Progress during worker execution"]
+        for action, message in (
+            ("Path('code.py').write_text('dirty on return')", "Pinned candidate"),
+            (f"subprocess.run({change_run!r}, check=True, capture_output=True)",
+             "Active run changed during review dispatch"),
+        ):
+            with self.subTest(message=message):
+                executable.write_text(shebang + "\n" + dedent(f"""\
+                    from pathlib import Path
+                    import subprocess
+                    import sys
+                    if sys.argv[1] == '-p':
+                        {action}
+                    """) + fixture)
+                with patch.dict(os.environ, env):
+                    refused = self.dispatch(expected=2)
+                self.assertIn("Review became invalid after the worker returned", refused.stderr)
+                source.write_bytes(original)
+                self.assertFalse(self.call("resume")["mismatches"])
+                result = json.loads(refused.stdout)
+                capture = Path(result["capture_directory"]) / "invocation.json"
+                record = json.loads(capture.read_bytes())
+                self.assertEqual(record["exit_status"], 0)
+                self.assertIn(message, record["review_problem"])
+                events = (capture.parent / record["events"]).read_text().splitlines()
+                self.assertIn(message, json.loads(events[-1])["review_problem"])
+                recorded = self.report(expected=2, session_args=("--session-capture", str(capture)))
+                self.assertIn(message, json.loads(recorded.stdout)["session_problem"])
+                self.assertIn(message, self.state()["sessions"][-1]["review_problem"])
+                self.assertIsNone(self.state()["active_verifier"])
+
+    def test_building_verifier_captures_cannot_approve_reused_development_evidence(self):
+        self.create_run()
+        check = self.check()
+        self.assertTrue(check["eligible"])
+        self.fixture_executable("claude")
+        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0"}
+        with patch.dict(os.environ, env):
+            launches = [self.call("dispatch", "--role", "verifier") for _ in range(3)]
+        captures = [str(Path(launch["capture_directory"]) / "invocation.json") for launch in launches]
+        self.cp("--session-capture", captures[0])
+        self.cp("--session-role", "verifier", "--session-id", "native-during-building")
+        self.call("integrate")
+        self.assertEqual(self.state()["checks"][-1]["id"], check["id"])
+        self.assertTrue(self.state()["checks"][-1]["eligible"])
+        self.cp("--session-capture", captures[1])
+        for args in (
+            ("--report-session-id", launches[0]["claude_session_id"]),
+            ("--report-session-id", launches[1]["claude_session_id"]),
+            ("--session-capture", captures[2]),
+            ("--report-session-id", "native-during-building"),
+            ("--session-role", "verifier", "--session-id", "native-during-building"),
+            ("--session-role", "verifier", "--session-id", launches[0]["claude_session_id"].upper()),
+        ):
+            with self.subTest(args=args):
+                rejected = self.report(session_args=args, expected=2)
+                self.assertIn("Obtain a fresh Verifier review", json.loads(rejected.stdout)["session_problem"])
+                self.assertIsNone(self.state()["active_verifier"])
+        with patch.dict(os.environ, env):
+            verified = self.call("dispatch")
+        self.cp("--session-capture", str(Path(verified["capture_directory"]) / "invocation.json"))
+        self.report(session_args=("--report-session-id", verified["claude_session_id"]))
+        self.assertEqual(self.call("complete")["phase"], "complete")
+
+    def test_verifier_cannot_reuse_launch_after_new_check_or_claim_other_inputs(self):
+        self.start()
+        self.check()
+        self.fixture_executable("claude")
+        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0"}
+        with patch.dict(os.environ, env):
+            earlier = self.call("dispatch")
+        self.cp("--session-role", "verifier", "--session-id", "native-before-check")
+        self.check()
+        capture = str(Path(earlier["capture_directory"]) / "invocation.json")
+        for args in (("--session-capture", capture), ("--report-session-id", "native-before-check")):
+            rejected = self.report(session_args=args, expected=2)
+            self.assertIn("check results at verification launch", json.loads(rejected.stdout)["session_problem"])
+        with patch.dict(os.environ, env):
+            latest = self.call("dispatch")
+        args = ("--session-capture", str(Path(latest["capture_directory"]) / "invocation.json"))
+        for field in ("candidate_commit", "accepted_input_fingerprint"):
+            rejected = self.report(session_args=args, expected=2, **{field: "0" * 64})
+            self.assertIn("differ from its launch", json.loads(rejected.stdout)["session_problem"])
+        self.report(session_args=args)
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_dispatch_refuses_a_changed_executable_before_creating_a_capture(self):
         self.start()
@@ -3783,7 +3992,7 @@ class FactoryTests(unittest.TestCase):
         stale = self.check()
         (self.root / "AGENTS.md").write_text("Committed guide edit.\n")
         self.assertFalse(self.check()["eligible"])
-        commit(self.root)
+        self.project_roles({"builder": {"runtime": "codex", "model": "gpt-6.2-astra"}})
         fresh = self.check()
         self.assertTrue(fresh["eligible"])
         git(self.root, "switch", "-c", "feature")
@@ -3792,6 +4001,8 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(state["starting_commit"], before["starting_commit"])
         self.assertNotEqual(state["candidate"]["commit"], before["starting_commit"])
         self.assertNotEqual(state["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
+        self.assertEqual([item for item in state["inputs"] if item["role"] == "configuration"],
+                         [item for item in before["inputs"] if item["role"] == "configuration"])
         self.assertEqual([check["eligible"] for check in state["checks"]], [False, False, True])
         target = self.area / "shared-target"
         git(self.root, "worktree", "add", str(target), "main")

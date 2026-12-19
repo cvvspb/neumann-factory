@@ -6,6 +6,7 @@ import re
 from .common import Refused, digest, is_blocked, local, require
 
 RUN_ROLES = ("designer", "coordinator", "builder", "verifier", "observer")
+REVIEW_ROLES = {"verifier", "observer"}
 ROLE_DEFAULTS = {
     role: {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
     for role in ("designer", "coordinator", "builder", "observer", "explorer", "architect")
