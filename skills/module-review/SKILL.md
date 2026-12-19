@@ -15,6 +15,10 @@ a group of classes or an entire subsystem. At a real call site, show what
 the caller gets and what it must know. Include informal obligations such as
 ordering, shared state, defaults, side effects and failure recovery.
 
+Could a fresh agent tell from the paths where a change belongs and which
+dependencies are allowed? If the layout misleads, describe a likely
+mistake and its cost.
+
 A deep module hides substantial work behind a simple interface. Identify
 one design decision that callers still have to reconstruct. Trace where
 it would need to change and which dependency a maintainer could easily

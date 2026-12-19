@@ -20,6 +20,9 @@ test around that guess and report that everything passes. If the detail that
 would have caught the mistake is buried in yesterday's chat, you end up doing
 the review from memory.
 
+Directory structure is a form of context. A path like `src/generated/invoice.ts`
+prompts a fresh agent to check whether the change belongs in the generator.
+
 A few deterministic rules help agents do better work. The Builder gets a
 specific assignment and the version of the brief you agreed. A fresh Verifier
 starts from that agreement and the code, before reading the Builder's account.

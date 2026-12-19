@@ -12,6 +12,10 @@ from its own language, decisions and entry points. Pick a representative
 operation that crosses those boundaries. For a narrow question, go straight
 to the path that could settle it.
 
+Treat directory and file names as clues to ownership, dependencies and
+constraints. Check those clues against code, tests and project decisions,
+and flag misleading names.
+
 Follow one concrete input to an observable result. At each consequential
 handoff, find who owns the state, what gets passed, which rule must hold and
 where it is enforced or merely assumed. Connect those responsibilities to
