@@ -999,6 +999,7 @@ class FactoryTests(unittest.TestCase):
                 path.write_bytes(original)
                 refused(name)
                 git(self.root, "update-index", "--no-assume-unchanged", "--", name)
+                git(self.root, "restore", "--source=HEAD^", "--staged", "--worktree", "--", name)
                 commit(self.root)
 
         (self.root / "AGENTS.md").write_text("Updated guide for the accepted change.\n")
