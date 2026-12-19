@@ -17,6 +17,11 @@ integrated behaviour and actual captured check results. When the change has a
 complete or outstanding and flag any discrepancy between the checklist and the
 evidence.
 
+Justify each blocker with evidence of an unmet accepted requirement,
+an introduced regression or invalid or missing mandatory evidence.
+Pre-existing defects block only when they prevent the agreed outcome.
+Report other findings as non-blocking.
+
 On a follow-up, use your earlier findings as context and assess the current
 assignment, repair and regressions against the accepted requirements. Read
 the new candidate and captured checks and return a new verdict, even when
