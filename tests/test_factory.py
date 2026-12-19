@@ -919,6 +919,51 @@ class FactoryTests(unittest.TestCase):
         self.call("integrate")
         self.assertNotEqual(self.state()["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
 
+    def test_integrate_checks_candidate_blobs_even_with_clean_accepted_working_files(self):
+        selected = ("requirements.md", "first.md", "last binding.md")
+        for name in selected[1:]:
+            (self.root / name).write_text(f"Accepted {name}.\n")
+        commit(self.root)
+        self.create_run("--accepted-revision", "HEAD", changes=selected)
+        report = self.area / "builder.md"
+        report.write_text("Builder return for review.")
+        args = ("integrate", "--report", str(report), "--session-id", "build-1", "--runtime", "codex")
+        paths = sorted(self.directory.rglob("*"))
+        record = self.directory / "run.json"
+        handoff = self.directory / "handoff.md"
+        saved = record.read_bytes(), handoff.read_bytes()
+
+        def refused(name):
+            self.assertEqual(git(self.root, "status", "--porcelain"), "")
+            result = self.call(*args, expected=2)
+            self.assertIn("Candidate differs from accepted agreement: " + name, result.stderr)
+            self.assertEqual((record.read_bytes(), handoff.read_bytes()), saved)
+            self.assertEqual(sorted(self.directory.rglob("*")), paths)
+
+        for name in (selected[0], selected[-1]):
+            path = self.root / name
+            original = path.read_bytes()
+            with self.subTest(name=name, candidate="missing blob"):
+                with (self.root / ".git/info/exclude").open("a") as exclude:
+                    exclude.write(f"/{name}\n")
+                git(self.root, "rm", "--cached", "--", name)
+                commit(self.root)
+                refused(name)
+                git(self.root, "add", "--force", "--", name)
+                commit(self.root)
+            with self.subTest(name=name, candidate="different blob"):
+                path.write_text("Different committed agreement.\n")
+                commit(self.root)
+                git(self.root, "update-index", "--assume-unchanged", "--", name)
+                path.write_bytes(original)
+                refused(name)
+                git(self.root, "update-index", "--no-assume-unchanged", "--", name)
+                commit(self.root)
+
+        (self.root / "AGENTS.md").write_text("Updated guide for the accepted change.\n")
+        commit(self.root)
+        self.assertEqual(self.call(*args)["phase"], "verifying")
+
     def test_integrate_does_not_adopt_candidate_for_failed_or_mismatched_builder(self):
         self.create_run()
         candidate = self.state()["candidate"]
@@ -1667,6 +1712,22 @@ class FactoryTests(unittest.TestCase):
         self.assertFalse((self.area / "diff-called").exists())
         self.assertEqual((self.directory / "run.json").read_bytes(), before)
 
+        source.write_text("print('committed')\n")
+        git(self.root, "add", "--", "code.py")
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        capture = Path(record["capture_directory"]) / "invocation.json"
+        self.assertIn("Candidate HEAD or working-tree contents changed", self.report(
+            session_args=("--session-capture", str(capture)), candidate_commit=head, expected=2).stderr)
+        self.assertEqual((self.directory / "run.json").read_bytes(), before)
+        self.assert_completion_refused("Candidate HEAD or working-tree contents changed.")
+
+        self.assertEqual(self.cp("--reconcile", "--clear-blockers")["phase"], "building")
+        self.assertEqual(self.state()["candidate"]["commit"], head)
+        self.assertIsNone(self.state()["active_verifier"])
+        self.assertIn("during the verifying phase", self.report(expected=2).stderr)
+        self.assert_completion_refused("Completion requires the verifying phase.")
+        self.assertEqual(self.call("integrate")["phase"], "verifying")
+
     def test_dispatch_refuses_a_changed_executable_before_creating_a_capture(self):
         self.start()
         helper = Path(self.copy_helper(self.area / "standalone"))
@@ -2223,6 +2284,55 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.call("cancel")["phase"], "cancelled")
         self.assertEqual(self.state()["accepted_revision"], saved["accepted_revision"])
         self.assertEqual(self.state()["candidate"], saved["candidate"])
+
+    def test_dispatch_requires_intact_agreement_snapshots_and_allows_recovery(self):
+        binding = self.root / "scenario.md"
+        binding.write_text("Accepted scenario.\n")
+        commit(self.root)
+        self.create_run("--accepted-revision", "HEAD", changes=("requirements.md", binding.name))
+        record = self.directory / "run.json"
+        handoff = self.directory / "handoff.md"
+        saved = record.read_bytes(), handoff.read_bytes()
+        marker = self.area / "called"
+        claude = self.area / "claude"
+        claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
+        claude.chmod(0o700)
+        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}
+        for item in self.state()["inputs"]:
+            if item["role"] not in {"change", "binding"}:
+                continue
+            snapshot = self.directory / item["path"]
+            original = snapshot.read_bytes()
+            for condition in ("missing", "changed", "symlink", "fifo"):
+                with self.subTest(source=item["source"], condition=condition):
+                    snapshot.unlink()
+                    if condition == "changed":
+                        snapshot.write_bytes(original + b"Changed")
+                    elif condition == "symlink":
+                        snapshot.symlink_to(self.root / item["source"])
+                    elif condition == "fifo":
+                        os.mkfifo(snapshot)
+                    with patch.dict(os.environ, env):
+                        result = self.dispatch("--role", "verifier", expected=2)
+                    self.assertIn("Saved agreement snapshot altered, unsafe or missing: " + item["path"], result.stderr)
+                    self.assertEqual((record.read_bytes(), handoff.read_bytes()), saved)
+                    self.assertFalse(marker.exists())
+                    self.assertFalse((self.directory / "artifacts").exists())
+                    snapshot.unlink(missing_ok=True)
+                    snapshot.write_bytes(original)
+
+        binding_snapshot, = [self.directory / item["path"] for item in self.state()["inputs"]
+                             if item["role"] == "binding"]
+        binding_snapshot.unlink()
+        self.assertIn("Snapshot/assignment altered or missing", " ".join(self.call("resume")["mismatches"]))
+        self.cp("--reconcile")
+        self.assertFalse(self.call("resume")["mismatches"])
+        self.fixture_executable("claude")
+        with patch.dict(os.environ, env | {"FACTORY_FIXTURE_EXIT": "0"}):
+            self.dispatch("--role", "verifier", expected=0)
+        binding_snapshot, = [item for item in self.state()["inputs"] if item["role"] == "binding"]
+        (self.directory / binding_snapshot["path"]).unlink()
+        self.assertEqual(self.call("cancel")["phase"], "cancelled")
 
     def fixture_executable(self, name):
         executable = self.area / name
@@ -3615,6 +3725,41 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("Confirmed worker stopped", after["history"][-1]["reason"])
         self.assertIn("marked unfinished checks interrupted", after["checks"][0]["invalidated_reason"])
         self.assertEqual(self.call("resume", "--run", self.run_id)["unfinished_check_ids"], [])
+
+    def test_active_selection_refuses_malformed_saved_check_candidates(self):
+        self.create_run()
+        self.check()
+        state = self.state()
+        check, = state["checks"]
+        candidate = check["before"]
+        record = self.directory / "run.json"
+        handoff = self.directory / "handoff.md"
+        saved_handoff = handoff.read_bytes()
+        self.fixture_executable("claude")
+
+        def refused(check):
+            before = json.dumps(state | {"checks": [check]}).encode()
+            record.write_bytes(before)
+            diagnostic = "invalid saved before candidate for " + check["id"]
+            with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
+                self.assertIn(diagnostic, self.dispatch("--role", "verifier", expected=2).stderr)
+            self.assertIn(diagnostic, self.call("cancel", "--ack-stopped", expected=2).stderr)
+            self.assertEqual(record.read_bytes(), before)
+            self.assertEqual(handoff.read_bytes(), saved_handoff)
+            self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+
+        refused({key: value for key, value in check.items() if key != "before"})
+        refused(check | {"before": None})
+        refused(check | {"before": []})
+        for field, malformed in (("commit", "a" * 41), ("commit", "z" * 40),
+                                 ("status", []), ("dirty_fingerprint", "a" * 40),
+                                 ("dirty_fingerprint", "z" * 64)):
+            with self.subTest(field=field, malformed=malformed):
+                refused(check | {"before": candidate | {field: malformed}})
+        for field in candidate:
+            with self.subTest(field=field):
+                refused(check | {"before": {key: value for key, value in candidate.items() if key != field}})
+                refused(check | {"before": candidate | {field: None}})
 
     def test_repair_limits_and_new_assignment_cannot_reset_run_ceiling(self):
         self.create_run()

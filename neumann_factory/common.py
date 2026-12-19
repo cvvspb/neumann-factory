@@ -114,8 +114,9 @@ def read_json(path):
 
 def intact(run, artifact):
     try:
-        return digest(local(run, artifact["path"]).read_bytes()) == artifact["sha256"]
-    except (OSError, Refused):
+        path = local(run, artifact["path"])
+        return path.is_file() and digest(path.read_bytes()) == artifact["sha256"]
+    except (OSError, Refused, ValueError):
         return False
 
 

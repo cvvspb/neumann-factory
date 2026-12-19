@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import fcntl
 import json
 from pathlib import Path
+import re
 import uuid
 
 from . import role, session
@@ -108,12 +109,20 @@ def load_run(root, run_id):
     for field, keys in (("inputs", ("role", "source", "path", "sha256")),
                         ("history", ("at", "event", "reason")),
                         ("reports", ("id", "kind", "path", "sha256")),
-                        ("checks", ("id", "check_id", "outcome", "before", "eligible"))):
+                        ("checks", ("id", "check_id", "outcome", "eligible"))):
         rows = state.get(field)
         require(isinstance(rows, list) and all(isinstance(item, dict) and item.keys() >= set(keys) for item in rows),
                 f"{invalid} ({field})")
     for check in state["checks"]:
         require(valid_check_status(check), f"{invalid} (checks: invalid saved status for {check['id']})")
+        before = check.get("before")
+        require(isinstance(before, dict)
+                and isinstance(before.get("commit"), str)
+                and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", before["commit"])
+                and isinstance(before.get("status"), str)
+                and isinstance(before.get("dirty_fingerprint"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", before["dirty_fingerprint"]),
+                f"{invalid} (checks: invalid saved before candidate for {check['id']})")
     _validate_saved_agreement(root, state, invalid)
     return run, state
 
@@ -200,6 +209,9 @@ def dispatch_session(project, args):
         session.require_current_coordinator(state)
         if state.get("accepted_revision"):
             read_change_inputs(project, state)
+        for item in state["inputs"]:
+            if item["role"] in {"change", "binding"}:
+                require(intact(run, item), "Saved agreement snapshot altered, unsafe or missing: " + item["path"])
         verify_dispatch_sources(state)
         assignment = _read_saved_assignment(run, state["assignments"][-1])
     return session.dispatch_worker(project, run, state, assignment, args)
@@ -371,6 +383,11 @@ class Run:
                 and _configured_check_ids(config) == state["required_check_ids"],
                 "Accepted agreement, configuration or Factory inputs changed. Inspect with resume and use "
                 "checkpoint --reconcile for approved changes.")
+        if state.get("accepted_revision"):
+            for role_name, path, data in entries:
+                if role_name in {"change", "binding"}:
+                    require(_read_commit_file(self.root, path, candidate["commit"], allow_missing=True) == data,
+                            "Candidate differs from accepted agreement: " + path)
         problems = self._find_artifact_problems()
         require(not problems, "; ".join(problems))
         documents_changed = fingerprint != state["accepted_input_fingerprint"]
