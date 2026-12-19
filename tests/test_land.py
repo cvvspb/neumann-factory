@@ -13,11 +13,13 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/land.py"
 BRANCH = "codex/example"
-PROPOSAL = "openspec/changes/example/proposal.md"
 RETIRED_SPEC = "openspec/specs/retired/spec.md"
 
 
-class LandingTests(unittest.TestCase):
+class LandingFixture(unittest.TestCase):
+    change = "example"
+    archive_name = "2026-12-19-example"
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="local-landing-")
         self.addCleanup(temporary.cleanup)
@@ -48,27 +50,29 @@ class LandingTests(unittest.TestCase):
         self.write(self.primary, RETIRED_SPEC, "## Requirements\n\n### Requirement: Retire me\n")
         self.base = self.commit(self.primary)
         self.git(self.primary, "worktree", "add", "-b", BRANCH, self.project)
-        self.write(self.project, PROPOSAL, "accepted")
-        self.write(self.project, "openspec/changes/example/specs/cap/spec.md", "delta")
-        self.write(self.project, "openspec/changes/example/specs/retired/spec.md",
+        active = f"openspec/changes/{self.change}"
+        self.proposal = f"{active}/proposal.md"
+        self.write(self.project, self.proposal, "accepted")
+        self.write(self.project, f"{active}/specs/cap/spec.md", "delta")
+        self.write(self.project, f"{active}/specs/retired/spec.md",
                    "## REMOVED Requirements\n\n### Requirement: Retire me\n")
         self.write(self.project, "shared", "feature\n")
         self.write(self.project, "new.ignored", "committed feature output")
         self.git(self.project, "add", "-f", "new.ignored")
         self.feature = self.commit(self.project)
         self.make_run("run", "complete", self.feature)
-        self.write(self.bin, "pnpm", """#!/bin/sh
+        self.write(self.bin, "pnpm", f"""#!/bin/sh
 set -eu
 test "$pnpm_config_verify_deps_before_run" = false
-test "$*" = 'spec archive example --yes'
+test "$*" = 'spec archive {self.change} --yes'
 openspec "$@"
 """).chmod(0o755)
         self.write(self.primary, "node_modules/.bin/openspec", f"""#!/bin/sh
 set -eu
 mkdir -p openspec/changes/archive openspec/specs/cap
-cp openspec/changes/example/specs/cap/spec.md openspec/specs/cap/spec.md
+cp {active}/specs/cap/spec.md openspec/specs/cap/spec.md
 rm {RETIRED_SPEC}
-mv openspec/changes/example openspec/changes/archive/2026-12-19-example
+mv {active} openspec/changes/archive/{self.archive_name}
 """).chmod(0o755)
         lock = shlex.quote(str(self.primary / ".git/neumann-factory/refs/heads/main.lock"))
         self.write(self.bin, "fixture-check", f"""#!/bin/sh
@@ -112,7 +116,7 @@ printf 'checked %s\n' "$1"
                             json.dumps({"verdict": "pass", "candidate_commit": candidate,
                                         "evidence_ids": [check["id"] for check in self.checks]}))
         return self.write(root, "run.json", json.dumps({
-            "run_id": run, "project_id": self.config["project_id"], "change": PROPOSAL,
+            "run_id": run, "project_id": self.config["project_id"], "change": self.proposal,
             "checkout_root": str(self.project), "phase": phase, "starting_commit": self.base,
             "active_verifier": "verdict", "candidate": pin, "config": self.config,
             "checks": results, "required_check_ids": [check["id"] for check in self.checks],
@@ -152,6 +156,22 @@ printf 'checked %s\n' "$1"
 
     def archived(self, attempt):
         return self.archive / "run/artifacts" / attempt.parent.name / "attempt.json"
+
+    def assert_prepared_archive(self, attempt, prior, tip):
+        prepared = self.prepared(attempt)
+        candidate = Path(prepared["worktree"])
+        proposal = f"openspec/changes/archive/{self.archive_name}/proposal.md"
+        self.assertEqual(self.git(candidate, "show", f"HEAD:{proposal}"), "accepted")
+        self.assertFalse(self.git(candidate, "ls-files", "--", self.proposal))
+        self.assertFalse(self.git(candidate, "diff", "--name-only", prepared["replayed"], "HEAD", "--", prior))
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), tip)
+
+
+class LandingTests(LandingFixture):
+    def test_prepare_ignores_prior_archive_with_same_slug(self):
+        prior = "openspec/changes/archive/2026-12-18-example/proposal.md"
+        tip = self.advance(prior, "earlier proposal")
+        self.assert_prepared_archive(self.prepare(), prior, tip)
 
     def test_replayed_delivery_archives_linked_runs_and_recovers_original_tip(self):
         tree = self.git(self.primary, "rev-parse", self.base + "^{tree}")
@@ -325,6 +345,29 @@ exit 0
         self.git(self.primary, "update-ref", "refs/heads/" + BRANCH, self.feature)
         self.invoke("cleanup", self.archived(attempt))
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
+
+
+class DatedLandingTests(LandingFixture):
+    change = "2026-12-18-example"
+    archive_name = change
+
+    def test_finish_prepare_recovers_dated_archive_after_move(self):
+        prior = "openspec/changes/archive/2026-12-17-example/proposal.md"
+        tip = self.advance(prior, "earlier proposal")
+        openspec = self.primary / "node_modules/.bin/openspec"
+        openspec.write_text(openspec.read_text() + "exit 1\n")
+        attempt = self.prepare(error="openspec-archive failed")
+        candidate = Path(self.prepared(attempt)["worktree"])
+        self.assertFalse((candidate / self.proposal).exists())
+        self.assertTrue((candidate / f"openspec/changes/archive/{self.archive_name}/proposal.md").is_file())
+        (candidate / prior).write_text("unrelated staged edit")
+        self.git(candidate, "add", "--", prior)
+        (candidate / prior).write_text("earlier proposal")
+        self.invoke("finish-prepare", attempt, error="OpenSpec changed unrelated paths")
+        self.git(candidate, "restore", "--staged", "--", prior)
+        self.git(candidate, "add", "-A", "--", "openspec/changes")
+        self.invoke("finish-prepare", attempt)
+        self.assert_prepared_archive(attempt, prior, tip)
 
 
 if __name__ == "__main__":

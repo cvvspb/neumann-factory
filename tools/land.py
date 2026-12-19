@@ -338,37 +338,50 @@ def finish_prepare(path, attempt):
         require("candidate" not in attempt, "This attempt is already prepared. Use a new attempt for changes.")
         candidate = candidate_owner(attempt)
         current = observe(candidate)
-        require(clean(current) and not current["ref"], "Finish the detached rebase and commit any resolution.")
-        linear(candidate, attempt["tip"], current["head"])
         change = attempt["change"]
         active = Path("openspec/changes") / change
-        if (path.parent / "archive-start.json").exists():
-            replay = read(path.parent / "archive-start.json")["replayed"]
-        else:
-            replay = current["head"]
-        archive_root = safe(candidate, "openspec/changes/archive")
-        if safe(candidate, active).is_dir():
+        active_path = safe(candidate, active)
+        archive = Path("openspec/changes/archive")
+        archive_start = path.parent / "archive-start.json"
+        started = archive_start.exists()
+        recovering = started and not active_path.exists()
+        require(not current["ref"] and (clean(current) or
+                (recovering and not current["operations"] and not current["hidden_index_entries"])),
+                "Finish the detached rebase and commit any resolution.")
+        linear(candidate, attempt["tip"], current["head"])
+        replay = read(archive_start)["replayed"] if started else current["head"]
+        safe(candidate, archive)
+        if active_path.is_dir():
             require(replay == current["head"], "Candidate changed during OpenSpec archival.")
-            save(path.parent / "archive-start.json", {"replayed": replay})
+            save(archive_start, {"replayed": replay})
             preparation_step(candidate, path.parent, "openspec-archive",
                              ["pnpm", "spec", "archive", change, "--yes"], locks)
         else:
-            require((path.parent / "archive-start.json").is_file(),
-                    "Active OpenSpec change is missing from the candidate.")
-        archives = [entry.relative_to(candidate) for entry in
-                    archive_root.glob(f"????-??-??-{change}") if entry.is_dir()]
-        require(len(archives) == 1 and (candidate / archives[0] / "proposal.md").is_file()
-                and not (candidate / active).exists(), "Expected a single OpenSpec change archive.")
+            require(recovering, "Active OpenSpec change is missing from the candidate.")
         require(oid(candidate, "HEAD") == replay, "HEAD changed during OpenSpec archival.")
+        archive_root = safe(candidate, archive)
+        existing = {candidate / name for name in
+                    git(candidate, "ls-tree", "--name-only", "-z", replay, "--", f"{archive}/").split("\0")}
+        archives = [entry.relative_to(candidate) for entry in archive_root.glob("*") if entry not in existing]
+        date_prefix = r"[0-9]{4}-[0-9]{2}-[0-9]{2}-"
+        archive_name = re.escape(change) if re.match(date_prefix, change) else date_prefix + re.escape(change)
+        require(len(archives) == 1 and re.fullmatch(archive_name, archives[0].name)
+                and safe(candidate, archives[0]).is_dir()
+                and safe(candidate, archives[0] / "proposal.md").is_file()
+                and not safe(candidate, active).exists(), "Expected a single OpenSpec change archive.")
         allowed = [active, archives[0]]
         allowed.extend(Path("openspec/specs") / item.parent.name / "spec.md"
                        for item in (project / active / "specs").glob("*/spec.md"))
-        changed = (git(candidate, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--")
-                   + git(candidate, "ls-files", "--others", "--exclude-standard", "-z")).split("\0")[:-1]
+        unstaged = git(candidate, "diff", "--name-only", "--no-renames", "-z", "--")
+        staged = git(candidate, "diff", "--cached", "--name-only", "--no-renames", "-z", replay, "--")
+        untracked = git(candidate, "ls-files", "--others", "--exclude-standard", "-z")
+        pending = set((unstaged + untracked).split("\0")) - {""}
+        changed = pending.union(staged.split("\0")) - {""}
         require(all(any(Path(name).is_relative_to(scope) for scope in allowed)
                     for name in changed), "OpenSpec changed unrelated paths.")
-        if changed:
-            git(candidate, "--literal-pathspecs", "add", "-A", "--", *changed)
+        # During recovery a staged deletion is already absent from the index.
+        if pending:
+            git(candidate, "--literal-pathspecs", "add", "-A", "--", *sorted(pending))
         git(candidate, "commit", "-m", f"Archive OpenSpec change {change}")
         observed = observe(candidate)
         require(clean(observed) and not observed["ref"], "Candidate is dirty after archival.")
