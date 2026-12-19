@@ -25,9 +25,11 @@ The workflow SHALL allow an explicitly selected external worktree path.
 ### Requirement: Each feature Coordinator owns integration and cleanup
 
 Each feature Coordinator SHALL integrate its own verified change and clean
-up its own worktree. The workflow SHALL serialize updates to the shared
-target branch. A Coordinator SHALL advance it only to a combined commit
-with passing required checks based on the current target tip.
+up its own worktree and dedicated local feature branch. Only the delivery
+Coordinator SHALL remove that branch, after preserving the evidence and
+successfully removing the worktree. The workflow SHALL serialize
+updates to the shared target branch. A Coordinator SHALL advance it only to
+a combined commit with passing required checks based on the current target tip.
 
 #### Scenario: Two Coordinators prepare to update the same branch
 
@@ -46,18 +48,38 @@ with passing required checks based on the current target tip.
 
 #### Scenario: A change is integrated successfully
 
-- **WHEN** the target branch contains the verified change, the run is
-  complete, its workers have stopped and its worktree is clean
-- **THEN** that feature's Coordinator records the integrated commit,
-  preserves the run record outside the worktree and removes the worktree
-  using Git
+- **WHEN** the target contains the recorded landing of the verified change,
+  the run is complete, workers and checks have stopped and the clean worktree
+  is still on its dedicated branch at the verified tip
+- **THEN** the Coordinator records the source and integrated commits, confirms
+  the external run archive and removes the worktree using Git
+- **AND** the Coordinator deletes only that local branch if it is still at
+  the verified tip and unused by any worktree
+
+#### Scenario: The landing rewrites the verified commits
+
+- **WHEN** the verified tip is absent from the integrated commit's history
+- **THEN** the Coordinator confirms the recorded correspondence between the
+  verified source and the checked landing and preserves the original commits
+  in the archive before removing the worktree and branch
 
 #### Scenario: Integration or cleanup is blocked
 
-- **WHEN** a conflict remains unresolved, a required check fails, a cleanup
-  prerequisite is missing or Git refuses removal
-- **THEN** that feature's Coordinator retains the affected worktree and
-  reports the blocker
+- **WHEN** a conflict remains unresolved, a required check fails, the branch
+  or tip differs, a prerequisite is missing, the archive cannot be confirmed
+  or Git refuses worktree removal
+- **THEN** the Coordinator retains the worktree and branch and reports the blocker
+
+#### Scenario: Branch cleanup is blocked after removing the worktree
+
+- **WHEN** the branch moves, another checkout uses it or Git refuses deletion
+- **THEN** the Coordinator leaves the branch and the successful landing intact,
+  retains the archive and reports incomplete cleanup
+
+#### Scenario: The Designer lands only the accepted specs
+
+- **WHEN** a Designer lands specs before delivery
+- **THEN** the feature branch and worktree remain available for the Coordinator
 
 ### Requirement: Demonstrate parallel delivery on the Factory itself
 
@@ -86,7 +108,8 @@ the target is still at the recorded tip.
 - **WHEN** the Coordinator prepares a verified linear feature for landing
 - **THEN** the Coordinator rebases the feature commits onto the recorded
   target tip in a detached worktree and checks the resulting committed candidate
-- **AND** the original feature branch and source revision remain available
+- **AND** the original feature branch remains at the verified source revision
+  through landing and evidence preservation
 - **AND** the Coordinator records the source and landed revisions
 
 #### Scenario: The source has a merge absent from main
