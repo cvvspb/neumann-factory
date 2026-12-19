@@ -463,15 +463,15 @@ cases the feature branch and worktree stay available for the Coordinator.
 
 ## Run independent changes in parallel
 
-Assign a Coordinator, run ID and unique change slug to each accepted change.
+Assign a Coordinator and unique change slug to each accepted change.
 Use each change's existing dedicated worktree or follow the
 [direct-entry worktree setup](#create-a-feature-worktree) to create one. Choose
 a base containing the project attachment when creating a worktree for a parallel
 run. Record the base commit, accepted project commit, shared target branch,
 feature branch and worktree path.
 
-Set `PROJECT` to the feature worktree. Build, check, verify and
-[pause and resume](#pause-resume-and-repair) there with the same run ID. Each
+Set `PROJECT` to the feature worktree. Use the ID returned by `start` to
+build, check, verify and [pause and resume](#pause-resume-and-repair) there. Each
 worktree has its own ignored `.agent/runs/`, with separate assignments and
 evidence. For self-hosting, point `FACTORY` to a separate stable checkout of
 Neumann Factory at the run's pinned framework revision. Keep it at that revision
@@ -725,11 +725,13 @@ selects the proposal, behavioural delta and binding design file.
 ```sh
 cd "$PROJECT"
 CHANGE=openspec/changes/my-change
-python3 "$FACTORY/neumann-factory" start --run change-001 \
+START=$(python3 "$FACTORY/neumann-factory" start \
   --change "$CHANGE/proposal.md" --binding-file "$CHANGE/specs/example/spec.md" \
   --binding-file "$CHANGE/design.md" --accepted-revision "$ACCEPTED_PROJECT_COMMIT" \
-  --assignment /path/to/assignment.md --next 'Launch the Builder' \
-  --coordinator-selection "$SELECTION"
+  --assignment /path/to/assignment.md \
+  --coordinator-selection "$SELECTION")
+printf '%s\n' "$START"
+RUN=$(printf '%s\n' "$START" | python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
 ```
 
 `start` checks each selected file's bytes against that commit. An unrelated
@@ -738,6 +740,10 @@ accepted revision, identify the path and resolve the discrepancy with the user
 before starting the run. Keep `tasks.md` as editable delivery guidance and leave
 the shared project configuration as it stands. For a single accepted Markdown
 file, pass `--change` and `--accepted-revision` without `--binding-file`.
+
+The example saves the returned `run_id` in `RUN` for subsequent commands.
+The run starts in the ready phase. Open the returned `handoff` path to see
+the saved assignment and steps for preparing Builder dispatch.
 
 Use the same `--role-overrides "$OVERRIDES"` when the pre-launch resolution
 used caller overrides. For an [already-open Coordinator](#already-open-coordinator),
@@ -750,7 +756,7 @@ before launch. For Claude Code, `launch` also rechecks revision-bound files
 before starting a new worker.
 
 ```sh
-python3 "$FACTORY/neumann-factory" checkpoint --run change-001 \
+python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
   --reason 'Assignment ready for the builder' --phase building
 ```
 
@@ -766,12 +772,12 @@ checks; explicitly repeat a narrower selection and its reason if still justified
 After the builder returns, commit only the assignment files and record the return:
 
 ```sh
-python3 "$FACTORY/neumann-factory" resume --run change-001
-python3 "$FACTORY/neumann-factory" checkpoint --run change-001 \
+python3 "$FACTORY/neumann-factory" resume --run "$RUN"
+python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
   --reconcile --reason 'Integrated and committed the accepted assignment' \
   --report-kind builder --report /path/to/builder-return.txt --phase verifying \
   --next 'Capture required checks, then obtain a fresh verifier'
-python3 "$FACTORY/neumann-factory" check --run change-001 --id unit
+python3 "$FACTORY/neumann-factory" check --run "$RUN" --id unit
 ```
 
 Run each required check. Commands execute as argument arrays, in the configured
@@ -787,10 +793,10 @@ It must list the latest captured evidence ID for every required check. Import th
 original report bytes, then complete:
 
 ```sh
-python3 "$FACTORY/neumann-factory" checkpoint --run change-001 \
+python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
   --reason 'Fresh verifier assessed this candidate and these inputs' \
   --report-kind verifier --report /path/to/verifier.json
-python3 "$FACTORY/neumann-factory" complete --run change-001
+python3 "$FACTORY/neumann-factory" complete --run "$RUN"
 ```
 
 Any subsequent check clears the active verifier. Changes to candidate, documents,
@@ -844,7 +850,7 @@ If a selected file changes, agree the revision with the user, commit the revised
 files, and explicitly name their new project commit.
 
 ```sh
-python3 "$FACTORY/neumann-factory" checkpoint --run change-001 \
+python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
   --reconcile --accepted-revision "$REVISED_PROJECT_COMMIT" \
   --reason 'Accepted revised success example' --phase verifying
 ```

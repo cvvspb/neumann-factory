@@ -176,7 +176,7 @@ class Run:
         required = _select_checks(config, args.required, args.reason)
         require(Path(args.assignment).read_bytes().strip(), "Empty assignment.")
         current = read_candidate(root)
-        run_id = slug(args.run or (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]))
+        run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
         run = local(root, ".agent/runs/" + run_id)
         run.mkdir()
         state = {"run_id": run_id, "project_id": config["project_id"],
@@ -189,7 +189,11 @@ class Run:
                  "assignments": [_save_assignment(run, args.assignment, 1)], "sessions": [],
                  "role_settings": selections,
                  "repair_limit": config.get("repair_limit", 2), "run_repairs": 0,
-                 "blockers": [], "next_action": args.next, "checks": [], "reports": [],
+                 "blockers": [], "checks": [], "reports": [],
+                 "next_action": "To prepare Builder dispatch, review the saved assignment, pinned role "
+                                "instructions and Builder launch settings. "
+                                f"Then run `checkpoint --phase building --run {run_id} "
+                                "--reason 'Ready to dispatch the Builder'`.",
                  "active_verifier": None, "history": []}
         session.record_coordinator(state, args.session_id, role.get_observed_settings(args))
         instance = cls(root, framework, run, state)

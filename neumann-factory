@@ -68,15 +68,13 @@ def parser():
     lookup.add_argument("--role", choices=sorted(ROLE_DEFAULTS), help="Include this role's native CLI arguments.")
     lookup.add_argument("--overrides", type=Path, help="Caller role overrides JSON.")
     lookup.add_argument("--run", help="Use the resolved selections saved for this run.")
-    begin = sub.add_parser("start")
-    begin.add_argument("--run")
+    begin = sub.add_parser("start", allow_abbrev=False)
     begin.add_argument("--change", required=True)
     begin.add_argument("--binding-file", action="append", default=[], metavar="PATH",
                        help="Additional canonical project file, repeatable. Requires --accepted-revision.")
     begin.add_argument("--accepted-revision", metavar="COMMIT",
                        help="Verify the selected change and binding files against this project commit.")
     begin.add_argument("--assignment", required=True)
-    begin.add_argument("--next", required=True)
     begin.add_argument("--required")
     begin.add_argument("--reason")
     begin.add_argument("--role-overrides", type=Path, help="Caller role overrides JSON.")

@@ -8,10 +8,15 @@ if sys.argv[1:3] == ["auth", "status"]:
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}))
     sys.exit(0)
 session = sys.argv[sys.argv.index("--session-id") + 1]
-capture = Path(".agent/runs/risk/artifacts") / ("claude-" + session)
+prompt = sys.stdin.buffer.read()
+run_prefix = b"Run and evidence: "
+run_path, = (line.removeprefix(run_prefix) for line in prompt.splitlines() if line.startswith(run_prefix))
+run_id = Path(run_path.decode()).parent.name
+capture = Path(".agent/runs") / run_id / "artifacts" / ("claude-" + session)
 dispatch, = map(json.loads, (capture / "events.jsonl").read_text().splitlines())
 assert dispatch["event"] == "worker_dispatched" and dispatch["claude_session_id"] == session
-assert sys.stdin.buffer.read() == (capture / "prompt.md").read_bytes()
+assert dispatch["run_id"] == run_id
+assert prompt == (capture / "prompt.md").read_bytes()
 if os.environ.get("FACTORY_NATIVE_PLUGIN"):
     assert sys.argv[sys.argv.index("--plugin-dir") + 1] == os.environ["FACTORY_NATIVE_PLUGIN"]
     assert "--safe-mode" not in sys.argv and "--strict-mcp-config" in sys.argv

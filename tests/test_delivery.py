@@ -463,11 +463,12 @@ else:
                     subprocess.run([*helper, "init"], check=True)
                     assignment = root / "scratch/assignment.md"
                     assignment.write_text("fixture assignment")
-                    subprocess.run([*helper, "start", "--run", "fixture", "--change", "accepted.md",
-                                    "--accepted-revision", "HEAD", "--assignment", str(assignment),
-                                    "--next", "fixture builder", "--role-overrides", str(overrides),
-                                    "--coordinator-selection", str(selection), "--session-id", "fixture",
-                                    "--runtime", "codex"], check=True)
+                    started = subprocess.run([*helper, "start", "--change", "accepted.md",
+                                              "--accepted-revision", "HEAD", "--assignment", str(assignment),
+                                              "--role-overrides", str(overrides),
+                                              "--coordinator-selection", str(selection), "--session-id", "fixture",
+                                              "--runtime", "codex"], check=True, stdout=subprocess.PIPE)
+                    (root / "scratch/run-start.json").write_bytes(started.stdout)
                     print(json.dumps({"type": "thread.started", "thread_id": "fixture"}), flush=True)
                 Path(option("--output-last-message")).write_text('{"completion_claim": true}')
             """))
@@ -497,7 +498,9 @@ else:
         launched, folder = driver("selected-runtime", configured_env)
         self.assertEqual(launched.returncode, 0, launched.stdout + launched.stderr)
         selection = resources.read_json(folder / "test-command/role-selection.json")
-        state = resources.read_json(self.repo / ".agent/runs/fixture/run.json")
+        started = resources.read_json(folder / "scratch/run-start.json")
+        state = resources.read_json(self.repo / ".agent/runs" / started["run_id"] / "run.json")
+        self.assertEqual(state["run_id"], started["run_id"])
         metadata = resources.read_json(folder / "result.json")
         self.assertEqual(state["config"]["framework_ref"], revision)
         self.assertEqual(state["config"]["checks"], [{"id": "public", "argv": ["true"]}])

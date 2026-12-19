@@ -49,19 +49,22 @@ mandatory, block the dependent step and continue independent work.
    the attachment separately from unrelated work. Use a clean fixture when unrelated
    work prevents an honest committed candidate. Start and resume from inside
    the feature worktree or pass `--project` with its root before the command.
-2. `start` a run with the primary `--change`, assignment, exclusions and next
-   action. Supply the accepted project commit via `--accepted-revision` and each
-   additional binding path via `--binding-file`. The helper checks the selected
-   files before creating the run. Identify any missing or changed file and
-   resolve it with the user before startup. Keep delivery checklists outside
-   the binding inputs. Existing single-file starts also work. All configured
-   checks are mandatory unless a narrower set has a recorded scope-based reason.
+2. `start` a run with the primary `--change` and the `--assignment` brief,
+   including exclusions. Supply the accepted project commit via
+   `--accepted-revision` and each additional binding path via `--binding-file`.
+   The helper checks the selected files before creating the run. Identify any
+   missing or changed file and resolve it with the user before startup.
+   Keep delivery checklists outside the binding inputs. Existing single-file
+   starts also work. All configured checks are mandatory unless a narrower
+   set has a recorded scope-based reason.
    Resolve settings before opening a fresh Coordinator and send the launch
    selection and same overrides to `start`. An existing chat can start or
    resume without confirmation. Record available Coordinator observations
    at `start` or `checkpoint --session-role coordinator`. Continue if the
    chat's settings are unknown or differ from the saved launch choices.
    See [role settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
+   Use the returned `run_id` in subsequent commands. The ready run's handoff
+   includes the saved assignment and steps for preparing Builder dispatch.
 3. Immediately before a host dispatch, run `checkpoint --phase building` for the
    current assignment. On success, launch a fresh Builder using the pinned role
    snapshot, assignment and saved role settings. For Codex, use the host or
