@@ -34,22 +34,30 @@ def integer_fields(values, keys):
     return {key: values[key] for key in keys if type(values.get(key)) is int and values[key] >= 0}
 
 
+def _stream_events(lines):
+    for number, line in enumerate(lines, start=1):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            yield number, event
+
+
 def session_events(stdout, session_id):
     if stdout.is_file():
         with stdout.open("rb") as stream:
-            for number, line in enumerate(stream, start=1):
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(event, dict) and event.get("session_id") == session_id:
+            for number, event in _stream_events(stream):
+                if event.get("session_id") == session_id:
                     yield number, event
 
 
-def role_observations(directory, record):
+def role_observations(events, record):
     requested = record.get("requested", {})
     values = {"model": [], "effort": []}
-    for _, event in session_events(directory / record["stdout"], record["claude_session_id"]):
+    for event in events:
+        if event.get("session_id") != record["claude_session_id"]:
+            continue
         if event.get("type") == "system" and event.get("subtype") == "init":
             reported = event
         elif event.get("type") == "assistant" and isinstance(event.get("message"), dict):
@@ -337,8 +345,8 @@ def _run_worker(project, command, env, prompt, directory, record, *, revalidate=
         record["duration_ms"] = round((time.monotonic() - started) * 1000)
 
 
-def _record_role_observations(directory, record, description):
-    record["observed"] = role_observations(directory, record)
+def _record_role_observations(directory, record, description, stdout):
+    record["observed"] = role_observations((event for _, event in _stream_events(stdout.splitlines())), record)
     record["mismatches"] = (find_setting_mismatches(record["requested"], record["observed"])
                             if "requested" in record else [])
     if record["mismatches"]:
@@ -439,14 +447,19 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
             # Launch diagnostics and the interrupt status are already in the capture.
             pass
         finally:
-            _record_role_observations(directory, record, description)
+            stdout = b""
+            record["capture_outputs"] = []
+            for key in ("stdout", "stderr"):
+                path = directory / record[key]
+                if path.is_file():
+                    data = path.read_bytes()
+                    record["capture_outputs"].append({"path": str(path.relative_to(run)), "sha256": digest(data)})
+                    if key == "stdout":
+                        stdout = data
+            _record_role_observations(directory, record, description, stdout)
             outcome = {key: record[key] for key in (
                 "exit_status", "duration_ms", "launch_error", "interrupted", "review_problem",
             ) if key in record}
-            record["capture_outputs"] = [
-                {"path": str(path.relative_to(run)), "sha256": digest(path.read_bytes())}
-                for key in ("stdout", "stderr") if (path := directory / record[key]).is_file()
-            ]
             atomic(manifest, json.dumps(record, indent=2).encode() + b"\n")
             write_event(events, identity, "worker_outcome", record["finished_at"],
                         invocation_record=str(manifest.relative_to(run)), **outcome)

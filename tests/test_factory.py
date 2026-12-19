@@ -1034,6 +1034,37 @@ class FactoryTests(unittest.TestCase):
         self.create_run()
         self.assertIn("another run", self.call(*commands[1], "--session-id", "original", expected=2).stderr)
 
+    def test_dispatch_rejects_stdout_replaced_after_observing_settings(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from types import SimpleNamespace
+
+        from neumann_factory import claude, run as delivery
+
+        self.project_roles({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}})
+        self.create_run()
+        self.fixture_executable("claude")
+        record_observations = claude._record_role_observations
+
+        def swap_stdout(directory, record, *args):
+            record_observations(directory, record, *args)
+            path = directory / record["stdout"]
+            original = path.read_bytes()
+            path.write_bytes(original.replace(b'"model": "claude-opus-5-5"', b'"model": "claude-sonnet-5"'))
+
+        summary = StringIO()
+        with (patch.dict(os.environ, self.worker_env()),
+              patch.object(claude, "_record_role_observations", side_effect=swap_stdout),
+              redirect_stdout(summary), redirect_stderr(StringIO())):
+            status = delivery.dispatch_session(self.root.resolve(), SimpleNamespace(role="builder", brief_path=None))
+        record = json.loads(summary.getvalue())
+        self.assertEqual(status, 2, record)
+        self.assertEqual(record["observed"]["model"], "claude-opus-5-5")
+        self.assertIn("Capture output altered", record["return_problem"])
+        stream = Path(record["capture_directory"]) / record["stdout"]
+        self.assertIn(b'"model": "claude-sonnet-5"', stream.read_bytes())
+        self.assertEqual(self.state()["reports"], [])
+
     def test_dispatch_interrupted_import_recovers_exact_builder_return_once(self):
         self.project_roles({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}})
         self.create_run()
@@ -1050,6 +1081,23 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("Unregistered builder capture", self.call("report", "builder", str(builder), expected=2).stderr)
         self.assertIn("differ from the captured return", self.call(*args, expected=2).stderr)
         builder.write_text("PRIVATE_FIXTURE_RESULT")
+        capture = Path(result["capture_directory"])
+        stream = capture / result["stdout"]
+        manifest = capture / "invocation.json"
+        original_stdout, original_manifest = stream.read_bytes(), manifest.read_bytes()
+        mismatched = original_stdout.replace(b'"model": "claude-opus-5-5"', b'"model": "claude-sonnet-5"')
+        self.assertNotEqual(mismatched, original_stdout)
+        invocation = json.loads(original_manifest)
+        relative_stdout = str(stream.relative_to(self.directory.resolve()))
+        output = next(item for item in invocation["capture_outputs"] if item["path"] == relative_stdout)
+        output["sha256"] = hashlib.sha256(mismatched).hexdigest()
+        stream.write_bytes(mismatched)
+        manifest.write_text(json.dumps(invocation))
+        before = self.state()
+        self.assertIn("Capture observations differ from stdout", self.call(*args, expected=2).stderr)
+        self.assertEqual(self.state(), before)
+        stream.write_bytes(original_stdout)
+        manifest.write_bytes(original_manifest)
         report = self.call(*args)
         self.assertEqual(self.call(*args)["report_id"], report["report_id"])
         self.call("integrate", "--report", str(builder), "--session-id", result["claude_session_id"])

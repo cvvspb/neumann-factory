@@ -296,6 +296,8 @@ def captured_report(run, capture, producer):
     require(not result.get("is_error") and result.get("subtype", "success") == "success"
             and isinstance(result.get("result"), str) and result["result"].strip(),
             "Claude did not return a successful nonempty report.")
+    require(capture["observed"] == claude.role_observations(events, capture),
+            "Capture observations differ from stdout.")
     return result["result"].encode()
 
 
