@@ -271,8 +271,7 @@ def prompt(args, checks, launch=None):
             _, selection = launch
             shared += (
                 "The driver opened this Coordinator with the resolved native launch settings. "
-                f"Pass --role-settings {json.dumps(str(selection))} --runtime codex to start. "
-                "Record your runtime's session ID and any observed settings when available. "
+                f"Pass --role-settings {json.dumps(str(selection))} to start. "
                 "Use the saved selections for native workers in the current sandbox. "
             )
         shared += (
@@ -505,9 +504,8 @@ def run(args):
         if effort:
             cmd += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
     env = os.environ.copy()
-    env.pop("CODEX_THREAD_ID", None)
-    env.pop(SETTINGS_ENV, None)
-    env.pop(ROLE_OVERRIDES_ENV, None)
+    for key in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", SETTINGS_ENV, ROLE_OVERRIDES_ENV):
+        env.pop(key, None)
     if args.factory:
         # Keep Factory startup in the same home as lookup and sandboxed commands.
         # Codex itself still needs its sign-in outside the solver's writable scratch.

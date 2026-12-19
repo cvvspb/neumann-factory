@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import sys
 
+for variable in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+    assert variable not in os.environ
 if sys.argv[1:3] == ["auth", "status"]:
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}))
     sys.exit(0)

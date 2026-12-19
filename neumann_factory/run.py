@@ -196,7 +196,7 @@ class Run:
                                 f"After an interruption, run `resume --run {run_id}` and resolve "
                                 "any mismatches before dispatch.",
                  "active_verifier": None, "history": []}
-        session.record_coordinator(state, args.session_id, role.get_observed_settings(args))
+        session.record_coordinator(state)
         instance = cls(root, framework, run, state)
         instance._save("start", "Bounded assignment accepted from " + args.change)
         result = {"run_id": run_id, "handoff": str(run / "handoff.md"), "accepted_input_fingerprint": fingerprint}

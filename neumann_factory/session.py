@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from . import claude
-from .common import FACTORY_ROOT, Refused, digest, intact, local, now, require, slug
+from .common import FACTORY_ROOT, Refused, digest, intact, local, now, require, runtime_identity, slug
 from .role import (
     ROLE_FIELDS, find_setting_mismatches, get_observed_settings, get_requested_settings,
     read_instructions, select_worker,
@@ -76,17 +76,23 @@ def _find_session_problem(run, state, session):
     if session is None:
         return None
     role, session_id = session["role"], session["session_id"]
+    thread_id = session.get("thread_id", "unknown")
+    label = f"{role} session {session_id}"
     related = [session]
-    if session_id != "unknown":
-        related = [item for item in state["sessions"] if item["role"] == role and item["session_id"] == session_id]
+    if thread_id != "unknown":
+        label = f"{role} thread {thread_id}"
+        related = [item for item in state["sessions"] if item["role"] == role and item.get("thread_id") == thread_id]
+    elif session_id != "unknown":
+        related = [item for item in state["sessions"] if item["role"] == role
+                   and item.get("thread_id", "unknown") == "unknown" and item["session_id"] == session_id]
     for item in related:
         # An interactive Coordinator reports observations. Captured dispatches must match their launch.
         if item.get("mismatches") and (role != "coordinator" or item.get("capture")):
-            return f"{role} session {session_id} reported a settings mismatch: " + "; ".join(item["mismatches"])
+            return f"{label} reported a settings mismatch: " + "; ".join(item["mismatches"])
         if item.get("launch_failure"):
-            return f"{role} session {session_id} failed with settings {item['requested']}: {item['launch_failure']}"
+            return f"{label} failed with settings {item['requested']}: {item['launch_failure']}"
         if item.get("capture") and not intact(run, item["capture"]):
-            return f"{role} session {session_id} capture was altered or removed."
+            return f"{label} capture was altered or removed."
     return None
 
 
@@ -131,6 +137,11 @@ def _import_session(run, state, args):
         return _describe_launch(state, role, session_id, values, **evidence)
     if args.session_role:
         evidence = {"launch_failure": args.launch_failure} if args.launch_failure and state.get("role_settings") else {}
+        if args.session_role == "coordinator":
+            runtime, session_id, thread_id = runtime_identity()
+            if (thread_id and args.runtime in ("unknown", runtime)
+                    and args.session_id.lower() in ("unknown", session_id, thread_id)):
+                evidence["thread_id"] = thread_id
         return _describe_launch(state, args.session_role, args.session_id, get_observed_settings(args), **evidence)
     require(not args.launch_failure, "--launch-failure requires --session-role.")
     return None
@@ -175,9 +186,13 @@ def _resolve_producer(state, role, imported, session_id, report):
     return latest
 
 
-def record_coordinator(state, session_id, observations):
-    """Retain the initial Coordinator observations, including mismatches."""
-    state["sessions"].append(_describe_launch(state, "coordinator", session_id, observations))
+def record_coordinator(state):
+    """Retain the initial Coordinator's native identity and any settings mismatch."""
+    runtime, session_id, thread_id = runtime_identity()
+    observations = {"runtime": runtime or "unknown", "model": "unknown", "effort": "unknown"}
+    state["sessions"].append(_describe_launch(
+        state, "coordinator", session_id or "unknown", observations, thread_id=thread_id or "unknown",
+    ))
 
 
 def record_launch(run, state, request):

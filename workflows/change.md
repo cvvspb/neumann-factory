@@ -60,8 +60,9 @@ mandatory, block the dependent step and continue independent work.
    Resolve `role-settings --role coordinator` before opening a fresh
    Coordinator and pass its output file to `start --role-settings`. An
    existing chat can start with current defaults or a resolved selection
-   and can resume without confirmation. Record available Coordinator
-   observations at `start` or `checkpoint --session-role coordinator`.
+   and can resume without confirmation. The helper records available
+   Coordinator identity at `start`. Record observations on return through
+   `checkpoint --session-role coordinator`.
    Continue if the chat's settings are unknown or differ from the saved choices.
    See [role settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
    Use the returned `run_id` in subsequent commands. The run starts in building.

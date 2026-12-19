@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from .common import Refused, atomic, git, local, now, require
+from .common import RUNTIME_IDENTITY_ENV, Refused, atomic, git, local, now, require, runtime_identity
 from .project import verify_run_storage
 from .role import get_requested_settings, build_runtime_arguments, find_setting_mismatches
 from .tracing import LANGSMITH_PLUGIN, observe, select_worker_plugin, tracing_call
@@ -111,19 +111,18 @@ def active_codex_turn(chat, home):
 
 def coordinator_context(requested_chat):
     """Identify the requesting chat and any active turn the runtime exposes."""
-    runtime_chat = os.environ.get("CODEX_THREAD_ID")
-    chat = requested_chat or runtime_chat
+    _, _, thread_id = runtime_identity()
+    chat = thread_id or requested_chat
     if not chat:
         return {}
     context = {"coordinator_chat_id": chat}
-    if chat == runtime_chat:
+    if thread_id:
         try:
-            chat = str(uuid.UUID(chat))
             home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-            active = active_codex_turn(chat, home)
+            active = active_codex_turn(thread_id, home)
             if active:
                 turn, originator = active
-                context.update(coordinator_chat_id=chat, coordinator_turn_id=turn, originator=originator)
+                context.update(coordinator_turn_id=turn, originator=originator)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
     return context
@@ -268,9 +267,10 @@ def prepare_langsmith(project, args, directory, record, env, originator):
 
 
 def _build_worker_environment():
-    """Strip inherited credentials and start with tracing disabled."""
+    """Strip inherited identities and credentials and start with tracing disabled."""
     env = os.environ.copy()
     for key in (
+        *RUNTIME_IDENTITY_ENV,
         "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
         "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",

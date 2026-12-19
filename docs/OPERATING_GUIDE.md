@@ -234,6 +234,7 @@ using the relevant runtime's controls.
 ```sh
 python3 - "$SELECTION" "$PROJECT" "$OPENING" > "$LAUNCH_LOG" <<'PY'
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -245,8 +246,11 @@ if runtime == "codex":
     command = ["codex", "exec", "--json", *data["argv"], "-"]
 else:
     command = ["claude", "-p", "--verbose", "--output-format", "stream-json", *data["argv"]]
+env = os.environ.copy()
+for name in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+    env.pop(name, None)
 with Path(opening).open("rb") as prompt:
-    sys.exit(subprocess.run(command, cwd=project, stdin=prompt).returncode)
+    sys.exit(subprocess.run(command, cwd=project, env=env, stdin=prompt).returncode)
 PY
 ```
 
@@ -257,8 +261,11 @@ requires Codex for the delivery roles. See the [evaluation guide](../evaluation/
 #### Already-open Coordinator
 
 You can start or resume a run in your current chat without confirming its
-settings. On `start`, supply `--session-id`, `--runtime`, `--model` and
-`--effort` when the runtime reports them. Omit any you cannot observe.
+settings. At `start`, the helper records native identity in `run.json`.
+`CODEX_SESSION_ID` identifies the root Codex session and `CODEX_THREAD_ID`
+identifies the active thread. `CLAUDE_CODE_SESSION_ID` identifies a Claude
+Code session. Missing or ambiguous identity and unavailable model and effort
+stay unknown. The saved launch choices are recorded separately.
 Omit `--role-settings` to use the current defaults. For a one-run override,
 resolve `role-settings --role coordinator --overrides "$OVERRIDES"` and pass
 the output file to `start --role-settings` in the same chat.
@@ -753,8 +760,9 @@ change. No Builder has been launched. Open the returned
 with its saved settings. No initial checkpoint is needed.
 
 For an [already-open Coordinator](#already-open-coordinator) using current
-defaults, omit `--role-settings`. Record available runtime observations and
-the session ID at `start` or later through `checkpoint`.
+defaults, omit `--role-settings`. Startup records the available native
+Coordinator identity automatically. Use `checkpoint` to record observations
+when returning to a run.
 
 Use the [host runtime](#fresh-sessions-in-the-installed-runtime) for Codex or
 [`launch --run "$RUN" --role builder`](#dispatch-a-claude-code-worker) for Claude
@@ -961,7 +969,8 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
   --tools Read --allowed-tools Read
 ```
 
-Omit `--coordinator-chat-id` when the coordinator chat ID is unavailable.
+Supply `--coordinator-chat-id` when you know the chat ID and the runtime
+cannot identify the active Codex thread.
 `launch` sends the selected role's checked snapshot text, checkout and
 run pointers, and the task to a fresh Claude session. If you omit `--role`,
 building selects Builder and verifying selects Verifier. By default, both
@@ -1032,7 +1041,16 @@ Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with time
 
 Building and verifying phases supply the default Builder and Verifier roles. The `--role` option selects the role and its trace label. The optional `model` comes from session initialisation, or the first observed assistant model if initialisation omits it. The `models` array identifies the model reported by each observed response and includes timing, block types and input usage where available. The `tools` array carries an observation ID, a built-in tool name (or `Tool call`), and an outcome of `returned`, `error` or `result_unobserved`. A tool's optional `model_response_id` matches the corresponding entry in `models`. Absent model identity stays unknown even when the operator requested a model with `--model`.
 
-`launch` carries `coordinator_chat_id` when supplied or available from the runtime. It adds `coordinator_turn_id` when the chat matches the current Codex thread and its rollout identifies an active turn at dispatch. This applies to Desktop, CLI and Work Mode threads. A chat-only dispatch still carries its run and worker identities. The common protocol contains metadata only. Prompt text, responses, tool arguments and raw results stay in the local capture. An integration must own any separate opt-in for exporting conversation content.
+`launch` uses the unambiguous active Codex thread as `coordinator_chat_id`.
+`--coordinator-chat-id` supplies a chat ID when the runtime thread is
+unavailable. The launch adds `coordinator_turn_id` when the active thread's
+rollout identifies a turn at dispatch. This applies to Desktop, CLI and Work
+Mode threads. A chat-only dispatch still carries its run and worker identities.
+The worker starts with its own Claude session ID. Inherited native identity
+variables are cleared from its environment even when tracing is off. The
+common protocol contains metadata only. Prompt text, responses, tool arguments
+and raw results stay in the local capture. An integration must own any separate
+opt-in for exporting conversation content.
 
 ### Trace the Factory run from the desktop coordinator
 

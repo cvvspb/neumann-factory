@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .common import FACTORY_ROOT, Refused, encoded, git, require, stop_group
+from .common import FACTORY_ROOT, Refused, encoded, git, require, runtime_identity, stop_group
 
 LANGSMITH_PLUGIN = FACTORY_ROOT / "tracing/langsmith.py"
 
@@ -82,6 +82,7 @@ def observe_run(root, run, state, event):
     data = {key: state[key] for key in ("project_id", "run_id", "framework_revision", "created_at", "phase")}
     data.update(event=event, timestamp=state["updated_at"], blocker_count=len(state["blockers"]),
                 assignment_id=assignment["id"], attempt=assignment["attempt"])
-    if os.environ.get("CODEX_THREAD_ID"):
-        data["coordinator_chat_id"] = os.environ["CODEX_THREAD_ID"]
+    _, _, thread_id = runtime_identity()
+    if thread_id:
+        data["coordinator_chat_id"] = thread_id
     return observe(root, plugin, data)

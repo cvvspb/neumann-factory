@@ -40,9 +40,9 @@ with `--role-settings FILE`. Before a fresh resume, use
 
 If assigned to an existing chat, start or resume without asking for settings
 confirmation. Start with the current defaults or pass a resolved
-`--role-settings FILE` for a one-run override. Record the available
-`--session-id`, `--runtime`, `--model` and `--effort` at `start` or on return
-with `checkpoint --session-role coordinator`.
+`--role-settings FILE` for a one-run override. The helper observes native
+Coordinator identity at `start`. On return, record the available observations
+with `checkpoint --session-role coordinator` and its session and settings flags.
 Leave unavailable observations unknown. Continue even if the chat's settings
 differ from the saved choices. Keep those launch choices intact.
 See the [operating guide](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).

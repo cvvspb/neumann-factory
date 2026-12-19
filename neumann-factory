@@ -102,10 +102,9 @@ def parser():
     command.add_argument("--id", required=True)
     sub.add_parser("resume").add_argument("--run", required=True)
     sub.add_parser("complete").add_argument("--run", required=True)
-    for command in (begin, cp):
-        command.add_argument("--session-id", default="unknown")
-        for field in ROLE_FIELDS:
-            command.add_argument("--" + field, default="unknown", help=f"Runtime-observed {field}, if available.")
+    cp.add_argument("--session-id", default="unknown")
+    for field in ROLE_FIELDS:
+        cp.add_argument("--" + field, default="unknown", help=f"Runtime-observed {field}, if available.")
     return p
 
 

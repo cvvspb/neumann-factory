@@ -444,10 +444,13 @@ else:
                 workspace = Path(option("-C"))
                 assert str(root / "test-command") + '"="read"' in " ".join(sys.argv)
                 assert "NEUMANN_EVAL_ROLE_OVERRIDES_FILE" not in os.environ
+                for key in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+                    assert key not in os.environ
                 brief = sys.stdin.read()
                 selection = root / "test-command/role-selection.json"
                 assert "--role-settings " + json.dumps(str(selection)) in brief
                 assert "--role-overrides" not in brief and "--coordinator-selection" not in brief
+                assert "--runtime" not in brief and "--session-id" not in brief
                 assert not list((root / "scratch").rglob("overrides.json"))
                 assert brief.endswith("fixture accepted brief\\n")
                 if mismatch := os.environ.get("FIXTURE_COORDINATOR_MISMATCH"):
@@ -465,8 +468,10 @@ else:
                     assignment.write_text("fixture assignment")
                     started = subprocess.run([*helper, "start", "--change", "accepted.md",
                                               "--accepted-revision", "HEAD", "--assignment", str(assignment),
-                                              "--role-settings", str(selection), "--session-id", "fixture",
-                                              "--runtime", "codex"], check=True, stdout=subprocess.PIPE)
+                                              "--role-settings", str(selection)], check=True, stdout=subprocess.PIPE,
+                                             env={**os.environ,
+                                                  "CODEX_SESSION_ID": "00000000-0000-4000-8000-000000000001",
+                                                  "CODEX_THREAD_ID": "00000000-0000-4000-8000-000000000002"})
                     (root / "scratch/run-start.json").write_bytes(started.stdout)
                     print(json.dumps({"type": "thread.started", "thread_id": "fixture"}), flush=True)
                 Path(option("--output-last-message")).write_text('{"completion_claim": true}')
@@ -474,6 +479,9 @@ else:
         codex.chmod(0o700)
         env = dict(os.environ, PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}")
         env.update({resources.BATCH_ENV: "b" * 32, resources.PUBLIC_CHECK_ENV: str(check)})
+        env.update(CODEX_SESSION_ID="00000000-0000-4000-8000-000000000003",
+                   CODEX_THREAD_ID="00000000-0000-4000-8000-000000000004",
+                   CLAUDE_CODE_SESSION_ID="00000000-0000-4000-8000-000000000005")
         for key in ("CODEX_HOME", "NEUMANN_EVAL_MODEL", "NEUMANN_EVAL_EFFORT", "NEUMANN_EVAL_ROLE_OVERRIDES_FILE"):
             env.pop(key, None)
 
@@ -504,6 +512,10 @@ else:
         self.assertEqual(state["config"]["framework_ref"], revision)
         self.assertEqual(state["config"]["checks"], [{"id": "public", "argv": ["true"]}])
         self.assertEqual(state["role_settings"], selection["role_settings"])
+        coordinator, = state["sessions"]
+        self.assertEqual(coordinator["session_id"], "00000000-0000-4000-8000-000000000001")
+        self.assertEqual(coordinator["thread_id"], "00000000-0000-4000-8000-000000000002")
+        self.assertEqual(coordinator["observed"], {"runtime": "codex", "model": "unknown", "effort": "unknown"})
         self.assertEqual({item["source"] for item in state["inputs"] if item["role"] == "framework"},
                          set(delivery.FACTORY_FILES))
         roles = {"designer", "coordinator", "builder", "verifier", "observer"}

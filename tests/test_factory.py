@@ -19,6 +19,7 @@ from unittest.mock import patch
 SOURCE = Path(__file__).resolve().parents[1]
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
 STANDALONE_ROLES = ("explorer", "architect")
+RUNTIME_IDENTITY_ENV = ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
 
 
 def git(root, *args):
@@ -155,7 +156,8 @@ class FactoryTests(unittest.TestCase):
         self.area = Path(self.temp.name)
         home = self.area / "home"
         home.mkdir()
-        isolated = patch.dict(os.environ, HOME=str(home))
+        env = {key: value for key, value in os.environ.items() if key not in RUNTIME_IDENTITY_ENV}
+        isolated = patch.dict(os.environ, {**env, "HOME": str(home)}, clear=True)
         isolated.start()
         self.addCleanup(isolated.stop)
         self.user_defaults = home / ".config/neumann-factory/role-defaults.json"
@@ -490,8 +492,17 @@ class FactoryTests(unittest.TestCase):
                 self.assertIn("Assignment must state", refused.stderr)
                 self.assertEqual(list(self.runs.glob("*/")), [])
 
+    def test_start_rejects_manual_observation_flags_without_creating_a_run(self):
+        for flag, value in (("--session-id", "coordinator"), ("--runtime", "codex"),
+                            ("--model", "gpt-6-luna"), ("--effort", "high")):
+            with self.subTest(flag=flag):
+                refused = self.call(*self.start_args(), flag, value, expected=2)
+                self.assertIn("unrecognized arguments: " + flag, refused.stderr)
+                self.assertFalse(self.runs.exists())
+
     def test_start_can_resume_before_builder_dispatch(self):
-        started = self.create_run("--runtime", "codex", "--session-id", "coordinator")
+        with patch.dict(os.environ, {"CODEX_SESSION_ID": "00000000-0000-4000-8000-000000000001"}):
+            started = self.create_run()
         assignment = self.assignment.read_bytes()
         self.assignment.unlink()
         state_file = self.directory / "run.json"
@@ -955,6 +966,55 @@ class FactoryTests(unittest.TestCase):
         self.create_run(*args)
         self.assertEqual(self.state()["role_settings"], fresh["role_settings"])
 
+    def test_start_records_only_unambiguous_native_identity(self):
+        root_session = "00000000-0000-4000-8000-000000000001"
+        thread = "00000000-0000-4000-8000-000000000002"
+        claude_session = "00000000-0000-4000-8000-000000000003"
+        scenarios = (
+            ({"CODEX_SESSION_ID": root_session}, ("codex", root_session, "unknown")),
+            ({"CODEX_THREAD_ID": thread}, ("codex", "unknown", thread)),
+            ({"CLAUDE_CODE_SESSION_ID": claude_session}, ("claude-code", claude_session, "unknown")),
+            ({"CODEX_SESSION_ID": root_session, "CODEX_THREAD_ID": "../not-id"},
+             ("codex", root_session, "unknown")),
+            ({"CODEX_SESSION_ID": "unknown", "CODEX_THREAD_ID": " ", "CLAUDE_CODE_SESSION_ID": "invalid"},
+             ("unknown", "unknown", "unknown")),
+            ({"CODEX_SESSION_ID": root_session, "CLAUDE_CODE_SESSION_ID": claude_session},
+             ("unknown", "unknown", "unknown")),
+            ({"CODEX_THREAD_ID": thread, "CLAUDE_CODE_SESSION_ID": claude_session},
+             ("unknown", "unknown", "unknown")),
+        )
+        for env, expected in scenarios:
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                self.create_run()
+                initial, = self.state()["sessions"]
+                self.assertEqual((initial["observed"]["runtime"], initial["session_id"], initial["thread_id"]),
+                                 expected)
+                self.assertEqual((initial["observed"]["model"], initial["observed"]["effort"]),
+                                 ("unknown", "unknown"))
+                self.cp("--phase", "cancelled")
+
+    def test_coordinator_threads_share_a_root_session_with_independent_failures(self):
+        root_session = "00000000-0000-4000-8000-000000000001"
+        first = "00000000-0000-4000-8000-000000000002"
+        second = "00000000-0000-4000-8000-000000000003"
+        checkpoint = ("--session-role", "coordinator", "--session-id", root_session, "--runtime", "codex")
+        with patch.dict(os.environ, {"CODEX_SESSION_ID": root_session, "CODEX_THREAD_ID": first}):
+            self.start()
+            original, = self.state()["sessions"]
+            self.assertEqual((original["session_id"], original["thread_id"]), (root_session, first))
+            self.cp(*checkpoint, "--launch-failure", "first thread unavailable", expected=2)
+            self.cp(*checkpoint, expected=2)
+            self.assertIn("first thread unavailable", self.check(expected=2).stderr)
+            with patch.dict(os.environ, {"CODEX_THREAD_ID": second}):
+                self.cp(*checkpoint)
+                resumed = self.state()["sessions"][-1]
+                self.assertEqual((resumed["session_id"], resumed["thread_id"]), (root_session, second))
+                self.check()
+                self.cp("--phase", "cancelled")
+                self.create_run()
+                separate, = self.state()["sessions"]
+                self.assertEqual((separate["session_id"], separate["thread_id"]), (root_session, second))
+
     def test_interactive_coordinator_can_start_and_resume_with_unknown_settings(self):
         defaults = self.call("role-settings")["role_settings"]
         self.start()
@@ -977,12 +1037,14 @@ class FactoryTests(unittest.TestCase):
         receipt = self.area / "selection.json"
         receipt.write_text(json.dumps(selection))
         Path(override).unlink()
-        self.start("--role-settings", str(receipt), "--session-id", "first", "--runtime", "codex", "--model", "gpt-6-luna")
+        session_id = "00000000-0000-4000-8000-000000000010"
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": session_id}):
+            self.start("--role-settings", str(receipt))
         initial, = self.state()["sessions"]
-        self.assertEqual(initial["session_id"], "first")
+        self.assertEqual(initial["session_id"], session_id)
         self.assertEqual(initial["requested"], {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"})
-        self.assertEqual(initial["observed"], {"runtime": "codex", "model": "gpt-6-luna", "effort": "unknown"})
-        self.assertEqual(initial["mismatches"], ["model: requested gpt-6.2-sol, observed gpt-6-luna"])
+        self.assertEqual(initial["observed"], {"runtime": "claude-code", "model": "unknown", "effort": "unknown"})
+        self.assertEqual(initial["mismatches"], ["runtime: requested codex, observed claude-code"])
         self.assertNotIn("user_confirmed", initial)
         self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
         self.cp("--session-role", "coordinator", "--session-id", "returning", "--runtime", "claude-code",
@@ -1034,11 +1096,12 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("changed since pre-launch", self.call(*begin, *args, expected=2).stderr)
         self.assertEqual(list(self.runs.glob("*/")), [])
         receipt.write_text(json.dumps(self.call("role-settings", "--role", "coordinator", "--overrides", override)))
-        self.create_run(*args, "--session-id", "new-coordinator", "--runtime", "codex", "--effort", "high")
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "00000000-0000-4000-8000-000000000010"}):
+            self.create_run(*args)
         saved = self.state()["role_settings"]
         self.assertEqual(saved, json.loads(receipt.read_bytes())["role_settings"])
         self.assertEqual(self.state()["sessions"][0]["observed"], {
-            "runtime": "codex", "model": "unknown", "effort": "high",
+            "runtime": "codex", "model": "unknown", "effort": "unknown",
         })
         self.project_roles({"coordinator": {"runtime": "codex", "model": "gpt-6.2-sol"},
                             "builder": {"runtime": "codex", "model": "gpt-6.2-astra"}})
@@ -1163,7 +1226,8 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
 
     def test_separate_verifier_report_binds_to_the_producing_session_after_mismatch(self):
-        self.start("--model", "gpt-6-luna")
+        self.start()
+        self.cp("--session-role", "coordinator", "--model", "gpt-6-luna")
         self.check()
         observations = ("--session-role", "verifier", "--runtime", "claude-code", "--effort", "high")
         self.cp(*observations, "--session-id", "mismatch", "--model", "claude-sonnet-5", expected=2)
@@ -1937,6 +2001,7 @@ class FactoryTests(unittest.TestCase):
         home = self.area / "codex"
         chat = "00000000-0000-4000-8000-000000000021"
         turn = "00000000-0000-4000-8000-000000000022"
+        root_session = "00000000-0000-4000-8000-000000000023"
         rollout = home / "sessions" / "2026" / "11" / "26" / ("rollout-test-" + chat + ".jsonl")
         rollout.parent.mkdir(parents=True)
         def append(kind, **fields):
@@ -1945,7 +2010,8 @@ class FactoryTests(unittest.TestCase):
         append("session_meta", id=chat, originator="codex_cli_rs")
         append("event_msg", type="task_started", turn_id=turn)
         env = {"PATH": str(self.area), "TRACE_FIXTURE_PROJECT": str(self.root), "CODEX_THREAD_ID": chat,
-               "CODEX_HOME": str(home), "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}
+               "CODEX_SESSION_ID": root_session, "CODEX_HOME": str(home),
+               "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}
         builder = {"runtime": "claude-code", "model": "requested-alias", "effort": "high"}
         with patch.dict(os.environ, env):
             self.create_run(*self.start_settings({"builder": builder}))
@@ -1954,11 +2020,18 @@ class FactoryTests(unittest.TestCase):
                     append("event_msg", type="task_complete", turn_id=turn)
                 with patch.dict(os.environ, {"FACTORY_OBSERVED_MODEL": model,
                                             "FACTORY_RESPONSE_MODEL": "claude-fallback" if model else ""}):
-                    result = self.dispatch("--role", "builder", expected=17)
+                    result = self.dispatch("--role", "builder", "--coordinator-chat-id", root_session, expected=17)
                     summary = json.loads(result.stdout)
                     self.assertEqual(summary["exit_status"], 17)
                     self.assertIn("PRIVATE_FIXTURE_RESULT", (Path(summary["capture_directory"]) / "stdout.jsonl").read_text())
-            self.dispatch("--local-only", expected=17)
+            append("event_msg", type="task_started", turn_id=turn)
+            local = json.loads(self.dispatch("--local-only", expected=17).stdout)
+            self.assertEqual((local["coordinator_chat_id"], local["coordinator_turn_id"]), (chat, turn))
+            self.assertNotIn(local["claude_session_id"], {chat, root_session})
+            with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "00000000-0000-4000-8000-000000000024"}):
+                ambiguous = json.loads(self.dispatch("--local-only", expected=17).stdout)
+                self.assertNotIn("coordinator_chat_id", ambiguous)
+                self.assertNotIn("coordinator_turn_id", ambiguous)
             self.cp("--phase", "cancelled", "--next", "PRIVATE_FIXTURE_NEXT")
         raw = (self.area / "observations.jsonl").read_text()
         for private in ("PRIVATE_FIXTURE", self.assignment.read_text().strip(), "requested-alias",
@@ -1968,6 +2041,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual([x["event"] for x in events],
                          ["run_started"] + ["worker_dispatched", "worker_outcome"] * 3 + ["run_checkpoint"])
         self.assertEqual([events[i]["phase"] for i in (0, -1)], ["building", "cancelled"])
+        self.assertEqual([events[i]["coordinator_chat_id"] for i in (0, -1)], [chat, chat])
         for event in events:
             self.assertEqual([event[k] for k in ("version", "project_id", "run_id", "assignment_id", "attempt")],
                              [1, "fixture-one", self.run_id, 1, 1])
