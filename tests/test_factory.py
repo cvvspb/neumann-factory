@@ -1074,6 +1074,45 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(state["sessions"][newest["session_index"]]["session_id"], "newer-verifier")
         self.call("complete", expected=2)
 
+    def test_displaced_verifier_dispatch_cannot_change_or_recover_over_inherited_verdict(self):
+        original = {"CODEX_SESSION_ID": str(uuid.uuid4())}
+        replacement = {"CODEX_SESSION_ID": str(uuid.uuid4())}
+        with patch.dict(os.environ, original):
+            self.start()
+            inherited = self.report()["report_id"]
+        executable = self.fixture_executable("claude")
+        command = [sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root),
+                   "resume", "--takeover"]
+        saved = ("run.json", "handoff.md")
+        hook = dedent(f"""\
+            import subprocess
+            subprocess.run({command!r}, check=True, capture_output=True, env=os.environ | {replacement!r})
+            for name in {saved!r}:
+                (Path({str(self.area)!r}) / name).write_bytes((Path(run_path.decode()).parent / name).read_bytes())
+            """)
+        executable.write_text(executable.read_text().replace("sys.exit(int(os.environ", hook + "sys.exit(int(os.environ"))
+        with patch.dict(os.environ, original):
+            result = json.loads(self.dispatch(env=self.worker_env(), expected=2).stdout)
+        self.assertIn("different Coordinator", result["return_problem"])
+
+        before = [(self.area / name).read_bytes() for name in saved]
+        self.assertEqual([(self.directory / name).read_bytes() for name in saved], before)
+        self.assertEqual(self.state()["active_verifier"], inherited)
+        capture = Path(result["capture_directory"])
+        manifest = (capture / "invocation.json").read_bytes()
+        stream = (capture / "stdout.jsonl").read_bytes()
+        self.assertEqual(json.loads(manifest)["exit_status"], 0)
+        verdict = self.area / "captured-verdict.json"
+        verdict.write_text(json.loads(stream.splitlines()[-1])["result"])
+        with patch.dict(os.environ, replacement):
+            refused = self.call("report", "verifier", str(verdict), "--session-id",
+                                result["claude_session_id"], expected=2)
+            self.assertIn("Capture is stale: it was launched by a different Coordinator", refused.stderr)
+            self.assertEqual([(self.directory / name).read_bytes() for name in saved], before)
+            self.assertEqual((capture / "invocation.json").read_bytes(), manifest)
+            self.assertEqual((capture / "stdout.jsonl").read_bytes(), stream)
+            self.assertEqual(self.call("complete")["verifier_report"], inherited)
+
     def test_unregistered_verifier_return_cannot_recover_across_intervening_decisions(self):
         self.start()
         self.hold_checkout_lock_on_return(self.fixture_executable("claude"))
@@ -3849,6 +3888,70 @@ sys.exit(int(os.environ"""))
         for path, data in zip((output, active), evidence):
             path.write_bytes(data)
         self.call("complete")
+
+    def test_completion_revalidates_candidate_inputs_and_evidence_after_preparing_save(self):
+        from neumann_factory import run as delivery
+
+        self.start()
+        self.fixture_executable("claude")
+        result = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+        state = self.state()
+        check, = state["checks"]
+        report, = state["reports"]
+        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+        before = record.read_bytes(), handoff.read_bytes()
+        render = delivery.Run._render_handoff
+        root = self.root.resolve()
+        for path, diagnostic in (
+            (self.root / "code.py", delivery.CANDIDATE_DRIFT),
+            (self.root / "requirements.md", "Accepted agreement changed"),
+            (self.directory / check["outputs"][0]["path"], "Check output altered"),
+            (self.directory / report["path"], "Verifier report altered"),
+            (Path(result["capture_directory"]) / "stdout.jsonl", "capture was altered"),
+        ):
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+
+                def change_after_render(instance, status):
+                    data = render(instance, status)
+                    path.write_bytes(original + b"\nchanged during completion\n")
+                    return data
+
+                try:
+                    with (delivery.lock_checkout(root),
+                          patch.object(delivery.Run, "_render_handoff", change_after_render)):
+                        instance = delivery.Run.open(root, self.framework)
+                        with self.assertRaises(delivery.Refused) as refused:
+                            instance.complete_if_verified()
+                    self.assertIn(diagnostic, str(refused.exception))
+                    self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
+                finally:
+                    path.write_bytes(original)
+        completed = self.call("complete")
+        self.assertEqual((completed["phase"], completed["verifier_report"]), ("complete", report["id"]))
+        self.assertEqual(completed["mismatches"], [])
+        saved = self.state()
+        for key in ("checks", "reports", "sessions", "inputs"):
+            self.assertEqual(saved[key], state[key])
+        self.assertEqual(saved["history"][:-1], state["history"])
+
+    def test_completion_refuses_failed_checkout_observation_after_first_validation(self):
+        from neumann_factory import run as delivery
+
+        self.start()
+        self.report()
+        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+        before = record.read_bytes(), handoff.read_bytes()
+        root = self.root.resolve()
+        with delivery.lock_checkout(root):
+            instance = delivery.Run.open(root, self.framework)
+            with patch.object(delivery, "read_candidate", side_effect=[
+                self.state()["candidate"], OSError("Fixture checkout observation failed."),
+            ]):
+                with self.assertRaisesRegex(OSError, "Fixture checkout observation failed"):
+                    instance.complete_if_verified()
+        self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_pass_gate_and_ignored_test_byproducts(self):
         self.change_command("from pathlib import Path; p=Path('__pycache__'); p.mkdir(exist_ok=True); (p/'result').write_text('ignored'); print('pass')")

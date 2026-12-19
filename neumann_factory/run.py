@@ -315,7 +315,6 @@ class Run:
         return session.dispatch_context(self._state, worker, observed)
 
     def _validate_capture_context(self, capture):
-        session.require_current_coordinator(self._state)
         active, _ = select_active_run(self.root)
         require(active == self.directory, "Capture belongs to a run that is no longer active.")
         require(not has_unfinished_checks(self._state), UNFINISHED_CHECKS)
@@ -333,6 +332,10 @@ class Run:
             require(existing.get("capture") == producer["capture"], "Capture differs from its recorded invocation.")
             return self._dispatch_result(existing)
         worker = producer["role"]
+        # An ownership refusal must leave even the failure history and verdict untouched.
+        session.require_current_coordinator(state)
+        if worker == "verifier":
+            session.require_capture_coordinator(state, capture)
         try:
             self._validate_capture_context(capture)
             session.require_current_producer(self.directory, state, producer, worker)
@@ -385,6 +388,8 @@ class Run:
         if capture_path is not None and capture_path.parent.exists():
             captured, invocation = session.read_capture(self.directory, state, capture_id)
             if producer is None:
+                if captured["role"] == "verifier":
+                    session.require_capture_coordinator(state, invocation)
                 self._validate_capture_context(invocation)
                 producer = captured
             require(producer.get("capture") == captured["capture"], "Capture differs from its recorded invocation.")
@@ -549,7 +554,6 @@ class Run:
         self._require_coordinator()
         require(state["phase"] == "verifying", "Completion requires the verifying phase.")
         report_id = self._verify_completion()
-        state["phase"] = "complete"
         status = self._save("complete", "Current candidate, accepted inputs, required checks and verifier hashes agree.")
         return {**status, "candidate_commit": state["candidate"]["commit"],
                 "verifier_report": report_id}
@@ -644,10 +648,17 @@ class Run:
 
     def _save(self, event, reason):
         """Atomically replace the authoritative state before regenerating the handoff."""
-        run, state = self.directory, self._state
+        run = self.directory
+        prepared = self
+        if event == "complete":
+            # Prepare terminal output while the live state still supports verification.
+            state = self._state
+            prepared = Run(self.root, self.framework, run,
+                           {**state, "phase": "complete", "history": list(state["history"])})
+        state = prepared._state
         unfinished = self.evidence.list_unfinished_checks()
-        if event == "integrate":
-            # The tentative pin must still match when the prepared state is ready to publish.
+        if event in {"integrate", "complete"}:
+            # Validate the pin again when the prepared state is ready to publish.
             checkout, problems = state["candidate"], []
         else:
             checkout = None
@@ -656,13 +667,13 @@ class Run:
                 problems = self._find_mismatches(checkout) if not unfinished else []
             except (OSError, Refused) as error:
                 problems = ["Cannot inspect current progress: " + str(error)]
-        status = self._status(checkout, problems, unfinished)
+        status = prepared._status(checkout, problems, unfinished)
         handoff = local(run, "handoff.md")
         require(not handoff.exists() or handoff.is_file(), "Invalid handoff path: " + str(handoff))
         timestamp = now()
         state["next_action"] = status["next_action"]
         state["history"].append({"at": timestamp, "event": event, "reason": reason})
-        handoff_data = self._render_handoff(status)
+        handoff_data = prepared._render_handoff(status)
         record = local(run, "run.json")
         record_data = json.dumps(dict(state, updated_at=timestamp), indent=2).encode() + b"\n"
         if event == "integrate":
@@ -670,8 +681,11 @@ class Run:
             directory_problems = check_directory_problems(self.root, state["config"]["checks"])
             require(not directory_problems, " ".join(directory_problems))
             require(read_candidate(self.root) == checkout, "Checkout changed during integration. Inspect and retry.")
+        elif event == "complete":
+            self._verify_completion()
+            require(read_candidate(self.root) == checkout, CANDIDATE_DRIFT)
         atomic(record, record_data)
-        state["updated_at"] = timestamp
+        self._state.update(state, updated_at=timestamp)
         self._saved_blocker_count = len(problems) + len(unfinished)
         atomic(handoff, handoff_data)
         return status

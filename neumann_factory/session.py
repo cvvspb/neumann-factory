@@ -158,9 +158,9 @@ def require_coordinator_session(run, state):
         raise Refused(problem + " Record a fresh Coordinator using the saved settings.")
 
 
-def require_current_coordinator(state):
+def require_current_coordinator(state, *, identity=None):
     """Compare native threads first, falling back to independently known sessions."""
-    runtime, session_id, thread_id = runtime_identity()
+    runtime, session_id, thread_id = runtime_identity() if identity is None else identity
     coordinators = [item for item in _list_attempt_sessions(state, "coordinator") if not item.get("capture")]
     if runtime is None or not coordinators:
         return
@@ -182,6 +182,18 @@ def require_current_coordinator(state):
     require(current is not False and not (current is None and displaced),
             f"Active run {state['run_id']} records a different Coordinator. "
             "Inspect with resume, then explicitly take over with resume --takeover.")
+
+
+def require_capture_coordinator(state, capture):
+    """Check the Verifier's launch owner even when another caller imports the capture."""
+    identity = capture.get("coordinator_identity")
+    if identity is None and (thread_id := capture.get("coordinator_chat_id")):
+        identity = ("codex", None, thread_id)
+    if identity is not None:
+        try:
+            require_current_coordinator(state, identity=identity)
+        except Refused as error:
+            raise Refused("Capture is stale: it was launched by a different Coordinator.") from error
 
 
 def record_coordinator(state):

@@ -402,6 +402,7 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
         record["requested"] = get_requested_settings(role_settings)
     if verification is not None:
         record["verification"] = verification
+        record["coordinator_identity"] = runtime_identity()
     if review_diff is not None:
         review_path = directory / "review.diff"
         atomic(review_path, review_diff)
@@ -450,6 +451,7 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
             write_event(events, identity, "worker_outcome", record["finished_at"],
                         invocation_record=str(manifest.relative_to(run)), **outcome)
             summary = {"capture_directory": str(directory), **record}
+            summary.pop("coordinator_identity", None)
             try:
                 summary.update(finalize(session_id))
             except (OSError, ValueError, TypeError, KeyError, Refused) as error:
