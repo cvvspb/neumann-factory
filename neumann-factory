@@ -7,8 +7,13 @@ from pathlib import Path
 import sys
 
 if __name__ == "__main__":
-    # -B prevents writes only. A same-size checkout within a second can leave stale .pyc files.
     sys.dont_write_bytecode = True
+    # Preload these standard-library dependencies while cached bytecode is available.
+    import subprocess
+    import tempfile
+    import uuid
+
+    # -B prevents writes only. A same-size checkout within a second can leave stale .pyc files.
     sys.pycache_prefix = os.devnull
     # Always load the adjacent checkout, even under python -I or PYTHONSAFEPATH.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
