@@ -8,8 +8,9 @@ independent work. Record a missing mandatory procedure as a blocking omission
 and withhold a pass.
 
 Start with no builder conversation. Read applicable project instructions,
-authoritative requirements, pinned workflow, current committed candidate and
+authoritative requirements, pinned workflow, candidate pinned at integration and
 accepted input snapshots for the project's requirements and binding files.
+Review the pinned candidate and report any checkout or input drift.
 Identify expected evidence before reading builder conclusions. Inspect
 integrated behaviour and actual captured check results. When the change has a
 `tasks.md`, read it to assess delivery progress. In `findings`, summarize what is

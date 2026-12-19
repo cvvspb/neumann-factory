@@ -63,10 +63,12 @@ class Evidence:
     def _clear_approval(self):
         self._state["active_verifier"] = None
 
-    def invalidate(self, reason):
+    def invalidate(self, reason, *, keep_matching=False):
         """Withdraw approval and report whether any checks were newly invalidated."""
         invalidated = False
         for check in self._state["checks"]:
+            if keep_matching and self._matches_candidate(check):
+                continue
             check["eligible"] = False
             if "invalidated_reason" not in check:
                 check["invalidated_reason"] = reason
@@ -114,19 +116,21 @@ class Evidence:
         if kind == "verifier":
             state["active_verifier"] = identity
 
-    def execute_check(self, root, framework, check_id, save):
+    def execute_check(self, root, framework, check_id, save, checkout, fingerprint):
         """Persist the running check, PID and final evidence through Run's save callback."""
         run, state = self.directory, self._state
         definitions = {c["id"]: c for c in state["config"]["checks"]}
         require(check_id in definitions, "Unknown configured check: " + check_id)
         definition = effective_check(definitions[check_id])
+        assignment = state["assignments"][-1]
         identity = "check-" + uuid.uuid4().hex[:12]
         paths = ["artifacts/" + identity + suffix for suffix in OUTPUT_SUFFIXES]
         record = {"id": identity, "check_id": check_id, "command": definition["argv"],
                   "cwd": definition["cwd"], "timeout_seconds": definition["timeout_seconds"],
                   "started_at": now(), "finished_at": None, "outcome": "running", "exit_status": None,
-                  "before": read_candidate(root), "after": None, "eligible": False, "pid": None,
-                  "accepted_input_fingerprint": state["accepted_input_fingerprint"],
+                  "before": checkout, "after": None, "eligible": False, "pid": None,
+                  "accepted_input_fingerprint": fingerprint,
+                  "assignment_id": assignment["id"], "attempt": assignment["attempt"],
                   "required_check_ids": list(state["required_check_ids"]), "output_paths": paths, "outputs": []}
         state["checks"].append(record)
         self._clear_approval()
@@ -159,13 +163,24 @@ class Evidence:
     def _latest_required_checks(self, required):
         return {c["check_id"]: c for c in self._state["checks"] if c["check_id"] in required}
 
-    def _validate_required_result(self, record, required):
-        run, state = self.directory, self._state
+    def _matches_candidate(self, record):
+        state = self._state
+        assignment = state["assignments"][-1]
+        definition = next((effective_check(check) for check in state["config"]["checks"]
+                           if check["id"] == record["check_id"]), None)
+        return (definition is not None and state["candidate"] is not None and not state["candidate"]["status"]
+                and record["before"] == state["candidate"] == record["after"]
+                and record["accepted_input_fingerprint"] == state["accepted_input_fingerprint"]
+                and record.get("assignment_id") == assignment["id"] and record.get("attempt") == assignment["attempt"]
+                and sorted(record["required_check_ids"]) == state["required_check_ids"]
+                and record["command"] == definition["argv"] and record["cwd"] == definition["cwd"]
+                and record["timeout_seconds"] == definition["timeout_seconds"])
+
+    def _validate_required_result(self, record):
+        run = self.directory
         require(record["outcome"] == "passed" and record["exit_status"] == 0 and record["eligible"],
                 "Required evidence is failed, unfinished or ineligible: " + record["id"])
-        require(record["before"] == state["candidate"] == record["after"] and
-                record["accepted_input_fingerprint"] == state["accepted_input_fingerprint"] and
-                set(record["required_check_ids"]) == required, "Required evidence is stale: " + record["id"])
+        require(self._matches_candidate(record), "Required evidence is stale: " + record["id"])
         require(_all_outputs_recorded(record) and all(intact(run, x) for x in record["outputs"]),
                 "Check output hash mismatch: " + record["id"])
 
@@ -176,7 +191,7 @@ class Evidence:
         outstanding = list(required - latest.keys())
         for check_id, record in latest.items():
             try:
-                self._validate_required_result(record, required)
+                self._validate_required_result(record)
             except Refused:
                 outstanding.append(check_id)
         return sorted(outstanding)
@@ -214,7 +229,7 @@ class Evidence:
         require(set(report["evidence_ids"]) == {c["id"] for c in latest.values()},
                 "Verifier evidence must identify the latest result for every required check.")
         for record in latest.values():
-            self._validate_required_result(record, required)
+            self._validate_required_result(record)
         return metadata["id"]
 
     def describe_results(self) -> list[str]:

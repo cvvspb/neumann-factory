@@ -67,8 +67,9 @@ mandatory, block the dependent step and continue independent work.
    Continue if the chat's settings are unknown or differ from the saved choices.
    See [role settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
    Keep the returned `run_id` for evidence and explicit inspection. Delivery
-   commands use the active run in this worktree. It starts in building.
-   Its handoff includes the saved assignment and dispatch instructions.
+   commands use the active run in this worktree. It starts in building with
+   a historical starting commit and no pinned candidate. Its handoff includes
+   the saved assignment and dispatch instructions.
 3. Dispatch a fresh Builder directly using the pinned role snapshot, assignment
    and saved role settings. After an interruption, run `resume` and
    resolve mismatches before dispatch, even if the Builder has yet to start.
@@ -87,22 +88,22 @@ mandatory, block the dependent step and continue independent work.
    Raise non-urgent alternatives at handoff. If acceptance falls outside scope or
    waiting would cause substantial avoidable rework, pause the dependent work,
    raise the decision promptly and continue independent work where possible.
-   Review and commit the authorised work. `resume` compares the actual checkout
-   with the run. Lifecycle commands and checkpoints generate history. Add
-   context with `--reason` when needed. For approved input or configuration
-   changes, `checkpoint --reconcile` accepts the
-   current candidate and inputs, including all currently configured checks.
-   It retains old evidence for inspection and invalidates earlier results and
-   approval. When HEAD changes during verification, reconciliation returns the
-   run to building for integration. For a changed binding file, agree and commit the
-   revisions first, then provide the new `--accepted-revision` on reconciliation.
-   Diagnose any unfinished check and confirm its process has stopped before
-   acknowledging it.
+   Review and commit the authorised work. During building, ordinary file,
+   commit and guide changes can proceed between checkpoints and checks.
+   `resume` reports the observed checkout separately from the candidate pin.
+   Lifecycle commands and checkpoints generate history. Add context with
+   `--reason` when needed. Restore changes to the project configuration or
+   start a new run. For a changed agreement, agree and commit the revisions
+   first, then run `checkpoint --accepted-revision COMMIT`. This preserves
+   the prior agreement and invalidates earlier checks and approval.
+   Confirm unfinished check processes and descendants have stopped before
+   recording `checkpoint --ack-stopped`.
 5. Resolve and clear outstanding blockers, then use `integrate` in building
-   to adopt the clean committed candidate and start verification. Optionally
+   to pin the clean committed candidate and start verification. Optionally
    include the Builder claim with `--report FILE` and its session evidence.
-   Run all required `check` commands and give a fresh Verifier its pinned
-   role, saved launch settings, review task, candidate
+   Capture every outstanding required check. A clean development check can
+   count if its inputs, checkout, command, attempt and evidence match. Give a
+   fresh Verifier its pinned role, saved launch settings, review task, candidate
    and authoritative inputs. In verifying, `dispatch` selects the
    Claude Code Verifier when that is the saved runtime and supplies the local
    review diff. The Verifier may diagnose with available runtime tools while
@@ -111,7 +112,8 @@ mandatory, block the dependent step and continue independent work.
    Save the Verifier's JSON through
    `checkpoint --report-kind verifier --report ...` with its session evidence.
 6. On failure or inconclusive evidence, `repair` starts the next attempt of
-   the current assignment.
+   the current assignment. If the checkout drifts during verification, restore
+   the pin or release it through a bounded repair or materially new assignment.
    Default budget: two per assignment and four per run including revised
    assignments. The run ceiling cannot be reset; reaching it needs a human scope
    decision. Repeated failure/conflicting evidence can

@@ -68,10 +68,10 @@ def parser():
     blockers = cp.add_mutually_exclusive_group()
     blockers.add_argument("--blocker", action="append", help="Replace the blocker list (repeat for multiple blockers).")
     blockers.add_argument("--clear-blockers", action="store_true", help="Resolve the outstanding blockers.")
-    cp.add_argument("--reconcile", action="store_true")
     cp.add_argument("--accepted-revision", metavar="COMMIT",
-                    help="With --reconcile, accept the selected files at this new project commit.")
-    cp.add_argument("--ack-stopped", action="store_true")
+                    help="Accept the selected agreement files at this project commit.")
+    cp.add_argument("--ack-stopped", action="store_true",
+                    help="Confirm unfinished check processes and their descendants have stopped.")
     cp.add_argument("--new-assignment")
     cp.add_argument("--session-role", choices=sorted(RUN_ROLES))
     cp.add_argument("--report-kind", choices=["builder", "verifier", "observer"])

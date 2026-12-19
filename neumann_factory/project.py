@@ -123,7 +123,7 @@ def read_candidate(root):
     head = git(root, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
     status = git(root, "status", "--porcelain=v1", "--untracked-files=all",
                  "--ignore-submodules=none").stdout.decode(errors="replace")
-    dirty = hashlib.sha256(git(root, "diff", "--binary", "HEAD", "--").stdout)
+    dirty = hashlib.sha256(git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--").stdout)
     for raw in git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split(b"\0"):
         if raw:
             path = root / os.fsdecode(raw)
@@ -222,18 +222,26 @@ def read_project_configuration(root):
     return validate_config(root, json.loads(raw)), raw
 
 
-def read_inputs(root, framework, agreement, revision, configuration=None):
+def read_project_inputs(root, agreement, configuration=None):
     config, raw = configuration if configuration is not None else read_project_configuration(root)
-    helper = read_pinned_helper(framework, revision, definitions=True)
     entries = [("configuration", ".agent/project.json", raw)]
     changes = read_change_inputs(root, agreement)
     paths = _document_paths(root, config["documents"])
     for path in sorted(paths - {str(Path(path)) for _, path, _ in changes}):
         entries.append(("document", path, local(root, path).read_bytes()))
     entries.extend(changes)
+    return config, entries
+
+
+def fingerprint_inputs(revision, manifest):
+    return digest(encoded({"framework_revision": revision, "files": sorted(manifest)}))
+
+
+def read_inputs(root, framework, agreement, revision, configuration=None):
+    helper = read_pinned_helper(framework, revision, definitions=True)
+    config, entries = read_project_inputs(root, agreement, configuration)
     entries.extend(("framework", path, data) for path, data in helper.items())
-    manifest = sorted([role, path, digest(data)] for role, path, data in entries)
-    fingerprint = digest(encoded({"framework_revision": revision, "files": manifest}))
+    fingerprint = fingerprint_inputs(revision, ((role, path, digest(data)) for role, path, data in entries))
     return config, entries, fingerprint
 
 

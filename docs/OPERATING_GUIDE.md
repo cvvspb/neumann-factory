@@ -778,24 +778,29 @@ Use the [host runtime](#fresh-sessions-in-the-installed-runtime) for Codex or
 [`dispatch --role builder`](#dispatch-a-claude-code-worker) for Claude
 Code. After an interruption, run `resume` and resolve any
 mismatches before dispatching through either runtime. The Factory's `dispatch`
-also rechecks revision-bound files before starting a new worker.
+also rechecks the saved agreement, configuration, assignment and current
+verification inputs before starting a new worker.
 
 Use the run's **pinned role snapshots** under `inputs/`. `start` saves the
 effective Factory revision and reads its committed definitions. The executing
 helper must match the committed helper at the run's recorded revision. The run
 keeps that revision for the rest of delivery.
 
-You can run `check --id unit` on its own during development.
-Completion requires eligible passing results for every configured check.
+While building, edit files, update ordinary guides and commit work as needed.
+The handoff and `resume` show the starting commit, the observed checkout and
+whether a candidate is pinned. In the `resume` JSON, `checkout` is the observed
+state and `candidate` is the pin, which is null in building.
+You can run `check --id unit` on its own during
+development, including on a dirty checkout. Completion requires eligible
+passing results for every configured check.
 Each `checkpoint`, `integrate`, `repair` and `cancel` generates a history entry.
-Use the optional `--reason` to retain additional context locally. If the configuration changes,
-`checkpoint --reconcile` adopts the full current list of checks and
-invalidates earlier results and approval. Reconciling a replacement HEAD in
-verifying returns the run to building for an explicit `integrate` decision.
+Use the optional `--reason` to retain additional context locally. The run keeps
+the project configuration captured at startup, including every required check
+definition. Restore changed configuration or start a new run to use it.
 
 After the Builder returns, review the work and commit only the authorised
 assignment files. Resolve and clear outstanding blockers. In building,
-`integrate` adopts the clean commit, including committed project guide edits
+`integrate` pins the clean commit, including committed project guide edits
 outside the selected agreement, and starts verification. The Coordinator still
 owns review, Git commits, checks and worker dispatch.
 
@@ -809,13 +814,14 @@ integrating an existing candidate without a report. To record native Builder
 provenance with integration, include the available `--session-id`, `--runtime`,
 `--model` and `--effort`, or import a finished Builder `--session-capture FILE`.
 Use `--report-session-id ID` to identify a previously recorded producing session.
-Candidate and guide changes invalidate superseded checks and approval. Changes
-to the selected agreement or project configuration require explicit reconciliation.
+An earlier development check can count if its clean before and after states,
+inputs, check definitions and assignment attempt match the integrated result
+and its output is intact. Superseded results stay available for inspection.
 
 Repeat `check` for each remaining configured ID. Commands execute as argument
 arrays in the configured project-relative directory with a finite timeout.
-Results include timestamps, exit status, candidate status before and after the
-check, fingerprint, output paths and SHA-256 hashes. Failed, unavailable,
+Results include timestamps, exit status, checkout status before and after the
+check, input fingerprint, assignment attempt, output paths and SHA-256 hashes. Failed, unavailable,
 interrupted and timed-out results never qualify.
 Dirty-tree results remain diagnostic even if the tree is cleaned later.
 Timeout/caught interruption terminates the process group. A killed coordinator
@@ -831,9 +837,10 @@ python3 "$FACTORY/neumann-factory" checkpoint \
 python3 "$FACTORY/neumann-factory" complete
 ```
 
-Any subsequent check clears the active verifier. Changes to candidate, documents,
-configuration or captured evidence require appropriate new checks
-and a new report. Report references name accepted document paths (optional `#anchor`).
+Any subsequent check clears the active verifier. If the feature checkout drifts
+while verifying, restore the pinned commit and inputs, or return to building
+through `repair` or `checkpoint --new-assignment FILE`. The shared target tip
+can move independently. Report references name accepted document paths (optional `#anchor`).
 Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
 
 ## Pause, resume and repair
@@ -860,9 +867,8 @@ python3 "$MATCHING_FACTORY/neumann-factory" --project "$PROJECT" resume --run "$
 Set `MATCHING_FACTORY` to a new absolute worktree path and `FRAMEWORK_REV` to
 the required commit. For a fresh launch, use `role-settings --role coordinator`
 in place of `resume --run "$RUN"`. Keep using the same project checkout
-for delivery. Updating local `main`, changing the installation policy or
-reconciling project inputs leaves
-the run's Factory revision and role choices fixed.
+for delivery. The run keeps its Factory revision and role choices across
+installation changes and revised project agreements.
 
 ### Resume a run
 
@@ -888,36 +894,43 @@ anything. Use `resume --run ID` to
 inspect a specific run, including one that completed or was cancelled.
 If the helper identifies a different Coordinator, inspect the handoff and
 register the takeover with `checkpoint --session-role coordinator`
-before issuing delivery commands. Delivery can proceed with unknown runtime
-identity. Read the handoff, current canonical documents and actual checkout.
-Resolve reported mismatches before dispatching a
-worker, including when returning before the first Builder dispatch. Use
+before issuing delivery commands. Registration alone leaves the verification
+pin in place, even after checkout drift. If a check is unfinished, first confirm
+its process and descendants have stopped, then include `--ack-stopped` with
+the registration. Delivery can proceed with unknown runtime identity.
+Read the handoff, current canonical documents and actual checkout.
+Resolve reported mismatches before dispatching a worker, including when returning before the first Builder dispatch. Use
 `integrate` for reviewed, committed implementation work ready for verification.
 If a command is unfinished, confirm its process and descendants stopped before acknowledging
-it with `checkpoint --reconcile --ack-stopped`.
+it with `checkpoint --ack-stopped`, even if the checkout has drifted.
 The acknowledgment is a coordinator assertion, not a process-liveness detector.
-Old evidence remains available but ineligible after reconciliation. On a
-revision-bound run, ordinary reconciliation retains the accepted project commit.
-If a selected file changes, agree the revision with the user, commit the revised
-files, and explicitly name their new project commit.
+It records the interruption and invalidates earlier evidence while preserving
+the pin and the captured files. If a selected file changes, agree the revision
+with the user, commit the revised files, and explicitly name their new project
+commit. This also applies to an agreement that started with a single file and
+no explicit revision.
 
 ```sh
 python3 "$FACTORY/neumann-factory" checkpoint \
-  --reconcile --accepted-revision "$REVISED_PROJECT_COMMIT" \
+  --accepted-revision "$REVISED_PROJECT_COMMIT" \
   --reason 'Accepted revised success example'
 ```
 
-The run keeps the earlier agreement and snapshots. If the run is in building,
-use `integrate` when the candidate is ready. Capture fresh required checks
+The run keeps the earlier agreement and snapshots and withdraws earlier
+verification. When the selected bytes change during verification, the run
+releases the pin and returns to building. When only the revision changes,
+verification keeps its existing pin. Neither operation resets the repair limits.
+In building, use `integrate` when the candidate is ready. Capture fresh required checks
 and obtain a fresh verifier for the revised inputs. Verify an OpenSpec change
 against the active files across as many bounded runs as needed. Follow the
 project's sync and archive procedure once the whole change is accepted.
 
 `repair` starts another attempt of the current assignment in building after
 verification or a blocked result. It consumes one repair from the assignment
-budget (default two) and withdraws earlier evidence. Resolve and clear any
-remaining blockers before integrating. Use `checkpoint --new-assignment FILE`
-for a materially revised assignment. Identical briefs cannot reset the budget.
+budget (default two), releases the pin and withdraws earlier evidence.
+Resolve and clear any remaining blockers before integrating. Use `checkpoint --new-assignment FILE`
+for a materially revised assignment. Both paths release the pin even if the
+checkout has already drifted. Identical briefs cannot reset the budget.
 Both paths count against the hard four-repair run ceiling. Reaching a limit saves
 a blocker while retaining the current phase. Clearing it leaves the repair
 limits in force. An observer does not reset limits. Import an advisory return via
@@ -936,9 +949,9 @@ For each dispatch, read the role's selected `runtime`, `model` and `effort` in
 `run.json`. The read-only `role-settings --run RUN --role ROLE` returns these
 settings, their sources and the arguments for the selected role's native CLI.
 Run settings follow the run through fresh sessions, assignment changes and
-repairs. Edits to project and user defaults affect future runs. Project attachment
-drift still requires reconciliation. An earlier run with no saved role settings
-leaves model and effort to the runtime defaults.
+repairs. Edits to project and user defaults affect future runs. Restore a
+changed project attachment before continuing the current run. An earlier run
+with no saved role settings leaves model and effort to the runtime defaults.
 
 When using Codex's native fresh subagents (`fork_turns: "none"`), apply the saved
 `model` and `effort` through the host's per-spawn model and reasoning effort
@@ -1041,9 +1054,10 @@ fails. A [native LangSmith plugin](#link-a-dispatch-to-eu-langsmith) selected
 through repository settings uses the dedicated plugin startup described below.
 
 The Verifier and Observer prompts point to a local `review.diff` with
-committed changes from the run's starting commit to dispatch HEAD and tracked
-working-tree changes relative to that HEAD. The helper generates it with
-Git's built-in diff. Read ignored evidence by its recorded path because
+committed changes from the run's starting commit to dispatch HEAD. For
+investigation during building it also captures tracked working-tree changes.
+The helper checks for drift from the pin before dispatch in verifying and
+uses Git's built-in diff. Read ignored evidence by its recorded path because
 searches can skip those files. Verifier can use available tools for independent
 diagnostics while preserving the candidate, acceptance criteria, run state and
 evidence. Only the Coordinator writes run state, integrates implementation

@@ -56,18 +56,19 @@ intended target branch with those exact spec versions and creates a dedicated
 feature worktree before starting the run. Your primary checkout and local work
 stay intact. [Worktree setup](docs/OPERATING_GUIDE.md#create-a-feature-worktree)
 
-The run starts in building with the saved assignment. The Coordinator can
-immediately ask a **Builder** to update the export and its tests. The
-Builder can choose how to reuse the filter. Changing which invoices qualify
+The run starts in building with the saved assignment and no pinned candidate.
+The Coordinator can immediately ask a **Builder** to update the export and
+its tests. The Builder can choose how to reuse the filter. Changing which invoices qualify
 as overdue falls outside the assignment. That boundary leaves implementation
 decisions with the Builder and keeps a product decision in your hands.
 
-Suppose the Builder's test passes with three overdue invoices. A fresh
+Suppose the Builder's test passes with three overdue invoices. The Coordinator
+integrates the reviewed commit, pinning it for verification. A fresh
 **Verifier** starts with your 25-invoice example, the committed code and the
 captured test results. Reading the export code, it spots that the CSV would
 stop at row 20. The Coordinator sends that finding back to the Builder, then
-captures fresh checks and requests a fresh review. To complete the run, every
-configured check and the review must pass on the same clean commit and
+integrates the repaired commit, captures checks and requests a fresh review.
+To complete the run, every configured check and the review must pass on the same clean commit and
 accepted inputs.
 
 If repairs reach their limit or delivery requires changing what you agreed,

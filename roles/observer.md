@@ -10,7 +10,7 @@ Investigate a specific discrepancy; do not become a permanent monitor.
 Read in order:
 
 1. Accepted requirements, constraints and the exact question.
-2. A factual index of assignments, transitions, candidate changes and evidence.
+2. A factual index of assignments, transitions, candidate pins and evidence.
 3. Selected original artifacts with nearby context, expanding when necessary.
 4. Builder/coordinator explanations, as claims to assess after your initial view.
 

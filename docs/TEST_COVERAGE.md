@@ -40,8 +40,8 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
   - **Check types** — Model-free CLI integration and contract tests in temporary Git repos.
   - **Current coverage**
 
-    - Project attachment, accepted revisions, run creation and resume.
-    - Check capture, stale or altered evidence, interruption, repair limits and completion. [Helper tests][helper]
+    - Project attachment, accepted revisions, free checkout changes during building and candidate pinning at integration.
+    - Development check reuse, verification drift, stale or altered evidence, interruption, repair limits and completion. [Helper tests][helper]
   - **Planned coverage**
 
     - A saved run from before the refactor that the updated helper can resume and complete.

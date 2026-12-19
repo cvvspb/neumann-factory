@@ -63,7 +63,7 @@ _Avoid_: chat, session when referring to the whole delivery effort.
 The **Coordinator**’s brief to one **Builder**, defining the outcome, permitted scope and constraints for its part of a **Run**.
 
 **Run handoff**:
-The current account of a **Run** for a returning **Coordinator**. It identifies the **Candidate**, completed work, outstanding checks, blockers and next action.
+The current account of a **Run** for a returning **Coordinator**. It identifies the observed checkout, any pinned **Candidate**, completed work, outstanding checks, blockers and next action.
 
 **Repair cycle**:
 A further attempt within a **Run** to correct a failed or inconclusive result. Each cycle counts towards both the current **Assignment**’s repair limit and the **Run**’s overall limit.
@@ -71,7 +71,7 @@ A further attempt within a **Run** to correct a failed or inconclusive result. E
 ### What counts for completion
 
 **Candidate**:
-The version of the **Target project** under assessment. Completion applies to a specific committed version verified in a clean checkout.
+The clean committed version of the **Target project** pinned by integration and assessed by the **Verifier**.
 
 **Accepted inputs**:
 The versions of the change documents, project instructions, configuration and Factory definitions against which a **Run** is verified. If an agreed requirement changes, an earlier passing check cannot establish that the **Candidate** meets the revised requirement.
@@ -80,13 +80,13 @@ The versions of the change documents, project instructions, configuration and Fa
 An agent’s account of what it did or observed. A **Builder** saying that the tests passed is a **Claim**.
 
 **Required check**:
-A check in the project configuration accepted at the start of a **Run** or its latest reconciliation. The **Run** needs **Eligible evidence** for every configured check before it can complete.
+A check defined by the project configuration saved at the start of a **Run**. The **Run** needs **Eligible evidence** for every configured check before it can complete.
 
 **Captured check**:
-The Factory’s record of one execution of a project check, including its outcome, output and the **Candidate** it ran against. A failed execution still produces a **Captured check**.
+The Factory’s record of one execution of a project check, including its outcome, output and the observed checkout before and after execution. A failed execution still produces a **Captured check**.
 
 **Eligible evidence**:
-A passing **Captured check** that still counts towards completion. Its recorded output must be intact, and its clean **Candidate**, **Accepted inputs** and set of **Required checks** must still match the **Run**.
+A passing **Captured check** that still counts towards completion. Its recorded output must be intact, and its clean checkout, **Accepted inputs**, **Required checks** and assignment attempt must match the integrated **Candidate** and **Run**.
 
 **Verifier verdict**:
 The **Verifier**’s judgement of pass, fail or inconclusive for a specific **Candidate** and its **Accepted inputs**. Completion requires a pass with no blocking omissions, and the latest result for every **Required check** must be cited and count as **Eligible evidence**.

@@ -100,12 +100,16 @@ the role and reason for reading it, and say if a procedure is mandatory. Use
 the shared Factory installation or name a skill in the target project. Carry
 decisions and references into handoffs. Keep skill bodies and previous roles'
 prompts out of briefs, and let later assignments start from their own defaults.
-Review the work and commit only authorised changes. Run `integrate` on the
-clean candidate to enter `verifying`. Optionally record the Builder claim with
+Review the work and commit only authorised changes. During building you can
+edit implementation and ordinary guides, commit work and capture development
+checks. Run `integrate` to pin the reviewed clean commit and enter
+`verifying`. Optionally record the Builder claim with
 `--report FILE` and include available native session observations or the finished
 Builder capture. Use `--reason` to add context to the generated history.
-Reconcile approved changes to the agreement or configuration explicitly.
-Run every configured check on the clean candidate. Launch a fresh Verifier with
+Keep the original configuration and check definitions throughout the run.
+Capture any required check without eligible evidence. A development check
+can count if its observed inputs and clean checkout before and after execution
+match the integration and current attempt. Launch a fresh Verifier with
 requirements and evidence before Builder explanations. All checks and the
 Verifier report must refer to this candidate and accepted inputs.
 
@@ -118,6 +122,11 @@ when evidence conflicts, a failure repeats or progress is inconsistent. Its
 advice grants no authority and resets no budget. Stop usefully blocked when the
 limit is reached.
 
+If verification drifts, restore the pinned candidate and guide inputs or
+return to building through `repair` or `checkpoint --new-assignment FILE`.
+Both paths release the pin. Confirm unfinished check processes and descendants
+have stopped before running `checkpoint --ack-stopped`.
+
 Honour binding decisions and make delegated choices within acceptance. If a
 cheaper alternative appears and the agreed outcome remains worthwhile, deliver
 the agreement and mention the alternative at handoff. If acceptance is impossible
@@ -128,7 +137,8 @@ Set the current blockers with repeated `--blocker` flags. The run keeps its
 building or verifying phase. Resolve the blockers and record `--clear-blockers`
 before integrating, running configured checks or attempting completion.
 For a revised agreement, obtain the accepted project commit and use
-`checkpoint --reconcile --accepted-revision COMMIT` before fresh verification.
+`checkpoint --accepted-revision COMMIT`. A change to the selected files
+releases the verification pin and requires a new integration and fresh evidence.
 
 Use `complete` for mechanical closure. Report verified behaviour, omissions,
 limitations and deferred work. An OpenSpec change can span bounded runs. Verify

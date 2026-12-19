@@ -12,14 +12,19 @@ from . import role, session
 from .common import TERMINAL, Refused, atomic, digest, encoded, intact, is_blocked, local, now, read_json, require, slug
 from .evidence import Evidence, has_unfinished_checks, valid_check_status
 from .project import (
-    MAX_RUN_REPAIRS, _read_commit_file, read_candidate, read_change_inputs, read_inputs, read_pinned_helper,
-    read_project_configuration, require_committed_document_changes, resolve_commit, save_snapshot,
+    MAX_RUN_REPAIRS, _read_commit_file, fingerprint_inputs, read_candidate, read_inputs, read_pinned_helper,
+    read_project_configuration, read_project_inputs, require_committed_document_changes, resolve_commit, save_snapshot,
     select_framework_revision, validate_config, verify_dispatch_sources, verify_run_storage,
 )
 from .tracing import observe_run
 
 PHASES = {"building", "verifying", *TERMINAL}
 REPAIR_LIMIT_BLOCKER = "Repair budget exhausted; a human scope decision is needed."
+UNFINISHED_CHECKS = ("Unfinished checks: confirm workers and descendants stopped, then use "
+                     "checkpoint --ack-stopped. Do not replay commands.")
+AGREEMENT_ROLES = {"change", "binding"}
+CANDIDATE_DRIFT = "Pinned candidate HEAD or working-tree contents changed."
+DOCUMENT_DRIFT = "Project guide inputs differ from the pinned verification inputs."
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -43,7 +48,6 @@ class Checkpoint(ReturnEvidence):
     reason: str | None = None
     blocker: list[str] | None = None
     clear_blockers: bool = False
-    reconcile: bool = False
     accepted_revision: str | None = None
     ack_stopped: bool = False
     new_assignment: str | None = None
@@ -90,16 +94,20 @@ def load_run(root, run_id):
                     and isinstance(item.get("session_id"), str) and isinstance(item.get("thread_id", "unknown"), str)
                     and isinstance(item.get("observed", {}), dict) for item in state["sessions"]), invalid)
     candidate = state.get("candidate")
-    require(isinstance(candidate, dict) and isinstance(candidate.get("commit"), str) and candidate["commit"]
-            and isinstance(candidate.get("status"), str) and isinstance(candidate.get("dirty_fingerprint"), str),
-            invalid + " (candidate)")
+    if candidate is None:
+        require("candidate" in state and phase in {"building", "cancelled"}, invalid + " (candidate)")
+    else:
+        require(phase != "building" and isinstance(candidate, dict)
+                and isinstance(candidate.get("commit"), str) and candidate["commit"]
+                and candidate.get("status") == "" and isinstance(candidate.get("dirty_fingerprint"), str),
+                invalid + " (candidate)")
     assignments = state.get("assignments")
     require(isinstance(assignments, list) and assignments
             and all(isinstance(item, dict) and all(type(item.get(key)) is int for key in ("id", "attempt", "repairs"))
                     and all(isinstance(item.get(key), str) and item[key] for key in ("path", "sha256"))
                     for item in assignments), invalid + " (assignments)")
     # Check the saved fields used when deriving progress and regenerating the handoff.
-    for field in ("change", "framework_revision", "accepted_input_fingerprint", "created_at", "updated_at"):
+    for field in ("change", "starting_commit", "framework_revision", "accepted_input_fingerprint", "created_at", "updated_at"):
         require(isinstance(state.get(field), str) and state[field], f"{invalid} ({field})")
     require(isinstance(state.get("config"), dict) and "active_verifier" in state
             and all(type(state.get(key)) is int for key in ("repair_limit", "run_repairs")), invalid)
@@ -205,14 +213,11 @@ def lookup_role_settings(args, root, framework):
 def dispatch_session(project, args):
     """Select under the checkout lock and dispatch after releasing it."""
     with lock_checkout(project):
-        run, state = select_active_run(project)
+        instance = Run.open(project, None)
+        run, state = instance.directory, instance._state
         session.require_current_coordinator(state)
-        if state.get("accepted_revision"):
-            read_change_inputs(project, state)
-        for item in state["inputs"]:
-            if item["role"] in {"change", "binding"}:
-                require(intact(run, item), "Saved agreement snapshot altered, unsafe or missing: " + item["path"])
-        verify_dispatch_sources(state)
+        require(not has_unfinished_checks(state), UNFINISHED_CHECKS)
+        instance._read_checked_inputs(dispatch=True)
         assignment = _read_saved_assignment(run, state["assignments"][-1])
     return session.dispatch_worker(project, run, state, assignment, args)
 
@@ -291,7 +296,7 @@ class Run:
                  "framework_revision": revision, "accepted_input_fingerprint": fingerprint,
                  "inputs": save_snapshot(run, entries), "config": config,
                  "required_check_ids": _configured_check_ids(config),
-                 "starting_commit": current["commit"], "candidate": current, "phase": "building",
+                 "starting_commit": current["commit"], "candidate": None, "phase": "building",
                  "assignments": [_save_assignment(run, assignment, 1)], "sessions": [],
                  "role_settings": selections,
                  "repair_limit": config.get("repair_limit", 2), "run_repairs": 0,
@@ -312,14 +317,30 @@ class Run:
         require(args.blocker is None or not args.clear_blockers, "--blocker and --clear-blockers are mutually exclusive.")
         require(args.blocker is None or (args.blocker and all(blocker.strip() for blocker in args.blocker)),
                 "Each --blocker must be nonempty.")
-        require(args.accepted_revision is None or args.reconcile, "Updating the accepted revision needs --reconcile.")
         unfinished = has_unfinished_checks(state)
         if unfinished:
-            require(args.reconcile, "Unfinished checks require explicit reconciliation.")
             self._require_stopped(args.ack_stopped)
-        if not args.reconcile:
-            self._require_current_inputs()
-        reconciliation = self._read_reconciliation(args) if args.reconcile else None
+        # A fresh Coordinator can take over a changed checkout to repair or cancel.
+        # Neither registration nor interruption recovery can adopt that checkout.
+        recovery_only = (
+            (unfinished or args.session_role == "coordinator")
+            and args.session_role in (None, "coordinator") and not args.clear_blockers
+            and all(value is None for value in (
+                args.accepted_revision, args.new_assignment, args.report, args.report_kind,
+                args.report_session_id, args.session_capture, args.blocker, args.launch_failure,
+            ))
+        )
+        revision = (resolve_commit(self.root, args.accepted_revision) if args.accepted_revision is not None else None)
+        revising = revision is not None and revision != state.get("accepted_revision")
+        if revising:
+            agreement = dict(state, accepted_revision=revision)
+            entries, _ = self._read_checked_inputs(agreement=agreement, allow_drift=True)
+        elif recovery_only:
+            read_pinned_helper(self.framework, state["framework_revision"])
+        elif args.new_assignment:
+            self._read_checked_inputs(allow_drift=True)
+        else:
+            self._read_checked_inputs()
         if args.new_assignment:
             self._require_repair_budget(same_assignment=False, reason=args.reason)
 
@@ -327,8 +348,8 @@ class Run:
         if unfinished:
             self.evidence.mark_unfinished_interrupted()
             activities.append("Acknowledged stopped workers and marked unfinished checks interrupted.")
-        if reconciliation:
-            activities.append(self._reconcile(*reconciliation, reason=args.reason))
+        if revising:
+            activities.extend(self._accept_revision(revision, entries, reason=args.reason))
         if args.new_assignment:
             activities.append(self._advance_assignment(new_assignment=args.new_assignment))
         prior_verifier = state["active_verifier"]
@@ -370,29 +391,21 @@ class Run:
         self._require_coordinator()
         require(state["phase"] == "building", "Integration requires the building phase.")
         require(not is_blocked(state), "Integration requires resolving and clearing outstanding blockers.")
-        require(not has_unfinished_checks(state), "Unfinished checks require explicit reconciliation.")
+        require(not has_unfinished_checks(state), UNFINISHED_CHECKS)
         require(args.report is None or args.report, "--report requires a file.")
         require(args.report_session_id is None or args.report, "--report-session-id requires --report.")
         candidate = read_candidate(self.root)
         require(not candidate["status"], "Integration needs a clean committed candidate:\n" + candidate["status"])
-        config, entries, fingerprint = read_inputs(self.root, self.framework, state, state["framework_revision"])
-        pinned = sorted((item["role"], item["source"], item["sha256"])
-                        for item in state["inputs"] if item["role"] != "document")
-        current = sorted((role, path, digest(data)) for role, path, data in entries if role != "document")
-        require(current == pinned and config == state["config"]
-                and _configured_check_ids(config) == state["required_check_ids"],
-                "Accepted agreement, configuration or Factory inputs changed. Inspect with resume and use "
-                "checkpoint --reconcile for approved changes.")
+        entries, fingerprint = self._read_checked_inputs(candidate)
         if state.get("accepted_revision"):
             for role_name, path, data in entries:
                 if role_name in {"change", "binding"}:
                     require(_read_commit_file(self.root, path, candidate["commit"], allow_missing=True) == data,
                             "Candidate differs from accepted agreement: " + path)
-        problems = self._find_artifact_problems()
-        require(not problems, "; ".join(problems))
         documents_changed = fingerprint != state["accepted_input_fingerprint"]
         if documents_changed:
             require_committed_document_changes(self.root, candidate["commit"], entries, state["inputs"])
+        require(read_candidate(self.root) == candidate, "Checkout changed during integration. Inspect and retry.")
 
         native = args.launch_failure is not None or any(
             getattr(args, field) != "unknown" for field in ("session_id", *role.ROLE_FIELDS)
@@ -404,17 +417,16 @@ class Run:
         if problem:
             return self._save_progress("integration-refused", activities, reason=reason, problem=problem)
         changes = []
-        if candidate != state["candidate"]:
-            changes.append("The candidate changed.")
         if documents_changed:
-            changes.append("The project documents changed.")
+            changes.append("Snapshotted the committed project guide changes.")
             state.update(inputs=save_snapshot(self.directory, entries), accepted_input_fingerprint=fingerprint)
         prior_verifier = state["active_verifier"]
-        if changes and self.evidence.invalidate(_with_context(" ".join(changes), reason)):
-            changes.append("Invalidated earlier checks.")
+        state.update(candidate=candidate, phase="verifying")
+        if self.evidence.invalidate(_with_context("Checks differ from the integrated candidate, inputs or attempt.",
+                                                  reason), keep_matching=True):
+            changes.append("Invalidated checks superseded by integration.")
         if prior_verifier and not state["active_verifier"]:
             changes.append("Superseded the previous Verifier report.")
-        state.update(candidate=candidate, phase="verifying")
         return self._save_progress("integrate", [
             f"Integrated candidate {candidate['commit']} and entered verifying.", *changes, *activities,
         ], reason=reason)
@@ -423,8 +435,8 @@ class Run:
         """Start the next attempt of the same assignment within its repair budget."""
         state = self._state
         self._require_coordinator()
-        require(not has_unfinished_checks(state), "Unfinished checks require explicit reconciliation.")
-        self._require_current_inputs()
+        require(not has_unfinished_checks(state), UNFINISHED_CHECKS)
+        self._read_checked_inputs(allow_drift=True)
         require(state["phase"] == "verifying" or is_blocked(state), "Repairs follow verification or a blocked result.")
         self._require_repair_budget(same_assignment=True, reason=reason)
         activities = [self._advance_assignment()]
@@ -453,55 +465,31 @@ class Run:
         session.require_current_coordinator(self._state)
         session.require_coordinator_session(self.directory, self._state)
 
-    def _require_current_inputs(self):
-        problems = self._find_mismatches()
-        require(not problems, "; ".join(problems) + " Use checkpoint --reconcile.")
-
     @staticmethod
     def _require_stopped(ack_stopped):
         require(ack_stopped, "Unfinished checks: confirm workers and descendants stopped, then pass "
                 "--ack-stopped; never replay automatically.")
 
-    def _read_reconciliation(self, args):
-        root, framework, run, state = self.root, self.framework, self.directory, self._state
-        agreement = state
-        if args.accepted_revision is not None:
-            revision = resolve_commit(root, args.accepted_revision)
-            agreement = dict(state, accepted_revision=revision)
-        config, entries, fingerprint = read_inputs(root, framework, agreement, state["framework_revision"])
-        require(config["project_id"] == state["project_id"], "Stable project ID cannot change within a run.")
-        require(all(intact(run, a) for a in state["assignments"]), "Assignment changed; preserve and inspect it.")
-        updates = dict(config=config, accepted_input_fingerprint=fingerprint,
-                       candidate=read_candidate(root), required_check_ids=_configured_check_ids(config))
-        if args.accepted_revision is not None:
-            updates["accepted_revision"] = agreement["accepted_revision"]
-        return updates, entries
-
-    def _reconcile(self, updates, entries, *, reason):
+    def _accept_revision(self, revision, entries, *, reason):
         run, state = self.directory, self._state
-        activities = ["Reconciled the candidate and accepted inputs."]
-        for key, description in (("candidate", "The candidate changed."),
-                                 ("config", "The project configuration changed."),
-                                 ("required_check_ids", "The required check set changed."),
-                                 ("accepted_input_fingerprint", "The accepted input fingerprint changed.")):
-            if updates[key] != state[key]:
-                activities.append(description)
-        revision = updates.get("accepted_revision")
-        if revision is not None and revision != state.get("accepted_revision"):
-            previous_revision = state.get("accepted_revision") or "an unpinned agreement"
-            revised_agreement = f"Revised the accepted agreement from {previous_revision} to {revision}."
-            state.setdefault("previous_agreements", []).append({
-                "accepted_revision": state.get("accepted_revision"),
-                "accepted_input_fingerprint": state["accepted_input_fingerprint"],
-                "files": [item for item in state["inputs"] if item["role"] in {"change", "binding"}],
-                "superseded_at": now(), "reason": _with_context(revised_agreement, reason),
-            })
-            activities.append(revised_agreement)
-        if state["phase"] == "verifying" and updates["candidate"]["commit"] != state["candidate"]["commit"]:
-            state["phase"] = "building"
-            activities.append("Returned to building. Use integrate to start verification of the replacement commit.")
-        state.update(updates, inputs=save_snapshot(run, entries))
-        return " ".join(activities)
+        previous_revision = state.get("accepted_revision") or "an unpinned agreement"
+        revised_agreement = f"Revised the accepted agreement from {previous_revision} to {revision}."
+        state.setdefault("previous_agreements", []).append({
+            "accepted_revision": state.get("accepted_revision"),
+            "accepted_input_fingerprint": state["accepted_input_fingerprint"],
+            "files": [item for item in state["inputs"] if item["role"] in AGREEMENT_ROLES],
+            "superseded_at": now(), "reason": _with_context(revised_agreement, reason),
+        })
+        inputs = [item for item in state["inputs"] if item["role"] not in AGREEMENT_ROLES]
+        inputs += save_snapshot(run, (entry for entry in entries if entry[0] in AGREEMENT_ROLES))
+        fingerprint = fingerprint_inputs(state["framework_revision"],
+                                         ((item["role"], item["source"], item["sha256"]) for item in inputs))
+        activities = [revised_agreement]
+        if state["phase"] == "verifying" and fingerprint != state["accepted_input_fingerprint"]:
+            activities.append("Released the pinned candidate and returned to building.")
+            state.update(phase="building", candidate=None)
+        state.update(accepted_revision=revision, inputs=inputs, accepted_input_fingerprint=fingerprint)
+        return activities
 
     def _require_repair_budget(self, *, same_assignment, reason):
         state = self._state
@@ -524,7 +512,7 @@ class Run:
             state["assignments"][-1]["repairs"] += 1
             state["assignments"][-1]["attempt"] += 1
         state["run_repairs"] += 1
-        state["phase"] = "building"
+        state.update(phase="building", candidate=None)
         current = state["assignments"][-1]
         if new_assignment:
             return f"Started new assignment {current['id']} in building."
@@ -550,19 +538,16 @@ class Run:
         self._require_coordinator()
         require(state["phase"] in {"building", "verifying"}, "Checks require building or verifying phase.")
         require(not is_blocked(state), "Checks cannot run while blockers are outstanding. Resolve and clear the blockers first.")
-        self._require_current_inputs()
-        require(not has_unfinished_checks(state),
-                "Reconcile unfinished checks before starting another command.")
-        return self.evidence.execute_check(self.root, self.framework, check_id, self._save)
+        require(not has_unfinished_checks(state), UNFINISHED_CHECKS)
+        checkout = read_candidate(self.root)
+        _, fingerprint = self._read_checked_inputs(checkout)
+        return self.evidence.execute_check(self.root, self.framework, check_id, self._save, checkout, fingerprint)
 
     def _verify_completion(self):
         root, run, state = self.root, self.directory, self._state
-        problems = self._find_mismatches()
+        problems = self._find_mismatches(read_candidate(root))
         require(not problems, "; ".join(problems))
         session.require_coordinator_session(run, state)
-        require(not read_candidate(root)["status"], "dirty_unrelated_tree: completion needs a clean committed candidate. "
-                "Preserve these paths and deliberately commit authorized work or start a new run in a clean checkout:\n" +
-                read_candidate(root)["status"])
         require(not has_unfinished_checks(state), "Unfinished checks cannot complete.")
         return self.evidence.validate_for_completion()
 
@@ -590,29 +575,66 @@ class Run:
         problems = self._find_mismatches(candidate)
         unfinished = self.evidence.list_unfinished_checks()
         next_action = self._derive_next_action(problems, unfinished)
-        atomic(local(run, "handoff.md"), self._render_handoff(next_action, problems))
+        atomic(local(run, "handoff.md"), self._render_handoff(candidate, next_action, problems))
         return {"run_id": state["run_id"], "phase": state["phase"], "blocked": is_blocked(state), "change": state["change"],
-                "candidate": candidate, "mismatches": problems,
+                "starting_commit": state["starting_commit"], "checkout": candidate,
+                "candidate": state["candidate"], "mismatches": problems,
                 "role_settings": state.get("role_settings"),
                 "unfinished_check_ids": unfinished,
                 "blockers": state["blockers"], "next_action": next_action, "handoff": str(run / "handoff.md")}
 
-    def _find_mismatches(self, candidate=None):
-        root, framework, state = self.root, self.framework, self._state
+    def _read_checked_inputs(self, checkout=None, *, agreement=None, allow_drift=False, dispatch=False):
+        entries, fingerprint, problems = self._inspect_inputs(
+            checkout, agreement=agreement, allow_drift=allow_drift, dispatch=dispatch)
+        require(not problems, "; ".join(problems) + " Inspect with resume.")
+        return entries, fingerprint
+
+    def _inspect_inputs(self, checkout, *, agreement=None, allow_drift=False, dispatch=False):
+        state = self._state
+        sources = state["inputs"]
+        if dispatch:
+            # Dispatch also works from a matching helper copied outside its Git checkout.
+            verify_dispatch_sources(state)
+            config, entries = read_project_inputs(self.root, state)
+            framework_files = [(item["role"], item["source"], item["sha256"])
+                               for item in sources if item["role"] == "framework"]
+        else:
+            config, entries, _ = read_inputs(self.root, self.framework, agreement or state,
+                                             state["framework_revision"])
+            framework_files = []
+        manifest = [(role, path, digest(data)) for role, path, data in entries] + framework_files
+        fingerprint = fingerprint_inputs(state["framework_revision"], manifest)
+        saved = [(item["role"], item["source"], item["sha256"]) for item in sources]
         problems = []
+        if config["project_id"] != state["project_id"]:
+            problems.append("Project identity changed.")
+        if (config["checks"] != state["config"]["checks"]
+                or state["required_check_ids"] != _configured_check_ids(config)):
+            problems.append("Required checks differ from the saved definitions.")
+        changed_roles = {item[0] for item in set(manifest).symmetric_difference(saved)}
+        if config != state["config"] or "configuration" in changed_roles:
+            problems.append("Project configuration changed. Restore it or start a new run.")
+        if agreement is None and changed_roles & AGREEMENT_ROLES:
+            problems.append("Accepted agreement changed. Restore it or use checkpoint --accepted-revision COMMIT "
+                            "for an approved revision.")
+        if "framework" in changed_roles:
+            problems.append("Pinned Factory inputs changed.")
+        if not allow_drift and state["candidate"] is not None:
+            protected_inputs_match = not problems
+            if (read_candidate(self.root) if checkout is None else checkout) != state["candidate"]:
+                problems.append(CANDIDATE_DRIFT)
+            if protected_inputs_match and fingerprint != state["accepted_input_fingerprint"]:
+                problems.append(DOCUMENT_DRIFT)
+        return entries, fingerprint, problems + self._find_artifact_problems()
+
+    def _find_mismatches(self, checkout=None):
         try:
-            config, _, fingerprint = read_inputs(root, framework, state, state["framework_revision"])
-            if config["project_id"] != state["project_id"]:
-                problems.append("Project identity changed.")
-            if fingerprint != state["accepted_input_fingerprint"]:
-                problems.append("Accepted documents/configuration/framework inputs changed.")
-            if state["required_check_ids"] != _configured_check_ids(config):
-                problems.append("Required checks differ from current configuration.")
+            _, _, problems = self._inspect_inputs(checkout)
+            return problems
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
-            problems.append("Cannot resolve current inputs: " + str(error))
-        if (read_candidate(root) if candidate is None else candidate) != state["candidate"]:
-            problems.append("Candidate HEAD or working-tree contents changed.")
-        return problems + self._find_artifact_problems()
+            if self._state["candidate"] is not None and checkout is not None and checkout != self._state["candidate"]:
+                return ["Cannot resolve current inputs: " + str(error), CANDIDATE_DRIFT]
+            return ["Cannot resolve current inputs: " + str(error)]
 
     def _find_artifact_problems(self):
         run, state = self.directory, self._state
@@ -627,20 +649,19 @@ class Run:
         """Atomically replace the authoritative state before regenerating the handoff."""
         run, state = self.directory, self._state
         unfinished = self.evidence.list_unfinished_checks()
-        problems = []
-        # Refresh drift after commands that may have changed inputs or declined to adopt them.
-        if event in {"check-finished", "completion-blocked", "repair-limit", "integration-refused"}:
-            try:
-                problems = self._find_mismatches()
-            except (OSError, Refused) as error:
-                problems = ["Cannot inspect current progress: " + str(error)]
+        checkout = None
+        try:
+            checkout = read_candidate(self.root)
+            problems = self._find_mismatches(checkout) if not unfinished else []
+        except (OSError, Refused) as error:
+            problems = ["Cannot inspect current progress: " + str(error)]
         next_action = self._derive_next_action(problems, unfinished)
         handoff = local(run, "handoff.md")
         require(not handoff.exists() or handoff.is_file(), "Invalid handoff path: " + str(handoff))
         timestamp = now()
         state["next_action"] = next_action
         state["history"].append({"at": timestamp, "event": event, "reason": reason})
-        handoff_data = self._render_handoff(next_action, problems)
+        handoff_data = self._render_handoff(checkout, next_action, problems)
         atomic(local(run, "run.json"), json.dumps(dict(state, updated_at=timestamp), indent=2).encode() + b"\n")
         state["updated_at"] = timestamp
         atomic(handoff, handoff_data)
@@ -654,16 +675,22 @@ class Run:
         if state["phase"] == "cancelled":
             return "Run cancelled. Stop delivery and retain the run record for inspection."
         if unfinished:
-            return ("Inspect unfinished workers; confirm they stopped before checkpoint --reconcile --ack-stopped. "
+            return ("Inspect unfinished workers; confirm they stopped before checkpoint --ack-stopped. "
                     "To end the run instead, use cancel --ack-stopped after the same confirmation. Do not replay commands.")
         if mismatches:
-            if state["phase"] == "building":
-                return ("Inspect mismatches before continuing. Review and commit ordinary implementation and guide "
-                        "changes, then use `integrate`. Use checkpoint --reconcile for approved input changes "
-                        "that require reconciliation.")
-            return ("Inspect mismatches and resolve them before continuing. Use checkpoint --reconcile "
-                    "to record approved changes. If HEAD changed, use `integrate` before starting verification. "
-                    "Obtain fresh checks and verification as needed.")
+            try:
+                session.require_current_coordinator(state)
+            except Refused as error:
+                return str(error)
+            if all(problem in {CANDIDATE_DRIFT, DOCUMENT_DRIFT} for problem in mismatches):
+                if self._repair_budget_exhausted(same_assignment=True):
+                    return ("Restore the pinned candidate and guide inputs to continue verification. "
+                            "The current assignment has exhausted its repair budget. Review the evidence "
+                            "before deciding to end or materially rescope the work.")
+                return ("Restore the pinned candidate and guide inputs, or use `repair` or "
+                        "`checkpoint --new-assignment FILE` to return to building within the repair limits.")
+            return ("Inspect mismatches before continuing. Restore protected inputs or evidence, or "
+                    "use `checkpoint --accepted-revision COMMIT` for an approved agreement revision.")
         if REPAIR_LIMIT_BLOCKER in state["blockers"] and self._repair_budget_exhausted(same_assignment=True):
             return "Stop repairs. Review evidence and decide whether to end or materially rescope the work."
         if is_blocked(state):
@@ -695,9 +722,6 @@ class Run:
 
     def _verification_action(self):
         run, state = self.directory, self._state
-        if state["candidate"]["status"]:
-            return ("Inspect the dirty candidate. Preserve unrelated paths and prepare and reconcile a clean "
-                    "committed candidate before capturing required evidence.")
         outstanding = self.evidence.outstanding_required_checks()
         if outstanding:
             commands = ", ".join(f"`check --id {check_id}`" for check_id in outstanding)
@@ -716,7 +740,7 @@ class Run:
             return problem + " Inspect the failure before obtaining fresh verification using the saved settings."
         return "Obtain a fresh Verifier review of the current candidate and checks, then record the report and session evidence."
 
-    def _render_handoff(self, next_action, mismatches):
+    def _render_handoff(self, checkout, next_action, mismatches):
         run, state = self.directory, self._state
         assignment = state["assignments"][-1]
         try:
@@ -730,7 +754,10 @@ class Run:
                 "Accepted change: " + state["change"],
                 *(["Accepted project revision: " + state["accepted_revision"]] if state.get("accepted_revision") else []),
                 *["Additional binding file: " + path for path in state.get("binding_files", [])],
-                "Candidate: " + state["candidate"]["commit"],
+                "Starting commit: " + state["starting_commit"],
+                "Observed checkout: " + (checkout["commit"] + (" (dirty)" if checkout["status"] else " (clean)")
+                                         if checkout else "unavailable"),
+                "Pinned candidate: " + (state["candidate"]["commit"] if state["candidate"] else "none"),
                 "Accepted inputs: " + state["accepted_input_fingerprint"],
                 "Framework: " + state["framework_revision"],
                 "Required checks: " + ", ".join(state["required_check_ids"]), "",
