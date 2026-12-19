@@ -99,7 +99,7 @@ apply the caller’s settings and carry the caller’s overrides into the run.
 
 #### Scenario: A Codex Coordinator launches the shipped Claude Verifier
 
-- **WHEN** the Coordinator invokes `neumann-factory --project PROJECT launch --run RUN --role verifier`
+- **WHEN** the Coordinator invokes `neumann-factory --project PROJECT launch --role verifier`
 - **THEN** the Factory launches the pinned Claude Code Verifier with the saved model and effort from the run
 - **AND** it captures the session identity and outcome without holding the Coordinator write lock or modifying run state
 - **AND** the Coordinator can import the finished invocation with `checkpoint --session-capture` for the current assignment and attempt

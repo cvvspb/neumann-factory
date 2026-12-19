@@ -7,4 +7,4 @@
 ## 2. Verification
 
 - [x] 2.1 Cover linked worktrees, stale and ambiguous cases, terminal runs, takeover, trace retries and removed flags.
-- [ ] 2.2 Run all unit tests, strict OpenSpec validation and whitespace checks and obtain independent verification.
+- [x] 2.2 Run all unit tests, strict OpenSpec validation and whitespace checks and obtain independent verification.
