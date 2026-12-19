@@ -43,6 +43,7 @@ def dispatch_context(state, role, checkout):
         # The active verdict can be cleared. Recorded sessions keep the launch guard monotonic.
         context["active_verifier"] = state["active_verifier"]
         context["verifier_sessions"] = sum(item["role"] == "verifier" for item in state["sessions"])
+        context["coordinator_generation"] = len(_native_coordinator_sessions(state))
     return context
 
 
@@ -99,6 +100,10 @@ def _list_attempt_sessions(state, role):
 def find_latest_session(state, role):
     sessions = _list_attempt_sessions(state, role)
     return sessions[-1] if sessions else None
+
+
+def _native_coordinator_sessions(state):
+    return [item for item in _list_attempt_sessions(state, "coordinator") if not item.get("capture")]
 
 
 def session_identity(value):
@@ -161,7 +166,7 @@ def require_coordinator_session(run, state):
 def require_current_coordinator(state, *, identity=None):
     """Compare native threads first, falling back to independently known sessions."""
     runtime, session_id, thread_id = runtime_identity() if identity is None else identity
-    coordinators = [item for item in _list_attempt_sessions(state, "coordinator") if not item.get("capture")]
+    coordinators = _native_coordinator_sessions(state)
     if runtime is None or not coordinators:
         return
 
@@ -185,7 +190,7 @@ def require_current_coordinator(state, *, identity=None):
 
 
 def require_capture_coordinator(state, capture):
-    """Check the Verifier's launch owner even when another caller imports the capture."""
+    """Check the owner and ownership generation before registering a Verifier capture."""
     identity = capture.get("coordinator_identity")
     if identity is None and (thread_id := capture.get("coordinator_chat_id")):
         identity = ("codex", None, thread_id)
@@ -194,6 +199,8 @@ def require_capture_coordinator(state, capture):
             require_current_coordinator(state, identity=identity)
         except Refused as error:
             raise Refused("Capture is stale: it was launched by a different Coordinator.") from error
+    require(capture["launch_context"].get("coordinator_generation") == len(_native_coordinator_sessions(state)),
+            "Capture is stale: Coordinator ownership changed after launch.")
 
 
 def record_coordinator(state):

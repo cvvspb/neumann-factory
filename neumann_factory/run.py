@@ -96,13 +96,13 @@ def load_run(root, run_id):
     for field, keys in (("inputs", ("role", "source", "path", "sha256")),
                         ("history", ("at", "event", "reason")),
                         ("reports", ("id", "kind", "path", "sha256", "session_index")),
-                        ("checks", ("id", "check_id", "outcome", "before", "eligible"))):
+                        ("checks", ("id", "check_id", "outcome", "eligible"))):
         rows = state.get(field)
         require(isinstance(rows, list) and all(isinstance(item, dict) and item.keys() >= set(keys) for item in rows),
                 f"{invalid} ({field})")
     for check in state["checks"]:
         require(valid_check_status(check), f"{invalid} (checks: invalid saved status for {check['id']})")
-        require(valid_check_observation(check["before"]),
+        require(valid_check_observation(check.get("before")),
                 f"{invalid} (checks: invalid saved before observation for {check['id']})")
     _validate_saved_agreement(root, state, invalid)
     require(all(type(item["session_index"]) is int and 0 <= item["session_index"] < len(state["sessions"])
