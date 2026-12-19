@@ -6,4 +6,4 @@
 ## 2. Verification
 
 - [x] 2.1 Test missing, malformed, partial, conflicting and nested contexts, removed options, checkpoint behaviour and evaluation.
-- [ ] 2.2 Run all unit tests, strict OpenSpec validation and whitespace checks and obtain independent verification.
+- [x] 2.2 Run all unit tests, strict OpenSpec validation and whitespace checks and obtain independent verification.
