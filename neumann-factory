@@ -75,9 +75,8 @@ def parser():
     begin.add_argument("--accepted-revision", metavar="COMMIT",
                        help="Verify the selected change and binding files against this project commit.")
     begin.add_argument("--assignment", required=True, help="Nonempty Builder assignment file.")
-    begin.add_argument("--role-overrides", type=Path, help="Caller role overrides JSON.")
-    begin.add_argument("--coordinator-selection", type=Path, metavar="FILE",
-                       help="Role settings JSON used to open a fresh Coordinator.")
+    begin.add_argument("--role-settings", type=Path, metavar="FILE",
+                       help="Resolved JSON from role-settings --role coordinator.")
     add_launch_arguments(sub.add_parser("launch", help="Launch a Claude Code worker or retry tracing a capture."))
     cp = sub.add_parser("checkpoint")
     cp.add_argument("--run", required=True)

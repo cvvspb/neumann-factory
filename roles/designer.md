@@ -98,16 +98,18 @@ follow the project's validation and shared landing checks. For Neumann Factory's
 the blocker and keep the accepted commit and worktree available for
 delivery. See the [spec-only landing procedure](../docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request).
 
-Give the user this self-contained Coordinator opening with the actual values.
+Resolve `role-settings --role coordinator` in the feature worktree, with any
+overrides for the upcoming run. Save its output to an absolute path the
+Coordinator can read. Give the user this opening with the actual values.
 
 ```text
-Act as Coordinator in the existing feature worktree at <absolute path>. Use the Factory at <framework checkout>.
+Act as Coordinator in the existing feature worktree at <absolute path>. Use the Factory checkout at <framework path> for <framework_revision>.
 Feature branch: <branch>. Target branch: <branch>. Base commit: <full Git revision>.
 Deliver <bounded outcome and scope>. The user accepted project commit <full Git revision>.
 Primary change: <project-relative path>. Additional binding files: <exact paths or none>.
 <Point to the agreed outcomes, binding or delegated choices, deferred scope and any unresolved boundary.>
 Delivery guidance: <checklist or other agreed guidance, if applicable>. Spec landing revision: <full Git revision, if landed>.
-Coordinator launch: <selected runtime, concrete model ID, effort, pre-launch selection JSON and caller overrides if supplied>.
+Coordinator launch: <selected runtime, concrete model ID and effort>. At start, use --role-settings <absolute path to resolved Coordinator selection JSON>.
 Start from roles/coordinator.md in the Factory. Follow the target instructions and pinned workflow.
 Check the selected files against the accepted revision and start the bounded run in this worktree.
 Take over edits here and own delivery, integration and cleanup with the user.
@@ -115,9 +117,8 @@ Take over edits here and own delivery, integration and cleanup with the user.
 
 When the user explicitly requests implementation in a new chat, use the host's
 new-chat action to open a separate, user-facing Coordinator chat in the existing
-feature worktree with this message. Resolve `role-settings --role coordinator` first
-using the overrides for the upcoming run. Supply the chosen model and effort
-through the peer-chat controls when available. If the host needs manual chat
+feature worktree with this message. Supply the chosen model and effort through
+the peer-chat controls when available. If the host needs manual chat
 creation or model selection, give the user the opening and the settings to
 select before starting a new chat in that worktree. Stop editing at handoff.
 The user can close the Designer chat and continue with the Coordinator, who owns

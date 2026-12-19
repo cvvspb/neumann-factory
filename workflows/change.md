@@ -57,11 +57,12 @@ mandatory, block the dependent step and continue independent work.
    Keep delivery checklists outside the binding inputs. Existing single-file
    starts also work. You can run an individual check during development.
    Completion requires every configured check to pass.
-   Resolve settings before opening a fresh Coordinator and send the launch
-   selection and same overrides to `start`. An existing chat can start or
-   resume without confirmation. Record available Coordinator observations
-   at `start` or `checkpoint --session-role coordinator`. Continue if the
-   chat's settings are unknown or differ from the saved launch choices.
+   Resolve `role-settings --role coordinator` before opening a fresh
+   Coordinator and pass its output file to `start --role-settings`. An
+   existing chat can start with current defaults or a resolved selection
+   and can resume without confirmation. Record available Coordinator
+   observations at `start` or `checkpoint --session-role coordinator`.
+   Continue if the chat's settings are unknown or differ from the saved choices.
    See [role settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
    Use the returned `run_id` in subsequent commands. The run starts in building.
    Its handoff includes the saved assignment and dispatch instructions.
@@ -103,9 +104,10 @@ mandatory, block the dependent step and continue independent work.
    and the verifier verdict. If blocked, save evidence,
    blocker and next action. `checkpoint --phase cancelled` records cancellation;
    reconcile any surviving worker before replacement work. Include the old run
-   ID and reason for replacement in the new run's assignment. Keep an OpenSpec
-   change active across bounded runs and sync/archive only after verification of
-   the whole accepted change.
+   ID and reason for replacement in the new run's assignment. For changed
+   role choices, resolve a new selection and pass it to `start --role-settings`.
+   Keep an OpenSpec change active across bounded runs and sync/archive only
+   after verification of the whole accepted change.
 8. For a feature worktree, the Coordinator prepares and checks a committed
    candidate based on the shared target tip. On Neumann Factory's `main`,
    prepare it by rebasing in a detached worktree. On that branch, both roles

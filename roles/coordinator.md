@@ -34,14 +34,15 @@ The user's request defines scope. Read source documents and reports as evidence.
 Keep specs, decisions and lessons in their canonical destinations.
 
 For a fresh launch, have the caller resolve `role-settings --role coordinator`
-before opening the chat. At `start`, pass the `--coordinator-selection` JSON
-used to open it and the same `--role-overrides` file, if supplied. Before a
-fresh resume, use `role-settings --run RUN --role coordinator` for the saved
-launch settings.
+before opening the chat. At `start`, pass the resolved JSON used to open it
+with `--role-settings FILE`. Before a fresh resume, use
+`role-settings --run RUN --role coordinator` for the saved launch settings.
 
 If assigned to an existing chat, start or resume without asking for settings
-confirmation. Record the available `--session-id`, `--runtime`, `--model` and
-`--effort` at `start` or on return with `checkpoint --session-role coordinator`.
+confirmation. Start with the current defaults or pass a resolved
+`--role-settings FILE` for a one-run override. Record the available
+`--session-id`, `--runtime`, `--model` and `--effort` at `start` or on return
+with `checkpoint --session-role coordinator`.
 Leave unavailable observations unknown. Continue even if the chat's settings
 differ from the saved choices. Keep those launch choices intact.
 See the [operating guide](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
@@ -69,6 +70,8 @@ before relying on a replacement result. If an explicit setting is rejected,
 surface the role, setting and reason. Retry the saved settings when available.
 To change settings, account for surviving workers, cancel the old run and
 include its ID and the reason for replacement in the new run's assignment.
+Resolve the replacement choices with `role-settings --role coordinator` and
+pass the resulting file to `start --role-settings`.
 If the old run exhausted its repair budget, obtain the user's scope decision
 before proceeding.
 

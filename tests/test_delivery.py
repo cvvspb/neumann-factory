@@ -400,7 +400,7 @@ else:
         revision = delivery.git(factory_repo, "rev-parse", "HEAD").decode().strip()
         return factory_repo, revision
 
-    def test_bundled_driver_passes_native_and_saved_factory_role_overrides(self):
+    def test_bundled_driver_uses_one_selection_for_native_launch_and_factory_start(self):
         factory_repo, revision = self.make_factory_fixture()
         self.write("home/.codex/auth.json", b"fixture sign-in", root=self.root)
         brief = self.repo / "accepted.md"
@@ -445,10 +445,10 @@ else:
                 assert str(root / "test-command") + '"="read"' in " ".join(sys.argv)
                 assert "NEUMANN_EVAL_ROLE_OVERRIDES_FILE" not in os.environ
                 brief = sys.stdin.read()
-                overrides = root / "test-command/role-overrides.json"
                 selection = root / "test-command/role-selection.json"
-                assert "--role-overrides " + json.dumps(str(overrides)) in brief
-                assert "--coordinator-selection " + json.dumps(str(selection)) in brief
+                assert "--role-settings " + json.dumps(str(selection)) in brief
+                assert "--role-overrides" not in brief and "--coordinator-selection" not in brief
+                assert not list((root / "scratch").rglob("overrides.json"))
                 assert brief.endswith("fixture accepted brief\\n")
                 if mismatch := os.environ.get("FIXTURE_COORDINATOR_MISMATCH"):
                     print(json.dumps({"type": "thread.started", "thread_id": "fixture",
@@ -465,8 +465,7 @@ else:
                     assignment.write_text("fixture assignment")
                     started = subprocess.run([*helper, "start", "--change", "accepted.md",
                                               "--accepted-revision", "HEAD", "--assignment", str(assignment),
-                                              "--role-overrides", str(overrides),
-                                              "--coordinator-selection", str(selection), "--session-id", "fixture",
+                                              "--role-settings", str(selection), "--session-id", "fixture",
                                               "--runtime", "codex"], check=True, stdout=subprocess.PIPE)
                     (root / "scratch/run-start.json").write_bytes(started.stdout)
                     print(json.dumps({"type": "thread.started", "thread_id": "fixture"}), flush=True)
@@ -590,9 +589,8 @@ else:
                 assert "spawn_agent" not in assignment
             else:
                 assert "configured native agent_type" in brief
-                for flag, filename in [("--role-overrides", "role-overrides.json"),
-                                       ("--coordinator-selection", "role-selection.json")]:
-                    assert flag + " " + json.dumps(str(transport / filename)) in brief
+                assert "--role-settings " + json.dumps(str(transport / "role-selection.json")) in brief
+                assert "--role-overrides" not in brief and "--coordinator-selection" not in brief
                 workspace = Path(option("-C"))
                 (workspace / "staged.txt").write_text("fixture implementation\\n")
             session = "00000000-0000-0000-0000-000000000001"
@@ -669,13 +667,9 @@ else:
                              [{"model": "different-model", "effort": "xhigh"}])
             self.assertTrue((folder / "runtime-records/000.jsonl").is_file())
             root = Path(outcome["process"]["argv"][outcome["process"]["argv"].index("--attempt-root") + 1])
-            choices = resources.read_json(root / "test-command/role-overrides.json")["roles"]
             saved = resources.read_json(root / "test-command/role-selection.json")["role_settings"]
-            self.assertEqual(choices, dict.fromkeys(
-                ("coordinator", "builder", "verifier", "observer"),
-                {"runtime": "codex", "model": settings["model"], "effort": settings["effort"]},
-            ))
-            for role, fields in choices.items():
+            fields = {"runtime": "codex", "model": settings["model"], "effort": settings["effort"]}
+            for role in ("coordinator", "builder", "verifier", "observer"):
                 self.assertEqual(saved[role], fields | {"sources": dict.fromkeys(fields, "caller")})
 
             overrides.write_text('{"roles": {"verifier": {"runtime": "claude-code"}}}')

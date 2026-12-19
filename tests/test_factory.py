@@ -231,6 +231,12 @@ class FactoryTests(unittest.TestCase):
         path.write_text(json.dumps({"roles": roles}))
         return str(path)
 
+    def start_settings(self, overrides):
+        selection = self.call("role-settings", "--role", "coordinator", "--overrides", self.role_file(overrides))
+        path = self.area / "role-selection.json"
+        path.write_text(json.dumps(selection))
+        return "--role-settings", str(path)
+
     def project_roles(self, roles):
         path = self.root / ".agent/project.json"
         config = json.loads(path.read_text())
@@ -281,9 +287,10 @@ class FactoryTests(unittest.TestCase):
         role = self.call("role-settings")["role_settings"]["builder"]
         self.assertEqual(role, {"runtime": "codex", "model": "gpt-6-luna", "effort": "high",
                                 "sources": {"runtime": "project", "model": "project", "effort": "shipped"}})
-        override = self.role_file({"builder": {"model": "gpt-6.2-astra"}})
-        self.start("--role-overrides", override)
+        self.start(*self.start_settings({"builder": {"model": "gpt-6.2-astra"}}))
         saved = self.state()["role_settings"]
+        selection = json.loads((self.area / "role-selection.json").read_bytes())
+        self.assertEqual(saved, selection["role_settings"])
         self.assertEqual(saved["builder"], role | {
             "model": "gpt-6.2-astra", "sources": role["sources"] | {"model": "caller"},
         })
@@ -371,8 +378,7 @@ class FactoryTests(unittest.TestCase):
         refused("supply an explicit model")
         self.role_file({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5"}}, self.user_defaults)
         refused("supply an explicit effort")
-        override = self.role_file({"builder": {"effort": "high"}})
-        self.start("--role-overrides", override)
+        self.start(*self.start_settings({"builder": {"effort": "high"}}))
         self.assertEqual(self.state()["role_settings"]["builder"]["sources"],
                          {"runtime": "user", "model": "user", "effort": "caller"})
 
@@ -645,7 +651,7 @@ class FactoryTests(unittest.TestCase):
         selection = self.call("role-settings", "--role", "coordinator")
         receipt = self.area / "selection.json"
         receipt.write_text(json.dumps(selection))
-        self.start("--coordinator-selection", str(receipt))
+        self.start("--role-settings", str(receipt))
         state = self.state()
         self.assertEqual(state["framework_revision"], main)
         self.assertEqual(state["role_settings"], selection["role_settings"])
@@ -675,7 +681,7 @@ class FactoryTests(unittest.TestCase):
         with (self.framework / "neumann-factory").open("a") as helper:
             helper.write("\n# New helper at C\n")
         commit(self.framework)
-        use_selection = ("--coordinator-selection", str(receipt))
+        use_selection = ("--role-settings", str(receipt))
         begin = self.start_args()
         for framework in (self.framework, previous):
             with self.subTest(framework=framework), patch.object(self, "framework", framework):
@@ -849,7 +855,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.call("role-settings")["role_settings"], selection["role_settings"])
         receipt = self.area / "selection.json"
         receipt.write_text(json.dumps(selection))
-        self.start("--coordinator-selection", str(receipt))
+        self.start("--role-settings", str(receipt))
         state = self.state()
         self.assertEqual(state["role_settings"], selection["role_settings"])
         self.assertEqual({item["source"] for item in state["inputs"] if item["source"].startswith("roles/")},
@@ -874,14 +880,85 @@ class FactoryTests(unittest.TestCase):
     def test_cli_rejects_removed_coordinator_options(self):
         start = self.start_args()
         for args in ((*start, "--coordinator-open"), (*start, "--coordinator-confirmed", "settings.json"),
+                     (*start, "--role-overrides", "settings.json"), (*start, "--coordinator-selection", "settings.json"),
                      ("role-settings", "--coordinator-open"), ("role-settings", "--runtime", "codex"),
                      ("role-settings", "--model", "gpt-6-luna"), ("role-settings", "--effort", "medium")):
             with self.subTest(args=args):
                 self.assertIn("unrecognized arguments", self.call(*args, expected=2).stderr)
         self.assertFalse((self.root / ".agent/runs").exists())
 
+    def test_start_refuses_malformed_coordinator_settings_and_arguments(self):
+        override = self.role_file({"builder": {"effort": "low"}})
+        selection = self.call("role-settings", "--role", "coordinator", "--overrides", override)
+        roles = selection["role_settings"]
+        builder = roles["builder"]
+        sources = builder["sources"]
+
+        def with_builder(entry):
+            return selection | {"role_settings": roles | {"builder": entry}}
+
+        cases = (
+            ("invalid JSON", "{", "Cannot load Coordinator role settings"),
+            ("duplicate key", '{"role":"verifier",' + json.dumps(selection)[1:], "Duplicate selection key"),
+            ("raw overrides", Path(override).read_text(), "must be the resolved output"),
+            ("wrong role", json.dumps(selection | {"role": "builder"}), "must be the resolved output"),
+            ("missing role", json.dumps(selection | {"role_settings": {"builder": builder}}), "every delivery role"),
+            ("missing source", json.dumps(with_builder(builder | {"sources": {"effort": "caller"}})),
+             "invalid field sources for builder"),
+            ("invalid source", json.dumps(with_builder(builder | {"sources": sources | {"effort": []}})),
+             "invalid field sources for builder"),
+            ("invalid caller value", json.dumps(with_builder(builder | {"effort": "unknown"})),
+             ".builder.effort must be an explicit reasoning effort"),
+            ("changed worker setting", json.dumps(with_builder(builder | {"model": "gpt-6-luna"})),
+             "changed since pre-launch"),
+            ("changed launch arguments", json.dumps(selection | {"argv": selection["argv"] + ["--extra"]}),
+             "changed since pre-launch"),
+        )
+        receipt = self.area / "selection.json"
+        for scenario, content, message in cases:
+            with self.subTest(scenario=scenario):
+                receipt.write_text(content)
+                refused = self.call(*self.start_args(), "--role-settings", str(receipt), expected=2)
+                self.assertIn(message, refused.stderr)
+                self.assertEqual(list(self.runs.glob("*/")), [])
+
+    def test_start_validates_runtime_switch_using_only_caller_fields(self):
+        settings = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
+        args = self.start_settings({"builder": settings})
+        receipt = Path(args[1])
+        selection = json.loads(receipt.read_bytes())
+        builder = selection["role_settings"]["builder"]
+        sources = builder["sources"]
+        for field, message in (("model", "requires a concrete model ID"), ("effort", "supply an explicit effort")):
+            with self.subTest(field=field):
+                builder["sources"] = sources | {field: "shipped"}
+                receipt.write_text(json.dumps(selection))
+                refused = self.call(*self.start_args(), *args, expected=2)
+                self.assertIn(message, refused.stderr)
+                self.assertEqual(list(self.runs.glob("*/")), [])
+
+    def test_start_refuses_changed_sources_even_when_values_and_arguments_match(self):
+        selection = self.call("role-settings", "--role", "coordinator")
+        receipt = self.area / "selection.json"
+        receipt.write_text(json.dumps(selection))
+        self.project_roles({"builder": {"runtime": "codex", "effort": "high"}})
+        fresh = self.call("role-settings", "--role", "coordinator")
+        self.assertEqual(selection["argv"], fresh["argv"])
+        self.assertEqual(selection["role_settings"]["builder"] | {
+            "sources": {"runtime": "project", "model": "shipped", "effort": "project"},
+        }, fresh["role_settings"]["builder"])
+        args = ("--role-settings", str(receipt))
+        refused = self.call(*self.start_args(), *args, expected=2)
+        self.assertIn("changed since pre-launch", refused.stderr)
+        self.assertEqual(list(self.runs.glob("*/")), [])
+        receipt.write_text(json.dumps(fresh))
+        self.create_run(*args)
+        self.assertEqual(self.state()["role_settings"], fresh["role_settings"])
+
     def test_interactive_coordinator_can_start_and_resume_with_unknown_settings(self):
+        defaults = self.call("role-settings")["role_settings"]
         self.start()
+        self.assertEqual(self.state()["role_settings"], defaults)
         self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
         self.cp("--session-role", "coordinator", "--session-id", "resumed")
         initial, resumed = self.state()["sessions"]
@@ -897,7 +974,10 @@ class FactoryTests(unittest.TestCase):
     def test_interactive_coordinator_differences_do_not_change_choices_or_block_delivery(self):
         override = self.role_file({"builder": {"effort": "low"}})
         selection = self.call("role-settings", "--role", "coordinator", "--overrides", override)
-        self.start("--role-overrides", override, "--session-id", "first", "--runtime", "codex", "--model", "gpt-6-luna")
+        receipt = self.area / "selection.json"
+        receipt.write_text(json.dumps(selection))
+        Path(override).unlink()
+        self.start("--role-settings", str(receipt), "--session-id", "first", "--runtime", "codex", "--model", "gpt-6-luna")
         initial, = self.state()["sessions"]
         self.assertEqual(initial["session_id"], "first")
         self.assertEqual(initial["requested"], {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"})
@@ -934,7 +1014,7 @@ class FactoryTests(unittest.TestCase):
 
     def test_dispatched_coordinator_capture_still_requires_saved_settings(self):
         settings = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
-        self.start("--role-overrides", self.role_file({"coordinator": settings}))
+        self.start(*self.start_settings({"coordinator": settings}))
         self.fixture_executable("claude")
         env = dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"],
                    FACTORY_FIXTURE_EXIT="0", FACTORY_OBSERVED_EFFORT="low")
@@ -950,7 +1030,7 @@ class FactoryTests(unittest.TestCase):
         receipt.write_text(json.dumps(self.call("role-settings", "--role", "coordinator", "--overrides", override)))
         begin = self.start_args()
         self.project_roles({"coordinator": {"runtime": "codex", "model": "gpt-6.2-astra"}})
-        args = ("--role-overrides", override, "--coordinator-selection", str(receipt))
+        args = ("--role-settings", str(receipt))
         self.assertIn("changed since pre-launch", self.call(*begin, *args, expected=2).stderr)
         self.assertEqual(list(self.runs.glob("*/")), [])
         receipt.write_text(json.dumps(self.call("role-settings", "--role", "coordinator", "--overrides", override)))
@@ -1006,7 +1086,7 @@ class FactoryTests(unittest.TestCase):
 
     def test_launch_uses_saved_settings_while_the_coordinator_holds_the_checkout_lock(self):
         settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
-        self.start("--role-overrides", self.role_file({"verifier": settings}))
+        self.start(*self.start_settings({"verifier": settings}))
         before = (self.directory / "run.json").read_bytes()
         self.fixture_executable("claude")
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0",
@@ -1445,7 +1525,7 @@ class FactoryTests(unittest.TestCase):
         commit(self.root)
         builder = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
         self.create_run("--binding-file", delta.name, "--accepted-revision", "HEAD",
-                        "--role-overrides", self.role_file({"builder": builder}))
+                        *self.start_settings({"builder": builder}))
         delta.write_text("Changed before dispatch.\n")
         resumed = self.call("resume", "--run", self.run_id)
         self.assertEqual(resumed["phase"], "building")
@@ -1488,7 +1568,7 @@ class FactoryTests(unittest.TestCase):
         )
         roles = {role: {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
                  for role in ("builder", "designer", "observer", "coordinator")}
-        started = self.create_run("--role-overrides", self.role_file(roles))
+        started = self.create_run(*self.start_settings(roles))
         handoff = Path(started["handoff"]).read_text()
         self.assertIn(f"launch --run {self.run_id} --role builder", handoff)
         self.assertNotIn("checkpoint --phase building", handoff)
@@ -1868,7 +1948,7 @@ class FactoryTests(unittest.TestCase):
                "CODEX_HOME": str(home), "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}
         builder = {"runtime": "claude-code", "model": "requested-alias", "effort": "high"}
         with patch.dict(os.environ, env):
-            self.create_run("--role-overrides", self.role_file({"builder": builder}))
+            self.create_run(*self.start_settings({"builder": builder}))
             for model in ("claude-alpha", "claude-beta", ""):
                 if not model:
                     append("event_msg", type="task_complete", turn_id=turn)

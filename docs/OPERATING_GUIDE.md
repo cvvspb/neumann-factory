@@ -116,8 +116,9 @@ creation, open a new chat in that worktree and paste the same handoff. It
 includes the absolute path, feature and target branches,
 base commit, bounded outcome, accepted project revision, primary change and
 exact additional binding paths, plus delivery guidance and any spec landing
-revision. The Designer stops editing and the Coordinator takes over edits and
-delivery in that worktree. You can close the design chat.
+revision. It also carries the resolved Coordinator selection for
+`start --role-settings`. The Designer stops editing and the Coordinator takes
+over edits and delivery in that worktree. You can close the design chat.
 [Designer role and handoff message](../roles/designer.md)
 
 If you already have an actionable accepted spec, open a Coordinator chat with
@@ -180,8 +181,9 @@ Omit `--overrides` when using defaults. Include the runtime, model and effort
 in the role opening. For a Codex peer-chat action with explicit model and effort
 controls, pass the model ID as `model` and the effort as `thinking`. Where the
 operator selects the runtime or settings manually, give them the choices and
-role opening before the chat starts. The Designer handoff carries the
-Coordinator selection and override paths when supplied.
+role opening before the chat starts. Give the Coordinator the absolute path
+to the resolved selection for `start --role-settings "$SELECTION"`. The
+overrides file is only used during lookup.
 
 #### Follow the latest local Factory main
 
@@ -216,13 +218,13 @@ when you use it to maintain the Factory.
 The same lookup works in an unattached project using the installed Factory
 revision. The caller owns runtime launch and permissions. Put the role and
 bounded task in `OPENING` and tell the Coordinator to use
-`--coordinator-selection "$SELECTION"` and the same caller file via
-`--role-overrides "$OVERRIDES"` when it invokes `start`. If setting up a new
+`--role-settings "$SELECTION"` when it invokes `start`. If setting up a new
 attachment, initialise it before starting the run. With the default policy its
 pin must agree with the selection. With `latest` the committed local `main`
-must still agree with the selection. If the effective revision has changed,
-`start` refuses to create the run. Repeat `role-settings --role coordinator`
-and open a fresh Coordinator with the new selection.
+must still agree with the selection. At startup the helper recovers the
+caller-sourced fields and resolves them against the current defaults. It
+refuses to create the run if the full selection differs. If the selection
+has gone stale, resolve it again and open a fresh Coordinator with it.
 
 Use the selected runtime's binary and the `argv` from the pre-launch output.
 This example sends the opening on standard input and retains each runtime's
@@ -249,7 +251,7 @@ PY
 ```
 
 The bundled evaluation driver applies the same selection with its isolated
-Codex launch and passes the input files to the Coordinator. Its sandbox
+Codex launch and passes the selection file to the Coordinator. Its sandbox
 requires Codex for the delivery roles. See the [evaluation guide](../evaluation/README.md#compare-solvers-on-an-individual-case).
 
 #### Already-open Coordinator
@@ -257,7 +259,9 @@ requires Codex for the delivery roles. See the [evaluation guide](../evaluation/
 You can start or resume a run in your current chat without confirming its
 settings. On `start`, supply `--session-id`, `--runtime`, `--model` and
 `--effort` when the runtime reports them. Omit any you cannot observe.
-If you assigned the role to an existing chat, omit `--coordinator-selection`.
+Omit `--role-settings` to use the current defaults. For a one-run override,
+resolve `role-settings --role coordinator --overrides "$OVERRIDES"` and pass
+the output file to `start --role-settings` in the same chat.
 
 On return, read `resume` and record the chat with
 `checkpoint --session-role coordinator`. For example, if the runtime reports
@@ -730,7 +734,7 @@ START=$(python3 "$FACTORY/neumann-factory" start \
   --change "$CHANGE/proposal.md" --binding-file "$CHANGE/specs/example/spec.md" \
   --binding-file "$CHANGE/design.md" --accepted-revision "$ACCEPTED_PROJECT_COMMIT" \
   --assignment /path/to/assignment.md \
-  --coordinator-selection "$SELECTION")
+  --role-settings "$SELECTION")
 printf '%s\n' "$START"
 RUN=$(printf '%s\n' "$START" | python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
 ```
@@ -748,9 +752,8 @@ change. No Builder has been launched. Open the returned
 `handoff` path to review the saved assignment and dispatch the Builder directly
 with its saved settings. No initial checkpoint is needed.
 
-Use the same `--role-overrides "$OVERRIDES"` when the pre-launch resolution
-used caller overrides. For an [already-open Coordinator](#already-open-coordinator),
-omit `--coordinator-selection`. Record available runtime observations and
+For an [already-open Coordinator](#already-open-coordinator) using current
+defaults, omit `--role-settings`. Record available runtime observations and
 the session ID at `start` or later through `checkpoint`.
 
 Use the [host runtime](#fresh-sessions-in-the-installed-runtime) for Codex or
@@ -935,7 +938,9 @@ the role and saved settings. A native rejection can be recorded using
 `checkpoint --session-role ROLE --launch-failure REASON`. Retry the same saved
 selection if access returns. To change settings, account for any surviving
 workers, cancel the old run and include its ID and the reason for changing
-settings in the new run's saved assignment. A replacement can use a suitable
+settings in the new run's saved assignment. Resolve the replacement choices
+with `role-settings --role coordinator` and pass the new selection to
+`start --role-settings`. A replacement can use a suitable
 committed candidate with fresh checks and verification. Follow the existing
 repair rules and obtain the scope decision if the old run hit its limit.
 

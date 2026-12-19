@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -216,7 +217,6 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
         if os.environ.get(ROLE_OVERRIDES_ENV):
             raise RuntimeError(f"{ROLE_OVERRIDES_ENV} requires a Factory revision with role settings.")
         return None
-    overrides_path = checks.root / "role-overrides.json"
     coordinator = overrides["roles"].get("coordinator", {})
     if not isinstance(coordinator, dict):
         raise ValueError(f"{ROLE_OVERRIDES_ENV}: roles.coordinator must be an object.")
@@ -227,12 +227,14 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
             coordinator[field] = value
     if coordinator:
         overrides["roles"]["coordinator"] = coordinator
-    json_write(overrides_path, overrides)
     selection_path = checks.root / "role-selection.json"
-    result = subprocess.run(
-        [*helper, "role-settings", "--role", "coordinator", "--overrides", str(overrides_path)],
-        capture_output=True, text=True, timeout=15, check=False, env=env,
-    )
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+        overrides_path = Path(directory) / "overrides.json"
+        json_write(overrides_path, overrides)
+        result = subprocess.run(
+            [*helper, "role-settings", "--role", "coordinator", "--overrides", str(overrides_path)],
+            capture_output=True, text=True, timeout=15, check=False, env=env,
+        )
     if result.returncode:
         raise RuntimeError("Could not resolve Factory role settings: " + result.stderr.strip())
     data = json.loads(result.stdout)
@@ -242,7 +244,7 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
             raise RuntimeError(f"The isolated Codex evaluation driver cannot launch {role} in {runtime}. "
                                f"Use {ROLE_OVERRIDES_ENV} to supply a Codex selection for that role.")
     json_write(selection_path, data)
-    return data, overrides_path, selection_path
+    return data, selection_path
 
 
 def prompt(args, checks, launch=None):
@@ -266,11 +268,10 @@ def prompt(args, checks, launch=None):
             "Use the run_id returned by start in subsequent run commands. "
         )
         if launch:
-            _, overrides, selection = launch
+            _, selection = launch
             shared += (
                 "The driver opened this Coordinator with the resolved native launch settings. "
-                f"Pass --role-overrides {json.dumps(str(overrides))} "
-                f"--coordinator-selection {json.dumps(str(selection))} --runtime codex to start. "
+                f"Pass --role-settings {json.dumps(str(selection))} --runtime codex to start. "
                 "Record your runtime's session ID and any observed settings when available. "
                 "Use the saved selections for native workers in the current sandbox. "
             )

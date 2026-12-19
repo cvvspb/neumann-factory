@@ -91,11 +91,7 @@ def lookup_role_settings(args, root, framework):
         read_pinned_helper(framework, revision)
         caller = role.read_overrides(args.overrides, "caller overrides") if args.overrides else {}
         selections = role.resolve_roles(config.get("roles", {}), caller, roles)
-    result = {"framework_revision": revision, "role_settings": selections}
-    if args.role and selections:
-        result["role"] = args.role
-        result["argv"] = role.build_runtime_arguments(selections[args.role])
-    return result
+    return role.selection_output(revision, selections, args.role)
 
 
 def launch_session(project, args):
@@ -173,9 +169,8 @@ class Run:
         configuration = read_project_configuration(root)
         config, _ = configuration
         revision = select_framework_revision(framework, config)
-        preflight = role.read_preflight(args.coordinator_selection, revision)
+        selections = role.resolve_for_start(config, revision, args.role_settings)
         _, entries, fingerprint = read_inputs(root, framework, agreement, revision, configuration)
-        selections = role.resolve_for_start(config, args.role_overrides, preflight)
         assignment = _read_assignment(args.assignment)
         current = read_candidate(root)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]

@@ -156,11 +156,13 @@ python3 evaluation/delivery.py compare "$BATCH" --case django__django-12983 \
   --factory-revision "$FACTORY_REV"
 ```
 
-For a Factory revision with role settings, the bundled driver resolves them
-before starting the Coordinator and passes the same overrides and selection
-to the new run. Both lookup and Coordinator startup use the attempt's scratch
-directory as `HOME`, so your personal Factory role defaults stay out of the
-evaluation. Codex still uses your sign-in.
+The bundled driver resolves role settings before opening the Coordinator.
+It applies overrides during lookup and tells the Coordinator to pass the
+resulting file to `start --role-settings FILE`. Both lookup and startup use
+the attempt's scratch directory as `HOME`, so your personal Factory role
+defaults stay out of the evaluation. Codex still uses your sign-in.
+For Factory revisions that use the earlier two-file handoff, use the driver
+from that revision.
 
 `NEUMANN_EVAL_MODEL` and `NEUMANN_EVAL_EFFORT` set the standalone selection
 and can also set the Factory Coordinator fields.
