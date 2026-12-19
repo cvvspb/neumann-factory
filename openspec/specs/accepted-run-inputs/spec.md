@@ -204,7 +204,7 @@ generated start history and preserve `checkpoint --reason`.
 
 ### Requirement: Select the active run in the checkout
 
-The Factory SHALL use the selected checkout's sole active run for fresh
+The Factory SHALL use the selected checkout's sole active run for
 `dispatch`, `checkpoint`, `check`, `complete` and unqualified `resume`. The first
 four commands SHALL reject `--run`. The Factory SHALL retain generated run
 IDs, checkout ownership checks, evidence identity and explicit lookups via
@@ -231,6 +231,6 @@ IDs, checkout ownership checks, evidence identity and explicit lookups via
 
 #### Scenario: Retry a saved trace
 
-- **WHEN** the caller requests publication or nesting by Claude session ID after cancellation, completion or replacement
-- **THEN** the helper locates the unique matching capture in the selected checkout, validates its original run and worker identity and retries only that trace
-- **AND** missing or ambiguous matches are refused without dispatch or publication
+- **WHEN** the caller tries to use a saved Claude session ID for a manual publication or nesting retry
+- **THEN** dispatch refuses the removed operation even if the original run has ended and a different run is active
+- **AND** automatic integration work remains tied to the original capture independently of active-run selection

@@ -59,10 +59,6 @@ The factory SHALL preserve existing LangSmith opt-ins, publication destinations,
 - **AND** a checkout configured for native content tracing and Codex nesting retains those capabilities under its existing opt-ins
 - **AND** explicitly disabling tracing in repository settings suppresses Factory tracing even when LangSmith settings exist
 
-#### Scenario: The operator retries a saved capture
-- **WHEN** the operator retries an eligible capture recorded before the change using `dispatch --publish-session ID` or `dispatch --nest-dispatch ID`
-- **THEN** the operation targets the original trace identities and the operator can inspect the resulting receipt
-
 #### Scenario: Prepare metadata or explicit native tracing
 
 - **WHEN** the bundled adapter prepares metadata-only tracing
@@ -78,16 +74,35 @@ The factory SHALL preserve existing LangSmith opt-ins, publication destinations,
 
 #### Scenario: Obsolete tracing options
 
-- **WHEN** a caller supplies `--langsmith-eu-project`, `--langsmith-profile`, `--langsmith-native-plugin` or `--local-only` to dispatch, including on a saved capture
+- **WHEN** a caller supplies `--langsmith-eu-project`, `--langsmith-profile`, `--langsmith-native-plugin` or `--local-only` to dispatch
 - **THEN** the CLI refuses before worker startup, capture, receipt changes or trace submission
 - **AND** no replacement tracing switch, per-run setting or alias is introduced
 
+#### Scenario: The operator retries a saved capture
+
+- **WHEN** a caller supplies `--publish-session` or `--nest-dispatch` even with a valid saved capture
+- **THEN** the CLI refuses before dispatch, capture, receipt mutation or publication
+- **AND** `dispatch` exposes only `--role` and `--brief` as task options with no replacement manual retry command
+
 #### Scenario: Publish saved metadata without CLI destination arguments
 
-- **WHEN** publication is requested for a saved Claude session
-- **THEN** the adapter uses the configured LangSmith destination and profile, refuses missing or incomplete publication settings, and avoids silently redirecting an existing trace receipt
-- **AND** both saved operations preserve original identity validation and never start a worker
-- **AND** the existing automatic nesting path remains available for eligible submissions
+- **WHEN** a project enables tracing after an untraced worker has finished
+- **THEN** dispatch does not retroactively publish that saved session or accept any manual publication request
+- **AND** the integration continues to publish eligible metadata for new worker outcomes according to the configured opt-in
+
+#### Scenario: Nest an eligible worker automatically
+
+- **WHEN** the configured LangSmith integration successfully publishes an eligible native worker trace with the required Coordinator context and opt-ins
+- **THEN** the integration starts its own bounded background nesting job without invoking Factory dispatch or waiting for cloud visibility in the delivery path
+- **AND** the job uses the original capture and validates checkout, run, assignment, attempt, worker, event, parent and receipt identities before trusting a receipt or submitting spans
+- **AND** it retains existing deduplication, locking, recorded destinations, receipt status and the one-hour retry window for delayed ingestion
+- **AND** an active run change cannot redirect the job, and deselecting LangSmith stops further nesting as before
+
+#### Scenario: Tracing cannot finish
+
+- **WHEN** the worker trace fails to publish, lacks nesting eligibility or the nesting job exhausts its retry window
+- **THEN** the integration never nests an unpublished or ineligible trace and retains available diagnostics and receipts on failure
+- **AND** the original worker result, local capture and verification decision remain independent of tracing
 
 ### Requirement: Separate Coordinator and worker identifiers
 
