@@ -1,7 +1,6 @@
 {
-  "format_version": 1,
   "project_id": "neumann-factory",
-  "framework_ref": "5eb2d75406121467c2cfa07706943d399844eb23",
+  "framework_ref": "d0d348c0e9719744ec189a561657ab5af8b5681d",
   "documents": {
     "requirements": [
       "docs/OPENSPEC.md"
