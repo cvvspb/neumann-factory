@@ -55,11 +55,10 @@ the pinned candidate and inputs SHALL permit completion.
 ### Requirement: Select the active run in the checkout
 
 The Factory SHALL use the checkout's sole active run for `dispatch`, `report`,
-`integrate`, `repair`, `cancel`, `complete` and unqualified `resume`. Among
-these commands only `resume` SHALL accept `--run ID`. The Factory SHALL
-retain generated run IDs, checkout ownership checks, evidence identity and
-explicit inspection via `resume --run ID`. Resume SHALL return the saved
-`framework_revision` and `role_settings` as top-level fields.
+`integrate`, `repair`, `cancel`, `complete` and `resume`. The CLI SHALL reject
+`--run ID` without aliases. The Factory SHALL retain generated run IDs,
+checkout ownership checks and evidence identity. Resume SHALL return the
+saved `framework_revision` and `role_settings` as top-level fields.
 
 #### Scenario: Recover the saved launch choices
 
@@ -71,12 +70,19 @@ explicit inspection via `resume --run ID`. Resume SHALL return the saved
 
 - **WHEN** two worktrees each have an active run and older completed or cancelled runs
 - **THEN** a delivery command targets only the active run in the selected worktree, including when it is blocked
-- **AND** explicit resume can still inspect a terminal run without selecting it for delivery
+- **AND** resume leaves completed and cancelled runs and their handoffs untouched
+
+#### Scenario: Inspect a finished run
+
+- **WHEN** someone investigates a completed or cancelled run
+- **THEN** the instructions direct them to the saved or archived `handoff.md`, `run.json` and captured artifacts
+- **AND** `resume --run ID` is rejected before refreshing a handoff or modifying any run, even when an active run exists
 
 #### Scenario: No safe selection
 
 - **WHEN** an active run is required but no active run exists, the choice is ambiguous or an unsafe or incomplete record prevents reliable selection
 - **THEN** the helper refuses with a diagnostic before dispatch or mutation and never guesses from recency
+- **AND** the diagnostic distinguishes no active run from multiple active runs, identifying conflicting run IDs or a problematic record when applicable
 - **AND** a fresh dispatch uses the selected snapshot without holding the Coordinator write lock for the worker's lifetime
 
 #### Scenario: A Coordinator returns after replacement
@@ -230,7 +236,7 @@ available recovery steps without a mutable manual blocker list.
 
 - **WHEN** a replacement Coordinator requests `resume --takeover` on the active run
 - **THEN** the Factory records the new available identity, keeps existing selections, history and evidence, and protects against known displaced Coordinators
-- **AND** ordinary resume including historical inspection cannot transfer ownership or trigger retries
+- **AND** ordinary resume cannot transfer ownership or trigger retries
 
 ## REMOVED Requirements
 

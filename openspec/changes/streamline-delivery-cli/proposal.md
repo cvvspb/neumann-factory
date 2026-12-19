@@ -27,6 +27,8 @@ to resume and review.
   role as a positional argument. Resolve fresh settings only. Remove
   `--run` from the lookup and return the saved `framework_revision` alongside
   the saved role settings on `resume`.
+- Remove `resume --run ID`. Resume only the checkout's active run and inspect
+  finished work directly in saved or archived records.
 - **BREAKING** Replace `start --role-settings FILE` with optional
   `start --overrides FILE`. Resolve the original caller overrides and current
   defaults at startup and save the result for the run. Launchers no longer

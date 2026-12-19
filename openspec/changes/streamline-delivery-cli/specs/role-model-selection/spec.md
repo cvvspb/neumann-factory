@@ -230,6 +230,36 @@ A saved run SHALL keep its recorded Factory revision for subsequent launches wit
 - **AND** integrating a project change does not switch the run to C or back to an older project pin
 - **AND** existing runs created before the policy was introduced retain their recorded revision
 
+### Requirement: Launch only named Factory roles
+
+A fresh `dispatch` SHALL select a named delivery role and use its saved model
+and effort when configured. It SHALL obtain available Coordinator context
+automatically at dispatch, preserve worker identity and enforce observed
+settings. It SHALL reject `--role worker`, `--model`, `--effort` and
+`--coordinator-chat-id`.
+
+#### Scenario: Select a default or explicit role
+
+- **WHEN** the Coordinator omits the role during building or during verifying with all required checks passing
+- **THEN** the Factory selects Builder or Verifier respectively and applies the saved runtime checks
+- **AND** the Coordinator can explicitly select a named Factory role such as Observer
+
+#### Scenario: No default role applies
+
+- **WHEN** the Coordinator requests default dispatch during verification with a failed or missing required check
+- **THEN** the helper refuses before creating a capture or starting Claude and suggests retrying integration or naming a role for investigation
+
+#### Scenario: Remove redundant inputs
+
+- **WHEN** a caller requests a generic worker or supplies a removed dispatch flag even with a matching value
+- **THEN** the helper rejects the invocation without dispatch or capture
+
+#### Scenario: Use the current dispatch context
+
+- **WHEN** a different Coordinator thread dispatches a worker after resumption
+- **THEN** the dispatch uses the current unambiguous thread and available turn for correlation
+- **AND** a missing thread does not block a valid launch or cause an earlier thread to be attributed to it
+
 ## ADDED Requirements
 
 ### Requirement: Look up role settings with an optional positional role
