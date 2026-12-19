@@ -139,48 +139,60 @@ class FeatureCleanupTests(unittest.TestCase):
 class FactoryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.framework_temp = tempfile.TemporaryDirectory(prefix="factory-definitions-")
-        cls.framework = Path(cls.framework_temp.name) / "framework"
-        make_repo(cls.framework)
-        for name in ("neumann-factory", "AGENTS.md"):
-            shutil.copyfile(SOURCE / name, cls.framework / name)
-        for folder in ("roles", "workflows", "tracing", "neumann_factory"):
-            shutil.copytree(SOURCE / folder, cls.framework / folder, ignore=shutil.ignore_patterns("__pycache__"))
-        commit(cls.framework)
+        temp = tempfile.TemporaryDirectory(prefix="factory-definitions-")
+        cls.addClassCleanup(temp.cleanup)
+        area = Path(temp.name)
+        cls.framework = area / "framework"
+        cls.project_seed = area / "project"
+        with cls.isolated_home(area / "home"):
+            make_repo(cls.framework)
+            for name in ("neumann-factory", "AGENTS.md"):
+                shutil.copyfile(SOURCE / name, cls.framework / name)
+            for folder in ("roles", "workflows", "tracing", "neumann_factory"):
+                shutil.copytree(SOURCE / folder, cls.framework / folder,
+                                ignore=shutil.ignore_patterns("__pycache__"))
+            commit(cls.framework)
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.framework_temp.cleanup()
+            root = cls.project_seed
+            make_repo(root)
+            (root / "requirements.md").write_text("R1: a bounded verified change.\n")
+            (root / "AGENTS.md").write_text("Preserve unrelated work.\n")
+            (root / ".gitignore").write_text("keep-this-entry\n__pycache__/\n")
+            (root / "code.py").write_text("print('candidate')\n")
+            config_path = root / ".agent/project.json"
+            config_path.parent.mkdir()
+            config = {"project_id": "fixture-one",
+                      "framework_ref": git(cls.framework, "rev-parse", "HEAD"),
+                      "documents": ["requirements.md"],
+                      "checks": [{"id": "unit", "argv": [sys.executable, "-B", "-c", "print('captured')"]}]}
+            config_path.write_text(json.dumps(config))
+            # Attach a clean project once through the real CLI. Each test copies
+            # the entire repository, including the Git index and object store.
+            json.loads(subprocess.check_output([sys.executable, str(cls.framework / "neumann-factory"),
+                                                "--project", str(root), "init"]))
+            commit(root)
 
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="factory-risk-")
-        self.addCleanup(self.temp.cleanup)
-        self.area = Path(self.temp.name)
-        home = self.area / "home"
+    @staticmethod
+    def isolated_home(home):
         home.mkdir()
         env = {key: value for key, value in os.environ.items() if key not in RUNTIME_IDENTITY_ENV}
         env.pop("CLAUDE_CODE_SAFE_MODE", None)
-        isolated = patch.dict(os.environ, {**env, "HOME": str(home)}, clear=True)
+        return patch.dict(os.environ, {**env, "HOME": str(home)}, clear=True)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="factory-risk-")
+        self.addCleanup(temp.cleanup)
+        self.area = Path(temp.name)
+        home = self.area / "home"
+        isolated = self.isolated_home(home)
         isolated.start()
         self.addCleanup(isolated.stop)
         self.user_defaults = home / ".config/neumann-factory/role-defaults.json"
-        self.root = self.area / "project"
-        make_repo(self.root)
-        (self.root / "requirements.md").write_text("R1: a bounded verified change.\n")
-        (self.root / "AGENTS.md").write_text("Preserve unrelated work.\n")
-        (self.root / ".gitignore").write_text("keep-this-entry\n__pycache__/\n")
-        (self.root / "code.py").write_text("print('candidate')\n")
+        self.root = shutil.copytree(self.project_seed, self.area / "project")
         self.assignment = self.area / "assignment.md"
         self.assignment.write_text("Implement R1 in code.py; no external actions. Next: builder.\n")
         self.config_path = self.root / ".agent/project.json"
-        self.config_path.parent.mkdir()
-        self.config = {"project_id": "fixture-one",
-                       "framework_ref": git(self.framework, "rev-parse", "HEAD"),
-                       "documents": ["requirements.md"],
-                       "checks": [{"id": "unit", "argv": [sys.executable, "-B", "-c", "print('captured')"]}]}
-        self.config_path.write_text(json.dumps(self.config))
-        self.call("init")
-        commit(self.root)
+        self.config = json.loads(self.config_path.read_bytes())
         self.runs = self.root / ".agent/runs"
 
     def call(self, *args, expected=0, root=None):
