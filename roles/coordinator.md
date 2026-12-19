@@ -10,7 +10,7 @@ Start directly with an actionable accepted spec, or take over in a fresh peer
 or manually opened chat from a Designer's opening. For a design handoff, use
 the existing feature worktree at the absolute path in the opening. Confirm its
 feature branch and use the recorded target branch and base commit for delivery.
-Take over edits and own run startup, integration and worktree cleanup there.
+Take over edits and own run startup, integration and cleanup there.
 For direct entry with an actionable accepted change, reuse the supplied
 dedicated feature worktree. Otherwise, record a committed base on the intended
 target branch containing the exact accepted versions of the binding files and
@@ -104,3 +104,8 @@ once the whole change is accepted. For a feature worktree, follow the
 [landing and cleanup procedure](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature)
 after successful delivery. For Neumann Factory's `main`, rebase a detached
 candidate, check it and use the shared linear fast-forward procedure.
+After the full change lands, archive the run and any original commits missing
+from the landed history. Confirm that archive, remove your clean worktree,
+then delete only your dedicated local feature branch at its verified tip.
+Keep any branch that moved or is in use. Report incomplete cleanup separately
+from the landing result.

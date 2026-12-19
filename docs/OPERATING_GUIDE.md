@@ -459,7 +459,7 @@ rebuild and recheck the spec-only candidate on the new tip before retrying. If y
 blocker and retain the accepted commit and feature worktree. On success, report
 the target landing revision and include it in the handoff. Remove the detached
 candidate after preserving its evidence when it is no longer needed. In both
-cases the feature worktree stays available for the Coordinator.
+cases the feature branch and worktree stay available for the Coordinator.
 
 ## Run independent changes in parallel
 
@@ -629,43 +629,85 @@ conventions. Designers, Coordinators and manual updaters of Neumann Factory's
    before recovering the stale lock. Once confirmed, remove its `owner` file if
    present and remove the empty lock directory with `rmdir`.
 
-4. For delivery cleanup, confirm the run is complete, its
-   workers and checks have stopped, the feature worktree is clean, and the
-   target history contains the verified change. Record the target commit that
-   contains the change, the checked candidate, and the check results and
-   verifier verdict in the run artifacts. Record how the exact candidate passed
-   to `git merge --ff-only` relates to the original verified feature commit.
+4. Clean up only after the full delivery lands. Confirm the run is complete,
+   workers and checks have stopped, and the clean feature worktree and branch
+   belong exclusively to this delivery. Record the verified source, checked
+   candidate, integrated commit, check results and verifier verdict in the run
+   artifacts. Confirm that the target contains that landing. After a rebase,
+   check the recorded correspondence between the verified source and the
+   landed changes. If you cannot establish it, keep the worktree and branch.
 
-5. Set `PROJECT_ID` from the project attachment and `RUN` to the verified
-   feature run ID. Set `INTEGRATED_COMMIT` to the recorded target commit.
-   The archive lives outside the worktree. Copy the full run there and
-   confirm its contents before removal. If a copy is already there, this
-   recipe compares it with the current run before proceeding.
+5. From the primary checkout, set `FEATURE_BRANCH` to the local name recorded
+   at setup (e.g. `codex/export-filter`), `PROJECT_ID` from the attachment and
+   `RUN` to the verified run ID. Keep `FEATURE_COMMIT` at the original verified
+   commit. Set `INTEGRATED_COMMIT` to the recorded landing, which on Factory
+   `main` must equal the checked `CANDIDATE`. Preserve any linked runs first.
+   The recipe bundles original commits absent from the landing, verifies the
+   external archive and removes the worktree before deleting the local branch.
 
    ```sh
    (
      set -eu
-     status=$(git -C "$PROJECT" status --porcelain=v1 --untracked-files=all)
-     test -z "$status"
-     git -C "$PRIMARY" merge-base --is-ancestor "$INTEGRATED_COMMIT" "$TARGET_REF"
+     cd "$PRIMARY"
+     feature_ref="refs/heads/$FEATURE_BRANCH"
+     git check-ref-format "$feature_ref"
+     test "$feature_ref" != "$TARGET_REF"
+     test "$(git symbolic-ref HEAD)" = "$TARGET_REF"
+     test "$(git -C "$PROJECT" symbolic-ref HEAD)" = "$feature_ref"
+     test "$(git -C "$PROJECT" rev-parse --verify HEAD)" = "$FEATURE_COMMIT"
+     changes=$(git -C "$PROJECT" status --porcelain=v1 --untracked-files=all)
+     test -z "$changes"
+     test "$INTEGRATED_COMMIT" = "$CANDIDATE"
+     git merge-base --is-ancestor "$INTEGRATED_COMMIT" "$TARGET_REF"
+
      source="$PROJECT/.agent/runs/$RUN"
      archive="$HOME/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN"
-     test -f "$source/run.json"
+     python3 - "$source/run.json" "$FEATURE_COMMIT" <<'PY'
+   import json
+   import sys
+
+   with open(sys.argv[1]) as record:
+       run = json.load(record)
+   if run["phase"] != "complete" or run["candidate"]["commit"] != sys.argv[2]:
+       sys.exit("The completed run must cover the recorded feature tip")
+   PY
+     missing=$(git rev-list -1 "$INTEGRATED_COMMIT..$FEATURE_COMMIT")
+     if [ -n "$missing" ]; then
+       bundle="$source/artifacts/feature.bundle"
+       if [ ! -e "$bundle" ]; then
+         git bundle create "$bundle" "$feature_ref" "^$INTEGRATED_COMMIT"
+       fi
+       git bundle verify "$bundle"
+       saved=$(git bundle list-heads "$bundle" "$feature_ref")
+       test "$saved" = "$FEATURE_COMMIT $feature_ref"
+     fi
      mkdir -p "${archive%/*}"
      if [ ! -e "$archive" ] && [ ! -L "$archive" ]; then
        cp -Rp "$source" "$archive"
      fi
      test -d "$archive" && test ! -L "$archive" || exit 1
      diff -qr "$source" "$archive"
-     git -C "$PRIMARY" worktree remove "$PROJECT"
+     test "$(git -C "$PROJECT" symbolic-ref HEAD)" = "$feature_ref"
+     test "$(git -C "$PROJECT" rev-parse --verify HEAD)" = "$FEATURE_COMMIT"
+     git worktree remove "$PROJECT"
+
+     git merge-base --is-ancestor "$INTEGRATED_COMMIT" "$TARGET_REF"
+     busy=$(git for-each-ref --format='%(worktreepath)%(symref)' "$feature_ref")
+     test -z "$busy"
+     git update-ref --no-deref -d "$feature_ref" "$FEATURE_COMMIT"
    )
    ```
 
-   If integration is blocked, cleanup prerequisites are missing, the archive
-   cannot be confirmed, or Git refuses removal, keep the affected worktree and
-   report the reason. Keep logs from each attempt. Once its evidence is saved
-   and the detached candidate worktree is no longer needed, remove that
-   checkout with plain `git worktree remove` as well.
+   A rebased branch can still appear unmerged. The final command deletes the
+   exact local ref only if its tip still matches the verified commit. Check
+   for other worktrees first because `update-ref` does not protect checkouts.
+   Never force removal, sweep other branches or delete a remote branch.
+
+   Stop at the first failure. Keep the branch and any remaining worktree.
+   If only branch deletion failed, report the successful landing, archive
+   path and remaining branch with the reason. Keep logs from each attempt.
+   Remove the detached candidate with plain `git worktree remove` once its
+   evidence is saved and it is no longer needed.
 
 ## Run a bounded change
 

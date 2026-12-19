@@ -106,8 +106,12 @@ mandatory, block the dependent step and continue independent work.
    use the shared lock to check the tip and reject new merge commits before
    fast-forwarding to the checked candidate. If the tip moved, release the
    lock, rebuild from the new tip and rerun the required checks.
-   Record integration and preserve run evidence before removing that feature's
-   worktree. Follow the [landing and cleanup recipe](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
+   After delivery lands, record the source and integrated commits, confirm the
+   external archive and remove the clean feature worktree. Then delete only
+   its dedicated local branch if unused and still at the verified tip. Report
+   any remaining cleanup. A Designer's spec-only landing keeps both the branch
+   and worktree for delivery. Follow the
+   [landing and cleanup recipe](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
    Stop after the applicable delivery steps.
 
 When pausing a run, checkpoint completed work and next action. A fresh

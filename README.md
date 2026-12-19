@@ -105,7 +105,8 @@ would to a colleague. [Choose role settings before launch](docs/OPERATING_GUIDE.
 For independent accepted changes in one project, use
 [parallel runs in separate Git worktrees](docs/OPERATING_GUIDE.md#run-independent-changes-in-parallel).
 Each feature's Coordinator checks and lands its own change on the shared local
-branch, then preserves the run record and removes its worktree.
+branch, then archives the run record and removes its worktree and local
+feature branch.
 
 ## Compare deliveries
 
