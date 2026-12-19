@@ -6,4 +6,4 @@
 ## 2. Verification
 
 - [x] 2.1 Exercise option rejection, immediate resume, distinct IDs and later checkpoint and lookup options.
-- [ ] 2.2 Run all unit tests, strict OpenSpec validation and whitespace checks and verify the candidate independently.
+- [x] 2.2 Run all unit tests, strict OpenSpec validation and whitespace checks and verify the candidate independently.
