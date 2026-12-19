@@ -793,10 +793,10 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual((state.read_bytes(), handoff.read_bytes()), previous)
 
         report.write_text("Updated code.py.")
-        self.cp(*changes)
+        reconciled = self.cp(*changes)
         updated = self.state()
         self.assertEqual(len(updated["history"]), len(before["history"]) + 1)
-        self.assertEqual(updated["phase"], "verifying")
+        self.assertEqual(updated["phase"], "building")
         self.assertEqual(updated["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
         self.assertFalse(updated["checks"][0]["eligible"])
         self.assertIsNone(updated["active_verifier"])
@@ -808,7 +808,14 @@ class FactoryTests(unittest.TestCase):
             self.assertIn(detail, history)
         self.assertIn("Superseded the previous Verifier report", history)
         self.assertIn("candidate changed", updated["checks"][0]["invalidated_reason"])
-        self.assert_next_action("`check --id unit`")
+        self.assert_next_action("`integrate`", checkpoint=reconciled)
+
+        integrated = self.call("integrate")
+        self.assertEqual(integrated["phase"], "verifying")
+        integrated_state = self.state()
+        self.assertEqual(integrated_state["reports"], updated["reports"])
+        self.assertEqual(integrated_state["sessions"], updated["sessions"])
+        self.assert_next_action("`check --id unit`", checkpoint=integrated)
 
     def test_integrate_committed_guides_and_builder_return_in_one_update(self):
         self.create_run()
