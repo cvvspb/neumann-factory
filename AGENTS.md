@@ -14,6 +14,11 @@ the [shared landing procedure](docs/OPERATING_GUIDE.md#land-and-clean-up-your-fe
 Fast-forward to the exact checked candidate from the current tip, with zero
 merge commits in the newly introduced history.
 
+For edits confined to the root `README.md`, use the
+[README landing checks](docs/OPERATING_GUIDE.md#readme-only-landing-checks).
+Run only the diff and local link checks when the tool confirms the scope.
+Keep the full checks for other changes, including other Markdown files.
+
 Maintain backwards compatibility only when explicitly requested. When
 replacing a Factory interface, remove the old one and update affected callers,
 role instructions, documentation, specs and tests in the same change. This

@@ -596,6 +596,10 @@ conventions. Designers, Coordinators and manual updaters of Neumann Factory's
    `BASE_COMMIT`, `FEATURE_COMMIT`, `EXPECTED_TIP`, the full `CANDIDATE`
    commit ID and the required project checks.
 
+   Select the checks before setting up dependencies. For an edit to Neumann
+   Factory's root README, use the [README-only landing checks](#readme-only-landing-checks)
+   in step 2. All other changes require the full configured checks.
+
 2. Inspect the candidate against `EXPECTED_TIP` to confirm the proposed changes
    are within scope and the verified feature or accepted spec versions are
    present, including any changes already on the target. Run every required
@@ -755,6 +759,34 @@ conventions. Designers, Coordinators and manual updaters of Neumann Factory's
    path and remaining branch with the reason. Keep logs from each attempt.
    Remove the detached candidate with plain `git worktree remove` once its
    evidence is saved and it is no longer needed.
+
+#### README-only landing checks
+
+For a manual edit to Neumann Factory's root `README.md`, follow steps 1–3
+above. In step 2, run this from the clean detached candidate's root with
+the recorded full commit IDs. Keep the output with the landing evidence.
+
+```sh
+python3 "$PRIMARY/tools/check_readme.py" "$EXPECTED_TIP" "$CANDIDATE"
+```
+
+| Exit | Action |
+| --- | --- |
+| 0 | The diff and local link checks passed. Go straight to step 3. Skip the Python suite, OpenSpec and dependency installation. |
+| 3 | The range does not qualify. Run the full configured project checks before step 3. |
+| Other | Stop. Resolve the failure and check the new candidate. |
+
+The tool inspects every incoming commit and the net change from local
+`main`. Only edits to the existing root README qualify. A second file,
+even one changed and then restored, requires full checks. A failed link or
+whitespace check blocks landing. If the tip moves, prepare a new candidate
+and repeat selection and checks.
+
+The link check resolves Markdown links, images and reference definitions
+against tracked paths and checks fragments against Markdown headings.
+It ignores code examples and makes no network requests. This exception
+applies only to landing. Existing runs still need all their configured
+evidence and review.
 
 ## Run a bounded change
 
