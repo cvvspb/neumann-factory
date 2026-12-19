@@ -24,10 +24,6 @@ def require(condition, message):
         raise Refused(message)
 
 
-def is_blocked(state):
-    return state["phase"] not in TERMINAL and bool(state["blockers"])
-
-
 def now():
     return datetime.now(timezone.utc).isoformat()
 

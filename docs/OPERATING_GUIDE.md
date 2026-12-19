@@ -20,7 +20,7 @@ To target a different checkout or run from outside Git, set `PROJECT` to the
 checkout root and put `--project "$PROJECT"` before the command.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings --role explorer
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" roles explorer
 ```
 
 The helper refuses an explicit subdirectory or a missing worktree before
@@ -35,7 +35,7 @@ a return to an earlier discussion. [Choose a project](#choose-a-project) and
 resolve the launch from its worktree before opening a fresh chat.
 
 ```sh
-python3 "$FACTORY/neumann-factory" role-settings --role explorer
+python3 "$FACTORY/neumann-factory" roles explorer
 ```
 
 By default, this read-only lookup uses the attached project's pin or the
@@ -59,7 +59,7 @@ private record. To save a view, specify the artefact and destination, for
 example “Save just the export sequence in `docs/export.md`.”
 
 Take a proposed change to the Designer or an accepted one to the Coordinator.
-Open Explorer independently of delivery and omit `--run`. No attachment or
+Open Explorer independently of delivery. No attachment or
 run is created. The host controls tool access. Explorer keeps the investigation
 in chat unless you ask to save it.
 
@@ -70,7 +70,7 @@ Open [Architect](../roles/architect.md) directly in the project. From the
 [launch settings](#choose-role-settings-before-launch).
 
 ```sh
-python3 "$FACTORY/neumann-factory" role-settings --role architect
+python3 "$FACTORY/neumann-factory" roles architect
 ```
 
 For an attached project pinned to a revision without Architect, the
@@ -79,7 +79,7 @@ once the Factory's local `main` includes the role. The project pin stays intact.
 
 Apply `role_settings.architect` in the host or pass `argv` to the selected
 runtime. Use the returned `framework_revision` for the role and both skills.
-Omit `--run`. The host controls tool access. No project attachment or delivery
+The host controls tool access. No project attachment or delivery
 run is needed.
 
 > Use roles/architect.md from Neumann Factory at [Factory path], revision
@@ -118,9 +118,9 @@ creation, open a new chat in that worktree and paste the same handoff. It
 includes the absolute path, feature and target branches,
 base commit, bounded outcome, accepted project revision, primary change and
 exact additional binding paths, plus delivery guidance and any spec landing
-revision. It also carries the resolved Coordinator selection for
-`start --role-settings`. The Designer stops editing and the Coordinator takes
-over edits and delivery in that worktree. You can close the design chat.
+revision. If using caller overrides, include the absolute path to the
+original overrides file for `start --overrides`. The Designer stops editing
+and the Coordinator takes over edits and delivery in that worktree. You can close the design chat.
 [Designer role and handoff message](../roles/designer.md)
 
 If you already have an actionable accepted spec, open a Coordinator chat with
@@ -141,8 +141,8 @@ Coordinator, Builder and advisory Observer, and Claude Code
 Explorer and Architect each have independent settings. For example, pass
 `--overrides "$OVERRIDES"` to the [Architect lookup](#review-modules-and-interfaces)
 with `{"roles":{"architect":{"effort":"medium"}}}` in that file. This changes
-only that launch. Each standalone role requires explicit selection with
-`--role`. Coordinator preflight and saved runs keep the original five roles.
+only that launch. Each standalone role requires an explicit lookup with
+`roles explorer` or `roles architect`. Coordinator preflight and saved runs keep the original five roles.
 
 To use personal defaults across Factory clones, save a JSON file at
 `~/.config/neumann-factory/role-defaults.json`. If you previously registered
@@ -163,7 +163,8 @@ Include only the roles you want to customise. Each project or user entry
 must name a runtime. A caller override file can set just a model or effort,
 for example `{"roles":{"builder":{"effort":"medium"}}}`.
 
-For each field, `role-settings` checks `caller` first, followed by `project`,
+Run `roles` to inspect all delivery settings or `roles ROLE` to include launch
+arguments for one role. For each field, `roles` checks `caller` first, followed by `project`,
 `user` and `shipped`. The `sources` object records which layer supplied each
 field. Fields inherit only from entries for the selected runtime. When
 switching a runtime, give the caller override a concrete model ID and any
@@ -171,21 +172,21 @@ required effort that its runtime cannot inherit.
 
 Resolve a Designer or Coordinator from the project worktree before opening
 the chat. When using an override file, set `OVERRIDES` to its absolute path.
-Redirect the Coordinator selection to an absolute path you can pass to the chat.
+An automated launcher can keep the lookup output in `SELECTION` to read the runtime and arguments.
 
 ```sh
-python3 "$FACTORY/neumann-factory" role-settings --role designer
-python3 "$FACTORY/neumann-factory" role-settings \
-  --role coordinator --overrides "$OVERRIDES" > "$SELECTION"
+python3 "$FACTORY/neumann-factory" roles designer
+python3 "$FACTORY/neumann-factory" roles coordinator --overrides "$OVERRIDES" > "$SELECTION"
 ```
 
 Omit `--overrides` when using defaults. Include the runtime, model and effort
 in the role opening. For a Codex peer-chat action with explicit model and effort
 controls, pass the model ID as `model` and the effort as `thinking`. Where the
 operator selects the runtime or settings manually, give them the choices and
-role opening before the chat starts. Give the Coordinator the absolute path
-to the resolved selection for `start --role-settings "$SELECTION"`. The
-overrides file is only used during lookup.
+role opening before the chat starts. If you used overrides, keep the
+original file available until the Coordinator runs `start --overrides "$OVERRIDES"`.
+Startup accepts partial overrides such as `{"roles":{"builder":{"effort":"medium"}}}`.
+The lookup output serves only to choose the launch settings.
 
 #### Follow the latest local Factory main
 
@@ -219,14 +220,13 @@ when you use it to maintain the Factory.
 
 The same lookup works in an unattached project using the installed Factory
 revision. The caller owns runtime launch and permissions. Put the role and
-bounded task in `OPENING` and tell the Coordinator to use
-`--role-settings "$SELECTION"` when it invokes `start`. If setting up a new
-attachment, initialise it before starting the run. With the default policy its
-pin must agree with the selection. With `latest` the committed local `main`
-must still agree with the selection. At startup the helper recovers the
-caller-sourced fields and resolves them against the current defaults. It
-refuses to create the run if the full selection differs. If the selection
-has gone stale, resolve it again and open a fresh Coordinator with it.
+bounded task in `OPENING`. Include `--overrides "$OVERRIDES"` in the
+startup instructions when the launch used one-run overrides. Initialise a new
+attachment before starting delivery. The helper resolves current defaults at
+startup and records their sources alongside the caller choices. The effective
+Factory revision may have advanced since lookup. Use a matching helper for the
+revision selected at startup. The run keeps its selection and revision even if
+you remove the overrides file or change defaults later.
 
 Use the selected runtime's binary and the `argv` from the pre-launch output.
 This example sends the opening on standard input and retains each runtime's
@@ -256,8 +256,8 @@ with Path(opening).open("rb") as prompt:
 PY
 ```
 
-The bundled evaluation driver applies the same selection with its isolated
-Codex launch and passes the selection file to the Coordinator. Its sandbox
+The bundled evaluation driver applies the resolved settings to its isolated
+Codex launch and passes the same raw overrides file to the Coordinator. Its sandbox
 requires Codex for the delivery roles. See the [evaluation guide](../evaluation/README.md#compare-solvers-on-an-individual-case).
 
 #### Already-open Coordinator
@@ -268,30 +268,13 @@ settings. At `start`, the helper records native identity in `run.json`.
 identifies the active thread. `CLAUDE_CODE_SESSION_ID` identifies a Claude
 Code session. Missing or ambiguous identity and unavailable model and effort
 stay unknown. The saved launch choices are recorded separately.
-Omit `--role-settings` to use the current defaults. For a one-run override,
-resolve `role-settings --role coordinator --overrides "$OVERRIDES"` and pass
-the output file to `start --role-settings` in the same chat.
+Start directly with the current defaults or pass the raw caller choices with
+`start --overrides "$OVERRIDES"`. No prior lookup is needed for an existing chat.
 
-On return, run `resume` to inspect the handoff. If you are taking over from
-another chat, explicitly register through `checkpoint --session-role coordinator`
-and include any available observations. For example, record a reported model
-with `--model` and omit `--effort` if it is unknown.
-
-```sh
-python3 "$FACTORY/neumann-factory" checkpoint \
-  --session-role coordinator \
-  --runtime codex --model gpt-6-luna
-```
-
-The session in `run.json` records the observed model and leaves effort
-unknown. Differences from the saved settings stay visible there and do
-not block interactive delivery. The saved launch choices for every role
-stay intact. Before opening a fresh Coordinator for that run, use
-`role-settings --run "$RUN" --role coordinator` to retrieve its saved choice.
-
-An explicit launch failure still blocks progress. A Coordinator dispatched
-through `dispatch` must match its saved settings, and a model-matched evaluation
-still rejects a different Coordinator model or effort.
+On return, run `resume` to inspect the handoff. When replacing the Coordinator,
+use `resume --takeover` to record the new available identity. Known displaced
+Coordinators need an explicit takeover before returning to delivery. A model-matched
+evaluation still requires independent observations of the requested model and effort.
 
 ### Load skills for a role or task
 
@@ -747,7 +730,7 @@ START=$(python3 "$FACTORY/neumann-factory" start \
   --change "$CHANGE/proposal.md" "$CHANGE/specs/example/spec.md" "$CHANGE/design.md" \
   --accepted-revision "$ACCEPTED_PROJECT_COMMIT" \
   --assignment /path/to/assignment.md \
-  --role-settings "$SELECTION")
+  --overrides "$OVERRIDES")
 printf '%s\n' "$START"
 RUN=$(printf '%s\n' "$START" | python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
 ```
@@ -758,106 +741,47 @@ accepted revision, identify the path and resolve the discrepancy with the user
 before starting the run. Keep `tasks.md` as editable delivery guidance and leave
 the shared project configuration as it stands.
 
-The example saves the returned `run_id` in `RUN` for inspection and evidence.
-`dispatch`, `checkpoint`, `integrate`, `repair`, `cancel`, `check`,
-`complete` and plain `resume` select the
-checkout's sole active run, including a blocked run. The helper refuses
-delivery when it cannot safely identify that run or an incomplete record
-prevents saving progress and regenerating its handoff.
-The run starts in `building` with a generated history entry naming the accepted
-change. No Builder has been launched. Open the returned
-`handoff` path to review the saved assignment and dispatch the Builder directly
-with its saved settings. No initial checkpoint is needed.
+Keep `RUN` to locate saved evidence. The ten commands are `init`,
+`roles`, `start`, `dispatch`, `report`, `integrate`, `repair`,
+`cancel`, `resume` and `complete`. Delivery commands select the checkout's
+sole active run. The helper refuses ambiguous selection or incomplete records.
 
-For an [already-open Coordinator](#already-open-coordinator) using current
-defaults, omit `--role-settings`. Startup records the available native
-Coordinator identity automatically. Use `checkpoint` to record observations
-when returning to a run.
+Open the initial handoff and launch the Builder with the saved settings, using
+the native host for Codex or `dispatch --role builder` for Claude Code. Read
+only the worker's pinned role snapshot under `inputs/`. The executing helper
+must match the recorded Factory revision. An already-open Coordinator can
+omit `--overrides` at start and use current defaults.
 
-Use the [host runtime](#fresh-sessions-in-the-installed-runtime) for Codex or
-[`dispatch --role builder`](#dispatch-a-claude-code-worker) for Claude
-Code. After an interruption, run `resume` and resolve protected input and
-evidence mismatches before dispatch. In building, the assignment can include
-restoring an unavailable check directory. The Factory's `dispatch`
-also rechecks the saved agreement, configuration, assignment and current
-verification inputs before starting a new worker.
+During building, edit ordinary files and guides, commit when ready and run
+development diagnostics directly. The handoff distinguishes the historical
+starting commit and observed checkout from the pin, which is null in building.
+The run retains its accepted requirements and configured checks. Valid changes
+confined to role defaults apply to future runs.
 
-Use the run's **pinned role snapshots** under `inputs/`. `start` saves the
-effective Factory revision and reads its committed definitions. The executing
-helper must match the committed helper at the run's recorded revision. The run
-keeps that revision for the rest of delivery.
+Review the Builder's work and commit only the authorised files. Run
+`integrate` to pin the clean commit, snapshot committed guide changes and
+capture every configured check. Supply a native Builder claim with
+`integrate --report FILE [--session-id ID]` if it has yet to be recorded.
+Integration persists the pin before launching checks and reports their outcomes.
+Each result includes the command, before and after checkout, inputs, attempt,
+output paths and hashes. An ineligible or failed check leaves the run verifying.
+After restoring any drift, run `integrate` again on the same pin to retry
+failed or missing results. Passing evidence stays eligible. A new captured
+check withdraws any earlier approval. Development diagnostics run separately.
 
-While building, edit files, update ordinary guides and commit work as needed.
-The handoff and `resume` show the starting commit, the observed checkout and
-whether a candidate is pinned. In the `resume` JSON, `checkout` is the observed
-state and `candidate` is the pin, which is null in building.
-You can run `check --id unit` on its own during
-development, including on a dirty checkout. Completion requires eligible
-passing results for every configured check.
-Each `checkpoint`, `integrate`, `repair` and `cancel` generates a history entry.
-Use the optional `--reason` to retain additional context locally. The run keeps
-the project configuration captured at startup, including every required check
-definition. Valid edits confined to project role defaults apply to future
-runs. Restore other configuration changes or start a new run to use them.
-
-After the Builder returns, review the work and commit only the authorised
-assignment files. Resolve and clear outstanding blockers. In building,
-`integrate` pins the clean commit, including committed project guide edits
-outside the selected agreement, and starts verification. The Coordinator still
-owns review, Git commits, checks and worker dispatch.
+After checks qualify, obtain a fresh Verifier verdict for the pinned commit,
+accepted inputs and latest evidence IDs. Claude dispatch records its return
+automatically. For a native review, submit the original JSON with the available
+identity in one command. See the required shape in [the Verifier role](../roles/verifier.md).
 
 ```sh
-python3 "$FACTORY/neumann-factory" integrate --report /path/to/builder-return.txt
-python3 "$FACTORY/neumann-factory" check --id unit
-```
-
-Omit `--report` if the Builder claim is already recorded or the Coordinator is
-integrating an existing candidate without a report. To record native Builder
-provenance with integration, include the available `--session-id`, `--runtime`,
-`--model` and `--effort`, or import a finished Builder `--session-capture FILE`.
-Use `--report-session-id ID` to identify a previously recorded producing session.
-An earlier development check can count if its clean before and after states,
-inputs, check definitions and assignment attempt match the integrated result
-and its output is intact. Superseded results stay available for inspection.
-
-Repeat `check` for each remaining configured ID. Commands execute as argument
-arrays in the configured project-relative directory with a finite timeout.
-Each check needs a safe, accessible directory at its saved path.
-During development a check can run when its own directory is available,
-even if a different check directory is unavailable. Restore all configured
-check directories before integrating or completing.
-Results include timestamps, exit status, checkout status before and after the
-check, input fingerprint, assignment attempt, output paths and SHA-256 hashes. Failed, unavailable,
-interrupted and timed-out results never qualify.
-Dirty-tree results remain diagnostic even if the tree is cleaned later.
-Timeout/caught interruption terminates the process group. A killed coordinator
-can leave a worker alive; inspect it before acknowledging it stopped.
-
-A fresh Verifier launches after integration and after the required results
-are ready. A Verifier dispatch during building can help diagnose the work.
-The Coordinator must obtain an approval review in a fresh session against the
-pinned candidate, accepted inputs and current check results. This responsibility
-also applies when recording the observed native identity with the completed
-report. The Verifier returns the JSON shape in
-[roles/verifier.md](../roles/verifier.md).
-It must list the latest captured evidence ID for every required check. Import the
-original report bytes, then complete:
-
-```sh
-python3 "$FACTORY/neumann-factory" checkpoint \
-  --report-kind verifier --report /path/to/verifier.json
+python3 "$FACTORY/neumann-factory" report verifier /path/to/verifier.json --session-id "$VERIFIER_ID"
 python3 "$FACTORY/neumann-factory" complete
 ```
 
-Any subsequent check clears the active verifier. If the feature checkout drifts
-while verifying, restore the pinned commit and inputs, or return to building
-through `repair` or `checkpoint --new-assignment FILE`. These recovery commands
-remain available within the applicable repair limits if a configured guide
-or check directory becomes unavailable. Restore valid guide files and safe
-check directories at their saved paths before integrating again.
-The shared target tip can move independently. Report
-references name accepted document paths (optional `#anchor`).
-Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
+The Coordinator is responsible for obtaining a fresh native review after
+integration and checks. The helper checks the cited evidence and known
+provenance. A passing verdict cannot contain blocking omissions.
 
 ## Pause, resume and repair
 
@@ -871,111 +795,82 @@ checkout that created them.
 
 If the installed helper has changed, use an existing Factory checkout at the
 required commit or create a detached worktree. Use `framework_revision` from
-the saved run's `run.json` or `role-settings --run "$RUN" --role coordinator`
-for a saved run. For a fresh launch, use the selected commit in the helper's
+the active run's `run.json` or `resume` output. For a fresh launch, use
+the selected commit in the helper's
 diagnostic, or the project's `framework_ref` under the default policy.
 
 ```sh
 git -C "$FACTORY" worktree add --detach "$MATCHING_FACTORY" "$FRAMEWORK_REV"
-python3 "$MATCHING_FACTORY/neumann-factory" --project "$PROJECT" resume --run "$RUN"
+python3 "$MATCHING_FACTORY/neumann-factory" --project "$PROJECT" resume
 ```
 
 Set `MATCHING_FACTORY` to a new absolute worktree path and `FRAMEWORK_REV` to
-the required commit. For a fresh launch, use `role-settings --role coordinator`
-in place of `resume --run "$RUN"`. Keep using the same project checkout
-for delivery. The run keeps its Factory revision and role choices across
-installation changes and revised project agreements.
+the required commit. For a fresh launch, use `roles coordinator`
+in place of `resume`. Keep using the same project checkout
+for delivery. The run keeps its Factory revision and role choices across installation changes.
 
 ### Resume a run
 
-Before pausing, checkpoint completed work and set the current blocker list with
-one or more nonempty `--blocker` values. An active run with outstanding blockers
-keeps its building or verifying phase and shows blocked status in the handoff
-and `resume`. Integration, configured checks and completion require a cleared
-blocker list.
-Explicitly name a delivery role if dispatching to investigate. After resolving
-the blockers, use `checkpoint --clear-blockers`. The two blocker operations are
-mutually exclusive. Pausing and clearing alone preserve the phase, attempt,
-repair counts, captured evidence and Verifier approval.
-Record observable session information with
-`--session-role`, `--session-id`, `--runtime`, `--model` and `--effort`.
-Missing observations stay unknown.
+Use `resume` to regenerate the sole active run's handoff without changing
+`run.json`. It returns the saved `framework_revision` and `role_settings`.
+If there is no active run, the helper reports that. If multiple runs are
+active, inspect each named record and account for its workers. The helper
+never selects by recency.
 
-Lifecycle commands, `checkpoint` and `resume` derive `next_action` from run progress and current
-observations. The handoff shows recovery steps, outstanding required checks,
-when to obtain a fresh review, or when the evidence qualifies for `complete`.
-The Coordinator decides and runs each step.
-`resume` regenerates `handoff.md` without changing `run.json` or rerunning
-anything. Use `resume --run ID` to
-inspect a specific run, including one that completed or was cancelled.
-If the helper identifies a different Coordinator, inspect the handoff and
-register the takeover with `checkpoint --session-role coordinator`
-before issuing delivery commands. Registration alone leaves the verification
-pin in place, even after checkout drift. If a check is unfinished, first confirm
-its process and descendants have stopped, then include `--ack-stopped` with
-the registration. Delivery can proceed with unknown runtime identity.
-Read the handoff, current canonical documents and actual checkout.
-Resolve reported protected input and evidence mismatches before dispatching
-a worker. In building, the Builder can restore an unavailable check directory
-within its assignment. Use `integrate` for reviewed, committed implementation
-work ready for verification.
-If a command is unfinished, confirm its process and descendants stopped before acknowledging
-it with `checkpoint --ack-stopped`, even if the checkout has drifted.
-The acknowledgment is a coordinator assertion, not a process-liveness detector.
-It records the interruption and invalidates earlier evidence while preserving
-the pin and the captured files. If a selected file changes, agree the revision
-with the user, commit the revised files, and explicitly name their new project
-commit. This also applies to an agreement that started with a single file and
-no explicit revision.
+For completed or cancelled work, open `handoff.md`, `run.json` and
+`artifacts/` directly under `.agent/runs/$RUN/`. After cleanup, use the
+[verified archive](#land-and-clean-up-your-feature) at
+`~/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN/`.
+Historical inspection leaves those files intact.
 
-```sh
-python3 "$FACTORY/neumann-factory" checkpoint \
-  --accepted-revision "$REVISED_PROJECT_COMMIT" \
-  --reason 'Accepted revised success example'
-```
+The active handoff explains outstanding checks, input and evidence drift,
+repair limits and review eligibility. Use `resume --takeover` to record
+replacement ownership of the active run before issuing delivery commands.
+The existing pin, settings and evidence carry through takeover.
 
-The run keeps the earlier agreement and snapshots and withdraws earlier
-verification. When the selected bytes change during verification, the run
-releases the pin and returns to building. When only the revision changes,
-verification keeps its existing pin. Neither operation resets the repair limits.
-In building, use `integrate` when the candidate is ready. Capture fresh required checks
-and obtain a fresh verifier for the revised inputs. Verify an OpenSpec change
-against the active files across as many bounded runs as needed. Follow the
-project's sync and archive procedure once the whole change is accepted.
+An unfinished check shows its evidence ID and available process details.
+Investigate side effects and ensure the process and descendants have stopped.
+Deliberately use `integrate` on the same clean pin to account for the
+interruption and run outstanding checks, or `cancel` to end the run.
+Resume itself starts no work. Timeout and caught interruption stop the
+check's process group. A killed helper can leave a worker running.
 
-`repair` starts another attempt of the current assignment in building after
-verification or a blocked result. It consumes one repair from the assignment
-budget (default two), releases the pin and withdraws earlier evidence.
-Resolve and clear any remaining blockers before integrating. Use `checkpoint --new-assignment FILE`
-for a materially revised assignment. Both paths release the pin even if the
-checkout has already drifted. Identical briefs cannot reset the budget.
-Both paths count against the hard four-repair run ceiling. A request that
-exceeds a limit saves a blocker while retaining the current phase. Clearing
-it leaves the limits in force. Restore the pinned inputs and resolve blockers
-if verification can continue. If further implementation is needed at either
-limit, obtain the user's scope decision. A materially revised assignment can
-use any remaining run budget. At the run-wide limit, further work needs a
-replacement run. An observer does not reset limits. Import an advisory return via
-`--report-kind observer`; the helper never acts on its recommendations.
+If selected requirements change, restore the agreed bytes or obtain approval
+for the new agreement. Cancel and start a linked run with the new accepted
+project revision, including when the old agreement selected a single file.
+Record the old run ID and replacement reason in the new assignment. New
+runs capture fresh checks and require fresh verification.
 
-Use `cancel` to end an active run and preserve its records, including while
-blocked. If checks are unfinished, use `cancel --ack-stopped`
-after confirming workers and descendants stopped. Replacement runs are refused
-while any earlier run still records a running check.
-A new checkout needs a new run. Include the old run ID and the reason for
-replacement in the assignment file you pass to `start`.
+When the pinned checkout drifts, restore the candidate and guide inputs, or
+use `repair` to return to building and release the pin. Repair starts another
+attempt within the current assignment budget. Use `repair --assignment FILE`
+for a materially revised brief. Both consume the run-wide allowance of four,
+preserve history and withdraw previous verification. Restore unavailable
+ordinary guides and check working directories before reintegrating. A missing
+or unsafe directory cannot redirect a check to the project root. It does not
+prevent an otherwise valid repair. If the current assignment has exhausted
+its budget, get a human scope decision before using a materially revised brief.
+After four repairs, obtain a scope decision before a replacement run.
+A revised brief cannot change the agreement. Use `report observer FILE [--session-id ID]` for native
+advice. The Coordinator decides how to act on it.
+
+After accounting for surviving workers, use `cancel` to end the run.
+You can include one optional explanation, for example
+`cancel "Replacing the accepted agreement"`. The helper keeps it in local
+history and omits it from traces. Without an explanation the helper generates
+a cancellation message. Integration and repair record their own history.
 
 ## Fresh sessions in the installed runtime
 
 For each dispatch, read the role's selected `runtime`, `model` and `effort` in
-`run.json`. The read-only `role-settings --run RUN --role ROLE` returns these
-settings, their sources and the arguments for the selected role's native CLI.
+`run.json` or use the `role_settings` and `framework_revision` returned by
+`resume`. The `roles` command always resolves a fresh launch. Older runs
+without stored choices leave the model and effort to the runtime.
 Run settings follow the run through fresh sessions, assignment changes and
 repairs. Valid changes to project role defaults and changes to user defaults
 affect future runs. The current run retains its saved settings, sources and
 configuration snapshot. Restore other changes to the project attachment
-before continuing the current run. An earlier run
-with no saved role settings leaves model and effort to the runtime defaults.
+before continuing the current run.
 
 When using Codex's native fresh subagents (`fork_turns: "none"`), apply the saved
 `model` and `effort` through the host's per-spawn model and reasoning effort
@@ -1003,38 +898,20 @@ The native host controls the session's tools, permission modes and sandbox.
 Role instructions define the work each agent may do. If required access is
 unavailable, report what it blocks and continue independent work.
 
-Record the native session ID, requested settings and available runtime
-observations through `checkpoint --session-role ROLE --session-id ID` with
-`--runtime`, `--model` and `--effort` for fields the runtime reports. Leave flags
-for unavailable observations out. Keep any observed setting even when it differs.
-For a worker, the helper records the disagreement and refuses that result. The
-Coordinator can record a fresh session using the saved selection, then import
-that session's report. Import the report together with its session evidence
-using `--report-kind ROLE --report FILE`. After a mismatch in the same
-assignment attempt, identify the producing session with its concrete runtime
-ID. When importing session evidence and the report together, use a session
-capture or specify `--session-id ID`. For a separate report, use
-`--report-session-id ID` or give the recorded ID in the Verifier report's
-`session_id` or `session.session_id` field. All supplied IDs must agree. A
-separate import can use a matching retry's recorded ID. A delayed report from
-the mismatched session remains blocked. A concrete Builder session ID is bound
-to its recorded assignment attempt. Use the new Builder's ID for each repair
-attempt or revised assignment. For a native Verifier, the Coordinator must
-obtain a fresh review of the integrated commit and current evidence. The
-Coordinator confirms what the session reviewed and when it ran, including
-when submitting its observed identity with the completed report. Obtain a
-fresh review after a new integration or another required check.
+Submit an original native return with `report ROLE FILE [--session-id ID]`
+for builder, verifier or observer. Use the host-observed producer ID when
+available. If the report includes an ID, it must agree. Reports are claims.
+The helper checks known provenance and refuses stale or mismatched
+producers. Runtime observations from automated captures stay separate from
+requested settings. Unknown observations stay unknown.
 
-If the runtime rejects a requested setting, preserve its reason and report
-the role and saved settings. A native rejection can be recorded using
-`checkpoint --session-role ROLE --launch-failure REASON`. Retry the same saved
-selection if access returns. To change settings, account for any surviving
-workers, cancel the old run and include its ID and the reason for changing
-settings in the new run's saved assignment. Resolve the replacement choices
-with `role-settings --role coordinator` and pass the new selection to
-`start --role-settings`. A replacement can use a suitable
-committed candidate with fresh checks and verification. Follow the existing
-repair rules and obtain the scope decision if the old run hit its limit.
+If the runtime rejects a setting, preserve its diagnostic and report the role,
+setting and reason. Retry the same selection if access returns. To change
+settings, account for surviving workers, cancel the old run and link it in
+the new assignment with the reason for replacement. Resolve the replacement
+choices with `roles coordinator` and pass any original caller
+overrides to `start --overrides FILE`. Obtain the scope decision if the old run reached its
+repair limit. A replacement can reuse a suitable commit with fresh evidence.
 
 ## Dispatch a Claude Code worker
 
@@ -1058,8 +935,9 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
 
 `dispatch` sends the selected role's checked snapshot text, checkout and
 run pointers, and the task to a fresh Claude session. If you omit `--role`,
-building selects Builder and verifying selects Verifier. A fresh dispatch
-from a blocked run requires an explicit delivery role. By default, workers
+building selects Builder and verifying selects Verifier. If required checks
+are outstanding, retry integration first or name an explicit role for
+investigation. By default, workers
 receive the Coordinator's saved assignment in full. Each worker follows the
 shared requirements and the procedures assigned to its role, so a mandatory
 Verifier release check reaches the Verifier and a Builder-only trace-analysis
@@ -1088,8 +966,7 @@ starting commit with dispatch HEAD and includes tracked working-tree changes.
 The helper uses Git's built-in diff and rechecks the selected run and any pin
 after subscription preflight, before launch and on worker return. Drift
 detected on return invalidates the review even if the checkout is restored
-before import. A Verifier capture retains its launch context when imported
-on its own or together with a report. Read ignored evidence by its
+before return registration. A Verifier capture retains its launch context. Read ignored evidence by its
 recorded path because searches can skip those files. The Verifier can use
 available tools for independent diagnostics while preserving the candidate,
 acceptance criteria, run state and evidence. Only the Coordinator writes run
@@ -1110,15 +987,12 @@ event record. The invocation retains the requested selection, the runtime's
 observations and any disagreement. The capture's exit status preserves the
 runtime's own outcome.
 
-The Coordinator imports a finished invocation after dispatch. Set `CAPTURE` to
-the returned `capture_directory`. Use `checkpoint` to import the invocation
-and optionally record a report. To import a Builder capture while adopting the
-reviewed commit, use `integrate --session-capture FILE`.
-
-```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint \
-  --session-capture "$CAPTURE/invocation.json"
-```
+Dispatch records the finished invocation and validates its single final
+return under the checkout lock. Failed, mismatched and stale outcomes stay
+inspectable against the original run. If the capture finished but registration
+was interrupted, recover it with `report ROLE FILE --session-id ID` using
+its exact runtime identity and final report bytes from the saved stream.
+The helper checks those bytes against the capture and deduplicates the return.
 
 ### Select factory tracing for a checkout
 
@@ -1146,7 +1020,7 @@ Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with time
 
 | Event | Additional metadata |
 | --- | --- |
-| `run_started`, `run_checkpoint`, `run_completed` | Saved `phase` (`building` on `run_started`), `created_at`, `framework_revision`, `blocker_count` and the runtime's Coordinator chat ID when available. Active runs with a positive blocker count are blocked and keep their phase. Integration, repair, cancellation and saved completion blockers emit `run_checkpoint`. Resume has no callback. |
+| `run_started`, `run_checkpoint`, `run_completed` | Saved `phase`, `created_at`, `framework_revision`, `blocker_count` for observed integrity discrepancies and unfinished checks, and the Coordinator chat ID when available. Saved delivery operations emit `run_checkpoint`. Ordinary resume has no callback. |
 | `worker_dispatched` | `dispatch_id`, `worker_session_id`, `worker_role`, `runtime` (`claude-code`) and any observed Coordinator chat and turn IDs. The local dispatch record already exists. |
 | `worker_outcome` | The same worker identity, `started_at`, `duration_ms`, process `exit_status` (null if unavailable), `interrupted` when observed, and the stream metadata below. The local outcome has been saved. |
 
@@ -1174,17 +1048,17 @@ git -C "$PROJECT" config --local neumannFactory.langsmithRunTracing true
 
 A run started from a Codex desktop conversation creates a **Factory run**
 trace after the local run record is saved. The start output includes its
-LangSmith link. Checkpoints add spans showing the phase and blocker count. Completion
+LangSmith link. Delivery updates add spans showing phase and the count of observed discrepancies and unfinished checks. Completion
 and cancellation end the trace. The root trace includes a **Claude worker
 trace** link for each published dispatch to the same destination. Workers
 still have their own traces and Threads entries. Factory-created thread previews
 show the run name, worker role and assignment attempt. The output preview shows
 the run phase or worker outcome.
 
-The run trace sends identifiers, phase, timing and blocker counts. The CLI
+The run trace sends identifiers, phase, timing and the observed discrepancy count. The CLI
 receipt lives in `langsmith-run.json` inside the ignored run directory.
 `run.json` remains authoritative. A failed upload leaves the local run
-usable, and the next checkpoint retries the sync.
+usable, and the next saved delivery operation retries the sync.
 
 The separate [LangSmith Codex plugin](https://docs.langchain.com/langsmith/trace-with-codex)
 captures coordinator turns and Codex subagents. In the coordinator trace, the
@@ -1280,16 +1154,14 @@ python3 -m unittest discover -s tests -v
 Tests use temporary local Git repositories with explicit identities and
 isolated home directories for Factory role settings. They cover
 attachment/isolation, pause/resume, drift, stale/altered/missing evidence, dirty
-checks, real interruption, timeouts with descendant cleanup, repair bounds and
+candidates, real interruption, timeouts with descendant cleanup, repair bounds and
 non-destructive recovery. No model is simulated as a live review.
 
 ## Boundaries
 
-The Coordinator invokes all state-changing helper commands, including checks.
+The Coordinator invokes all state-changing helper commands.
 Builders and reviewers write isolated reports. The Verifier can diagnose with
-available tools while preserving the candidate and shared evidence. For each
-additional check needed as evidence, the Verifier asks the Coordinator to
-capture it. Completion requires captured evidence. A checkout-wide lock
+available tools while preserving the candidate and shared evidence. The Verifier can flag gaps in the configured evidence to the Coordinator. Completion requires captured evidence. A checkout-wide lock
 serializes helper writes and run selection. The helper releases it before
 starting a worker. Each checkout has one active run and one Builder.
 

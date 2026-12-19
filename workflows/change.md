@@ -58,93 +58,60 @@ mandatory, block the dependent step and continue independent work.
    Keep delivery checklists outside the binding inputs. You can run an
    individual check during development.
    Completion requires every configured check to pass.
-   Resolve `role-settings --role coordinator` before opening a fresh
-   Coordinator and pass its output file to `start --role-settings`. An
-   existing chat can start with current defaults or a resolved selection
-   and can resume without confirmation. The helper records available
-   Coordinator identity at `start`. Record observations on return through
-   `checkpoint --session-role coordinator`.
+   Resolve `roles coordinator` before opening a fresh
+   Coordinator. When using one-run overrides, pass the same raw caller file
+   to `start --overrides FILE`. Startup resolves current defaults and fixes
+   the selection for that run. An existing chat can start directly and
+   resume without confirmation. The helper records available
+   Coordinator identity at `start`. Use `resume --takeover` on replacement.
    Continue if the chat's settings are unknown or differ from the saved choices.
    See [role settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
-   Keep the returned `run_id` for evidence and explicit inspection. Delivery
+   Keep the returned `run_id` to locate saved or archived evidence. Delivery
    commands use the active run in this worktree. It starts in building with
    a historical starting commit and no pinned candidate. Its handoff includes
    the saved assignment and dispatch instructions.
 3. Dispatch a fresh Builder directly using the pinned role snapshot, assignment
    and saved role settings. After an interruption, run `resume` and
-   resolve protected input and evidence mismatches before dispatch. In building,
-   restoring an unavailable check directory can be part of the assignment.
+   resolve mismatches before dispatch, even if the Builder has yet to start.
    For Codex, use the host or native CLI.
    For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
-   use `dispatch` to select the Builder in building
-   and import the finished capture with `checkpoint --session-capture FILE`
-   or with `integrate --session-capture FILE` for the Builder.
-   Record the return as a claim. Only the Coordinator writes run state. Record
-   available runtime observations separately from the launch settings. The
-   runtime controls available tools and permissions. Respect access denials,
-   report how they affect the assignment and continue independent work within
-   the runtime's current permissions. A runtime-reported worker mismatch
-   blocks that worker's result.
+   use `dispatch` to select the Builder in building. Dispatch preserves the
+   invocation and records its validated return. For native workers use
+   `report ROLE FILE [--session-id ID]` with the original return and available
+   identity. A runtime-reported mismatch blocks that worker's result. Only the
+   Coordinator writes run state.
 4. Follow [the Coordinator role](../roles/coordinator.md) for delivery decisions.
-   Raise non-urgent alternatives at handoff. If acceptance falls outside scope or
-   waiting would cause substantial avoidable rework, pause the dependent work,
-   raise the decision promptly and continue independent work where possible.
-   Review and commit the authorised work. During building, ordinary file,
-   commit and guide changes can proceed between checkpoints and checks.
-   `resume` reports the observed checkout separately from the candidate pin.
-   Lifecycle commands and checkpoints generate history. Add context with
-   `--reason` when needed. Valid role-default edits apply to future runs.
-   Restore other changes to the project configuration or start a new run.
-   For a changed agreement, agree and commit the revisions
-   first, then run `checkpoint --accepted-revision COMMIT`. This preserves
-   the prior agreement and invalidates earlier checks and approval.
-   Confirm unfinished check processes and descendants have stopped before
-   recording `checkpoint --ack-stopped`.
-5. Resolve and clear outstanding blockers, then use `integrate` in building
-   to pin the clean committed candidate and start verification. Optionally
-   include the Builder claim with `--report FILE` and its session evidence.
-   Capture every outstanding required check. A clean development check can
-   count if its inputs, checkout, command, attempt and evidence match. Once the
-   current required results are ready for the integrated candidate, give a
-   fresh Verifier its pinned role, saved launch settings, review task, candidate
-   and authoritative inputs. In verifying, `dispatch` selects the
-   Claude Code Verifier when that is the saved runtime and supplies the local
-   review diff. The Verifier may diagnose with available runtime tools while
-   preserving the candidate, accepted inputs, shared run state and evidence.
-   Only checks captured by the Coordinator count towards completion.
-   Save the Verifier's JSON through
-   `checkpoint --report-kind verifier --report ...` with its session evidence.
-   For a native Verifier, the Coordinator is responsible for obtaining that
-   fresh review against the integrated commit and current evidence, including
-   when recording its observed identity with the completed report.
-6. On failure or inconclusive evidence, `repair` starts the next attempt of
-   the current assignment. If the checkout drifts during verification, restore
-   the pin and guides or release the pin through a bounded repair or materially
-   new assignment. An unavailable guide or check directory permits the same
-   bounded recovery. Restore guides and safe directories at the original check
-   paths before integrating again. Available development checks can still run
-   in building.
-   By default, each assignment allows two repairs. Each run allows four,
-   including revised assignments. Repeated failure/conflicting evidence can
-   trigger the advisory observer. Give it its own pinned role and bounded
-   question. Use `dispatch --role observer` if the saved Observer
-   runtime is Claude Code. A fresh Claude dispatch from a blocked run requires
-   an explicit delivery role. At either limit, continue verification if possible.
-   If further implementation is needed, stop and obtain the user's scope decision.
-   A materially revised assignment can use any remaining run budget. At the
-   run-wide limit, further implementation requires a replacement run.
-   Observer advice leaves both limits in force. After returning to building,
-   integrate the reviewed commit, recheck and obtain a new Verifier.
-7. `complete` validates candidate, inputs, required checks, output/report hashes
-   and the verifier verdict. Outstanding blockers prevent completion. Preserve
-   the evidence, inspect the recorded blockers and guidance, and clear the list
-   after resolution. Use `cancel` to stop delivery. If checks are unfinished,
-   confirm their processes and descendants stopped before `cancel --ack-stopped`.
-   Account for any surviving worker before replacement work. Include the old run
-   ID and reason for replacement in the new run's assignment. For changed
-   role choices, resolve a new selection and pass it to `start --role-settings`.
-   Keep an OpenSpec change active across bounded runs and sync/archive only
-   after verification of the whole accepted change.
+   Review and commit authorised work. During building, run independent
+   diagnostics directly and update implementation and ordinary guides as
+   needed. `resume` shows the observed checkout separately from the pin.
+   Restore changed protected inputs. For an approved revised agreement, cancel
+   and start a linked run with the new accepted project revision. Retain
+   the old evidence and obtain the user's scope decision at repair limits.
+5. Use `integrate` to pin the clean reviewed commit and capture every configured
+   check. Optionally include a native Builder claim with
+   `--report FILE [--session-id ID]`. When safety and the pin allow, repeat
+   `integrate` to capture only the failed or missing results. Investigate
+   unfinished checks and account for stopped workers and descendants before
+   retrying or cancelling. Get a fresh Verifier once the required checks qualify.
+   Use the pinned role and saved settings. Claude dispatch captures its return.
+   For a native Verifier, submit the original verdict and available producer
+   identity with `report verifier FILE [--session-id ID]`. The Coordinator
+   must obtain that review after integration and check capture.
+6. Use `repair` to release the pin and start another attempt. This also lets
+   the Coordinator recover from checkout drift. Restore unavailable ordinary
+   guides and configured check directories before integrating. A materially
+   revised brief can use
+   `repair --assignment FILE`. Both commands consume the run-wide allowance
+   of four repairs. The configurable same-assignment allowance defaults to two.
+   At either limit, obtain a human scope decision. An advisory Observer
+   can diagnose conflicting evidence using the saved settings. Its report
+   grants no approval. Integrate the reviewed repair and obtain fresh verification.
+7. Use `complete` to validate the candidate, inputs, required check results,
+   their output hashes and the Verifier verdict. Use `cancel` after accounting
+   for surviving workers if delivery must end. History is automatic. An optional
+   explanation on `cancel [REASON]` stays local. Link replacement runs to the
+   previous run in the new assignment. Keep an OpenSpec change active across
+   bounded runs and sync/archive after verification of the whole accepted change.
 8. For a feature worktree, the Coordinator prepares and checks a committed
    candidate based on the shared target tip. On Neumann Factory's `main`,
    prepare it by rebasing in a detached worktree. On that branch, both roles
@@ -159,14 +126,10 @@ mandatory, block the dependent step and continue independent work.
    [landing and cleanup recipe](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
    Stop after the applicable delivery steps.
 
-When pausing a run, checkpoint completed work and set the current list with
-repeated `--blocker` flags. `--clear-blockers` is a separate operation. Pausing
-and clearing alone preserve the current phase, attempt, repair counts and
-evidence. A fresh Coordinator reads its pinned role, runs `resume` in the worktree, and reads the
-handoff, applicable instructions and canonical documents. The helper derives
-the next action from recorded progress and observations. Register a takeover
-from another chat with `checkpoint --session-role coordinator`.
-The Coordinator must not automatically replay commands or trust stale
-completion. `run.json` is the sole operational authority. `handoff.md` is a
-regenerated view. Checks are trusted local commands, not a security sandbox.
+When resuming, read the pinned Coordinator role and run `resume` in the
+worktree. Read the generated handoff, applicable instructions and canonical
+documents. Use `resume --takeover` when replacing the Coordinator. The helper
+derives guidance from recorded progress and current observations. Investigate
+interrupted work before continuing. `run.json` is authoritative, and
+`handoff.md` is a regenerated view. Checks run trusted local commands.
 Ignored output is local and needs explicit backup.

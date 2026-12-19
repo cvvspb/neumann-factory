@@ -3,9 +3,10 @@ import json
 from pathlib import Path
 import re
 
-from .common import Refused, digest, is_blocked, local, require
+from .common import Refused, digest, local, require
 
 RUN_ROLES = ("designer", "coordinator", "builder", "verifier", "observer")
+REPORT_ROLES = ("builder", "verifier", "observer")
 REVIEW_ROLES = {"verifier", "observer"}
 ROLE_DEFAULTS = {
     role: {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
@@ -15,8 +16,6 @@ ROLE_DEFAULTS["verifier"] = {"runtime": "claude-code", "model": "claude-opus-5-5
 ROLE_FIELDS = ("runtime", "model", "effort")
 RUNTIMES = {"codex", "claude-code"}
 MODEL_ALIASES = {"default", "best", "opus", "sonnet", "haiku", "opusplan"}
-STALE_SELECTION = ("Role settings or Factory revision changed since pre-launch resolution. Resolve again "
-                   "with role-settings --role coordinator and open a fresh Coordinator before starting.")
 
 
 def validate_entries(entries, source, require_runtime=False):
@@ -43,9 +42,9 @@ def validate_entries(entries, source, require_runtime=False):
     return entries
 
 
-def read_settings(path, label, *, object_pairs_hook=None):
+def read_settings(path, label):
     try:
-        return json.loads(path.read_bytes(), object_pairs_hook=object_pairs_hook)
+        return json.loads(path.read_bytes())
     except (OSError, ValueError) as error:
         raise Refused(f"Cannot load {label} from {path}: {error}") from error
 
@@ -109,10 +108,6 @@ def build_runtime_arguments(selection):
     return ["--model", model, "--effort", effort]
 
 
-def get_observed_settings(args):
-    return {field: getattr(args, field) or "unknown" for field in ROLE_FIELDS}
-
-
 def find_setting_mismatches(selection, observations):
     """Report explicit differences and leave missing observations unknown."""
     return [f"{field}: requested {selection[field]}, observed {observations[field]}"
@@ -127,54 +122,15 @@ def selection_output(revision, selections, selected_role):
     return result
 
 
-def _selection_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"Duplicate selection key {key!r}.")
-        result[key] = value
-    return result
-
-
-def _caller_fields(settings, label):
-    require(isinstance(settings, dict) and settings.keys() == set(RUN_ROLES),
-            f"{label} must include settings for every delivery role.")
-    fields = set(ROLE_FIELDS)
-    caller = {}
-    for name, entry in settings.items():
-        require(isinstance(entry, dict) and entry.keys() == fields | {"sources"},
-                f"{label}: {name} must include runtime, model, effort and sources.")
-        sources = entry["sources"]
-        require(isinstance(sources, dict) and sources.keys() == fields
-                and all(source in ("caller", "project", "user", "shipped") for source in sources.values()),
-                f"{label}: invalid field sources for {name}.")
-        override = {field: entry[field] for field in ROLE_FIELDS if sources[field] == "caller"}
-        if override:
-            caller[name] = override
-    return validate_entries(caller, label)
-
-
-def resolve_for_start(config, revision, path):
-    """Recover caller choices and compare the selection with fresh resolution."""
-    project = config.get("roles", {})
-    if path is None:
-        return resolve_roles(project, {})
-    label = f"Coordinator role settings ({path})"
-    supplied = read_settings(path, "Coordinator role settings", object_pairs_hook=_selection_object)
-    require(isinstance(supplied, dict) and supplied.keys() == {"framework_revision", "role_settings", "role", "argv"}
-            and supplied["role"] == "coordinator",
-            f"{label} must be the resolved output of role-settings --role coordinator.")
-    require(supplied["framework_revision"] == revision, STALE_SELECTION)
-    caller = _caller_fields(supplied["role_settings"], label)
-    selections = resolve_roles(project, caller)
-    require(supplied == selection_output(revision, selections, "coordinator"), STALE_SELECTION)
-    return selections
+def resolve_for_project(config, path, roles=RUN_ROLES):
+    """Apply the same caller overrides to a fresh lookup or run."""
+    caller = read_overrides(path, "caller overrides") if path is not None else {}
+    return resolve_roles(config.get("roles", {}), caller, roles)
 
 
 def select_worker(state, requested_role):
     """Select a named delivery role and use the run's saved settings."""
     phase = state["phase"]
-    require(requested_role or not is_blocked(state), "Select a named Factory role with --role while the run is blocked.")
     role_name = requested_role or {"building": "builder", "verifying": "verifier"}.get(phase)
     require(role_name in RUN_ROLES, f"Select a named Factory role with --role in the {phase} phase.")
     role_settings = state.get("role_settings", {}).get(role_name)

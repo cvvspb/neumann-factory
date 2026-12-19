@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Coordinate Neumann Factory runs, dispatch Claude Code workers and record evidence."""
 import argparse
-from dataclasses import fields
 import json
 import os
 from pathlib import Path
@@ -16,8 +15,8 @@ if __name__ == "__main__":
 
 from neumann_factory.common import FACTORY_ROOT, Refused, checkout
 from neumann_factory.project import initialize
-from neumann_factory.role import ROLE_DEFAULTS, ROLE_FIELDS, RUN_ROLES
-from neumann_factory.run import Checkpoint, ReturnEvidence, Run, dispatch_session, lock_checkout, lookup_role_settings
+from neumann_factory.role import REPORT_ROLES, ROLE_DEFAULTS, RUN_ROLES
+from neumann_factory.run import Run, dispatch_session, lock_checkout, lookup_role_settings
 
 
 class ChangePaths(argparse.Action):
@@ -34,61 +33,40 @@ def add_dispatch_arguments(parser):
                         help="Use this role-specific task in place of the saved assignment")
 
 
-def add_return_arguments(parser):
-    parser.add_argument("--session-capture", type=Path, metavar="FILE", help="Import a completed Claude invocation.json.")
-    parser.add_argument("--launch-failure", help="Record a native launcher rejection.")
-    parser.add_argument("--session-id", default="unknown")
-    for field in ROLE_FIELDS:
-        parser.add_argument("--" + field, default="unknown", help=f"Runtime-observed {field}, if available.")
-    parser.add_argument("--report")
-    parser.add_argument("--report-session-id", metavar="ID", help="Bind a report to a recorded producing session.")
-
-
 def parser():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument("--project", help="Target Git checkout root (default: current worktree)")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Attach .agent/project.json in place and ignore run storage.")
-    lookup = sub.add_parser("role-settings", help="Resolve settings before launch or read saved settings for a run.")
-    lookup.add_argument("--role", choices=sorted(ROLE_DEFAULTS), help="Include this role's native CLI arguments.")
-    lookup.add_argument("--overrides", type=Path, help="Caller role overrides JSON.")
-    lookup.add_argument("--run", help="Use the resolved selections saved for this run.")
-    begin = sub.add_parser("start", allow_abbrev=False)
+    lookup = sub.add_parser("roles", allow_abbrev=False, help="Resolve fresh settings and optional native launch arguments.")
+    lookup.add_argument("role", nargs="?", metavar="ROLE", choices=sorted(ROLE_DEFAULTS),
+                        help="Include native launch arguments for " + ", ".join(sorted(ROLE_DEFAULTS)) + ".")
+    lookup.add_argument("--overrides", metavar="FILE", type=Path, help="Caller role overrides JSON.")
+    begin = sub.add_parser("start", allow_abbrev=False, help="Open a run with the accepted inputs and assignment.")
     begin.add_argument("--change", required=True, action=ChangePaths, nargs="+", metavar="PATH",
                        help="List distinct project-relative paths once, primary change first, then binding files.")
     begin.add_argument("--accepted-revision", metavar="COMMIT",
                        help="Check all selected files against this project commit. Required for multiple files.")
     begin.add_argument("--assignment", required=True, help="Nonempty Builder assignment file.")
-    begin.add_argument("--role-settings", type=Path, metavar="FILE",
-                       help="Resolved JSON from role-settings --role coordinator.")
+    begin.add_argument("--overrides", type=Path, metavar="FILE",
+                       help="Caller role overrides JSON, as for roles.")
     add_dispatch_arguments(sub.add_parser("dispatch", allow_abbrev=False,
                                           help="Dispatch a Claude Code worker."))
-    cp = sub.add_parser("checkpoint", allow_abbrev=False)
-    cp.add_argument("--reason", help="Optional human context for the generated checkpoint history.")
-    blockers = cp.add_mutually_exclusive_group()
-    blockers.add_argument("--blocker", action="append", help="Replace the blocker list (repeat for multiple blockers).")
-    blockers.add_argument("--clear-blockers", action="store_true", help="Resolve the outstanding blockers.")
-    cp.add_argument("--accepted-revision", metavar="COMMIT",
-                    help="Accept the selected agreement files at this project commit.")
-    cp.add_argument("--ack-stopped", action="store_true",
-                    help="Confirm unfinished check processes and their descendants have stopped.")
-    cp.add_argument("--new-assignment")
-    cp.add_argument("--session-role", choices=sorted(RUN_ROLES))
-    cp.add_argument("--report-kind", choices=["builder", "verifier", "observer"])
-    add_return_arguments(cp)
+    report = sub.add_parser("report", allow_abbrev=False, help="Record a worker return with available identity.")
+    report.add_argument("role", choices=REPORT_ROLES)
+    report.add_argument("file", type=Path, metavar="FILE")
+    report.add_argument("--session-id", metavar="ID")
     integrate = sub.add_parser("integrate", allow_abbrev=False,
-                               help="Adopt the reviewed clean commit and start verification.")
-    repair = sub.add_parser("repair", allow_abbrev=False, help="Start another attempt of the current assignment.")
+                               help="Pin the reviewed clean commit and capture required checks.")
+    integrate.add_argument("--report", type=Path, metavar="FILE")
+    integrate.add_argument("--session-id", metavar="ID")
+    repair = sub.add_parser("repair", allow_abbrev=False, help="Start another Builder attempt.")
+    repair.add_argument("--assignment", type=Path, metavar="FILE", help="Use a materially revised assignment.")
     cancel = sub.add_parser("cancel", allow_abbrev=False, help="End the active run and retain its records.")
-    for operation in (integrate, repair, cancel):
-        operation.add_argument("--reason", help="Optional human context for the generated history.")
-    add_return_arguments(integrate)
-    cancel.add_argument("--ack-stopped", action="store_true",
-                        help="Confirm unfinished check processes and their descendants have stopped.")
-    command = sub.add_parser("check", allow_abbrev=False)
-    command.add_argument("--id", required=True)
-    sub.add_parser("resume", allow_abbrev=False).add_argument("--run", help="Inspect this run by ID.")
-    sub.add_parser("complete", allow_abbrev=False)
+    cancel.add_argument("reason", nargs="?", metavar="REASON", help="Optional explanation for ending the run.")
+    resume = sub.add_parser("resume", allow_abbrev=False, help="Inspect the active run and regenerate its handoff.")
+    resume.add_argument("--takeover", action="store_true", help="Record ownership of the active run.")
+    sub.add_parser("complete", allow_abbrev=False, help="Validate the current checks and verdict and close the run.")
     return p
 
 
@@ -96,27 +74,25 @@ def execute_record_command(args, root):
     framework = checkout(FACTORY_ROOT)
     if args.command == "init":
         return initialize(root, framework)
-    if args.command == "role-settings":
+    if args.command == "roles":
         return lookup_role_settings(args, root, framework)
     with lock_checkout(root):
         if args.command == "start":
             return Run.create(root, framework, args)
-        run = Run.open(root, framework, args.run if args.command == "resume" else None)
-        if args.command == "resume":
+        run = Run.open(root, framework)
+        if args.command == "resume" and not args.takeover:
             return run.refresh_handoff()
-        if args.command == "check":
-            return run.execute_check(args.id)
         with run.observe_updates() as receipt:
-            if args.command == "checkpoint":
-                changes = Checkpoint(**{f.name: getattr(args, f.name) for f in fields(Checkpoint)})
-                result = run.commit_checkpoint(changes)
+            if args.command == "resume":
+                result = run.takeover()
+            elif args.command == "report":
+                result = run.report(args.role, args.file, args.session_id)
             elif args.command == "integrate":
-                evidence = ReturnEvidence(**{f.name: getattr(args, f.name, f.default) for f in fields(ReturnEvidence)})
-                result = run.integrate(evidence, reason=args.reason)
+                result = run.integrate(args.report, args.session_id)
             elif args.command == "repair":
-                result = run.repair(reason=args.reason)
+                result = run.repair(assignment=args.assignment)
             elif args.command == "cancel":
-                result = run.cancel(ack_stopped=args.ack_stopped, reason=args.reason)
+                result = run.cancel(reason=args.reason)
             elif args.command == "complete":
                 result = run.complete_if_verified()
             else:
@@ -127,6 +103,8 @@ def execute_record_command(args, root):
 def main():
     cli = parser()
     args = cli.parse_args()
+    if args.command == "integrate" and args.session_id is not None and args.report is None:
+        cli.error("integrate --session-id requires --report")
     try:
         if args.command == "dispatch":
             os.umask(0o077)

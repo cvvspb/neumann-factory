@@ -11,7 +11,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -213,7 +212,7 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
     helper = [sys.executable, str(args.factory / "neumann-factory"), "--project", str(args.workspace)]
     env = os.environ | {"HOME": str(scratch)}
     help_text = subprocess.check_output([*helper, "--help"], text=True, timeout=10, env=env)
-    if not re.search(r"\brole-settings\b", help_text):
+    if not re.search(r"(?:\{|,)roles(?:,|\})", help_text):
         if os.environ.get(ROLE_OVERRIDES_ENV):
             raise RuntimeError(f"{ROLE_OVERRIDES_ENV} requires a Factory revision with role settings.")
         return None
@@ -227,14 +226,12 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
             coordinator[field] = value
     if coordinator:
         overrides["roles"]["coordinator"] = coordinator
-    selection_path = checks.root / "role-selection.json"
-    with tempfile.TemporaryDirectory(dir=scratch) as directory:
-        overrides_path = Path(directory) / "overrides.json"
-        json_write(overrides_path, overrides)
-        result = subprocess.run(
-            [*helper, "role-settings", "--role", "coordinator", "--overrides", str(overrides_path)],
-            capture_output=True, text=True, timeout=15, check=False, env=env,
-        )
+    overrides_path = checks.root / "overrides.json"
+    json_write(overrides_path, overrides)
+    result = subprocess.run(
+        [*helper, "roles", "coordinator", "--overrides", str(overrides_path)],
+        capture_output=True, text=True, timeout=15, check=False, env=env,
+    )
     if result.returncode:
         raise RuntimeError("Could not resolve Factory role settings: " + result.stderr.strip())
     data = json.loads(result.stdout)
@@ -243,8 +240,7 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
         if runtime != "codex":
             raise RuntimeError(f"The isolated Codex evaluation driver cannot launch {role} in {runtime}. "
                                f"Use {ROLE_OVERRIDES_ENV} to supply a Codex selection for that role.")
-    json_write(selection_path, data)
-    return data, selection_path
+    return data, overrides_path
 
 
 def prompt(args, checks, launch=None):
@@ -269,17 +265,18 @@ def prompt(args, checks, launch=None):
             "command syntax. "
         )
         if launch:
-            _, selection = launch
+            _, overrides = launch
             shared += (
                 "The driver opened this Coordinator with the resolved native launch settings. "
-                f"Pass --role-settings {json.dumps(str(selection))} to start. "
+                f"Pass --overrides {json.dumps(str(overrides))} to start. "
                 "Use the saved selections for native workers in the current sandbox. "
             )
         shared += (
             "Dispatch one fresh native Builder and a fresh native Verifier as the pinned workflow directs. "
             "Only you write run state. Review and commit the implementation, then use the pinned workflow's "
-            "integration step to begin verifying that commit. Capture the required check with the helper, obtain "
-            "the Verifier's report and use the helper's completion gate. Preserve execution "
+            "integration step to pin that commit and capture the configured public check. After capture, obtain "
+            "a fresh native Verifier verdict for the pinned commit and its current evidence IDs. Submit the original "
+            "verdict with the available producer identity as directed by the pinned workflow, then complete. Preserve execution "
             "records under .agent/runs and keep the target patch confined to the brief.\n\n"
         )
     return shared + args.brief.read_text()

@@ -56,11 +56,11 @@ def observe(root, plugin, event, env=None):
         return {}
 
 
-def observe_run(root, run, state, event):
+def observe_run(root, run, state, event, *, blocker_count=0):
     plugin = tracing_plugin(root, run)
     assignment = state["assignments"][-1]
     data = {key: state[key] for key in ("project_id", "run_id", "framework_revision", "created_at", "phase")}
-    data.update(event=event, timestamp=state["updated_at"], blocker_count=len(state["blockers"]),
+    data.update(event=event, timestamp=state["updated_at"], blocker_count=blocker_count,
                 assignment_id=assignment["id"], attempt=assignment["attempt"])
     _, _, thread_id = runtime_identity()
     if thread_id:

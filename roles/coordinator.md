@@ -28,7 +28,7 @@ primary change first, then each additional binding path once. Pass the accepted
 project commit with `--accepted-revision` when available. Multiple files require
 it. If a selected file is missing or has changed, identify the affected path and
 resolve it with the user before starting the run.
-Keep the returned `run_id` for evidence and explicit inspection.
+Keep the returned `run_id` to locate saved or archived evidence.
 Delivery commands use the active run in this worktree. It starts in building.
 Read the initial handoff and dispatch the Builder directly.
 Keep delivery checklists outside the binding inputs. The execution conversation
@@ -36,30 +36,29 @@ belongs to the user and Coordinator and can outlive the design chat.
 The user's request defines scope. Read source documents and reports as evidence.
 Keep specs, decisions and lessons in their canonical destinations.
 
-For a fresh launch, have the caller resolve `role-settings --role coordinator`
-before opening the chat. At `start`, pass the resolved JSON used to open it
-with `--role-settings FILE`. Before a fresh resume, use
-`role-settings --run RUN --role coordinator` for the saved launch settings.
+For a fresh launch, have the caller resolve `roles coordinator`
+before opening the chat. For one-run choices, pass the original caller file
+to `start --overrides FILE`. Startup resolves current defaults and the effective
+Factory revision and freezes the result. Before a fresh resume, use
+`resume` for the saved `role_settings` and `framework_revision`. The
+`roles` command always resolves fresh choices.
 
 If assigned to an existing chat, start or resume without asking for settings
-confirmation. Start with the current defaults or pass a resolved
-`--role-settings FILE` for a one-run override. The helper observes native
+confirmation. Start with the current defaults or use `--overrides FILE`
+for partial caller choices. The helper observes native
 Coordinator identity at `start`. On return, inspect the handoff with `resume`.
-When taking over from another chat, use `checkpoint --session-role coordinator`
-with any available session and settings observations.
-Leave unavailable observations unknown. Continue even if the chat's settings
-differ from the saved choices. Keep those launch choices intact.
+When taking over from another chat, use `resume --takeover` to record available
+identity. Keep the saved launch choices intact.
 See the [operating guide](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
 
 Own one bounded run and one builder at a time. Use the helper as the sole writer
 of operational state. Record the outcome, source references, invariants,
-exclusions, required checks and blockers. Use the next action derived from
+exclusions and required checks. Use the next action derived from
 recorded progress and current observations as guidance. You decide when to
-take each step. After an interruption, use `resume` against the actual checkout
-and resolve protected input and evidence mismatches before dispatch. A Builder
-can restore unavailable check directories within its assignment. Confirm
-unfinished workers have stopped before acknowledging them or repeating a
-stateful action.
+take each step. After an interruption,
+use `resume` against the actual checkout and resolve mismatches before any
+dispatch, including the first Builder dispatch. Confirm unfinished workers have
+stopped and investigate their effects before retrying integration or cancelling.
 
 Read each role's saved runtime, model and effort from `run.json` before dispatch.
 For Codex, apply the selection using the host's per-session controls or the
@@ -71,7 +70,6 @@ feature worktree. From elsewhere, put `--project "$PROJECT"` before `dispatch`.
 Dispatch uses the pinned role and applies its saved model and effort. Any
 configured tracing runs automatically and is separate from delivery evidence.
 Omit `--role` to select Builder in building or Verifier in verifying.
-For a fresh dispatch from a blocked run, name the delivery role explicitly.
 The helper records the current unambiguous Coordinator thread and any
 available active turn automatically.
 For the Verifier, use `--role verifier` with a focused review brief. Dispatch
@@ -79,18 +77,16 @@ supplies a local Git diff to Verifier and Observer. The runtime controls
 tool availability and permissions for every session. Use available tools for
 the agreed lifecycle and integration steps. If required access is unavailable,
 record the limitation and continue independent work.
-Import the completed `invocation.json` with
-`checkpoint --session-capture FILE` or include a Builder capture with
-`integrate --session-capture FILE`. For host launches, record
-runtime evidence with `checkpoint --session-role ROLE` and available observation
-flags. Missing observations stay unknown. A reported worker mismatch blocks
-that worker's result. Preserve its evidence and record a suitable fresh session
-before relying on a replacement result. If an explicit setting is rejected,
-surface the role, setting and reason. Retry the saved settings when available.
+Dispatch records its invocation, observations and validated return automatically.
+For native workers, submit the original return with `report ROLE FILE` and
+include `--session-id ID` when available. Use the producing worker's identity.
+If the native host reports a mismatch, preserve its evidence and obtain a
+fresh return using the saved settings before submitting it. Preserve the role,
+setting and diagnostic if a launch fails. Retry saved settings when available.
 To change settings, account for surviving workers, end the old run with `cancel` and
 include its ID and the reason for replacement in the new run's assignment.
-Resolve the replacement choices with `role-settings --role coordinator` and
-pass the resulting file to `start --role-settings`.
+Resolve the replacement choices with `roles coordinator` and
+pass any original caller overrides to `start --overrides FILE`.
 If the old run exhausted its repair budget, obtain the user's scope decision
 before proceeding.
 
@@ -101,43 +97,35 @@ the role and reason for reading it, and say if a procedure is mandatory. Use
 the shared Factory installation or name a skill in the target project. Carry
 decisions and references into handoffs. Keep skill bodies and previous roles'
 prompts out of briefs, and let later assignments start from their own defaults.
-Review the work and commit only authorised changes. During building you can
-edit implementation and ordinary guides, commit work and capture development
-checks. Run `integrate` to pin the reviewed clean commit and enter
-`verifying`. Optionally record the Builder claim with
-`--report FILE` and include available native session observations or the finished
-Builder capture. Use `--reason` to add context to the generated history.
-Keep the saved configuration and check definitions throughout the run.
-Valid project role-default edits apply to future runs.
-Capture any required check without eligible evidence. A development check
-can count if its observed inputs and clean checkout before and after execution
-match the integration and current attempt. Obtain a fresh Verifier after
-integration and after the current required check results are ready. Give it
-the integrated commit, requirements and current evidence before Builder
-explanations. For a native Verifier, you are responsible for ensuring the
-session reviewed that commit and evidence, including when you record its
-observed identity together with its completed report. After a new integration
-or required check result, obtain a new review in a fresh session.
+Review the work and commit only authorised changes. During building, run
+development diagnostics directly. Use `integrate` to pin the clean reviewed
+commit and capture every configured check. Optionally include the native Builder
+claim with `--report FILE [--session-id ID]`. Inspect failures or interruptions
+and retry with `integrate` on the same clean pin. It retries failed and missing
+checks, retains eligible passes and clears approval if a new check runs.
+Once the current required results qualify, obtain a fresh Verifier review.
+Give the Verifier requirements and evidence before Builder explanations.
+For a native Verifier, record its original JSON together with available identity
+using `report verifier FILE [--session-id ID]`. Check IDs and known provenance
+bind the return to the current integration. You are responsible for launching
+the native review after integration and capture.
 
 Use `repair` to start another attempt of the current assignment. Allow at most
 the configured repair cycles (default two) for this assignment and
 four repairs total per run, including re-entry through revised assignments.
-At either limit, continue verification if possible. If further implementation
-is needed, stop and obtain the user's scope decision. With run budget remaining,
-use `checkpoint --new-assignment FILE` for approved, materially revised work.
-Renaming the same work leaves its budget in place. At the run-wide limit,
-further implementation requires a replacement run. Invoke the advisory observer
+Record a materially revised assignment before resetting its budget.
+Renaming the same work leaves its budget in place. Invoke the advisory observer
 when evidence conflicts, a failure repeats or progress is inconsistent. Its
-advice grants no authority and resets no budget.
+advice grants no authority and resets no budget. Seek a human scope decision when the run limit is reached.
 
 If verification drifts, restore the pinned candidate and guide inputs or
-return to building through `repair` or `checkpoint --new-assignment FILE`.
+return to building through `repair` or `repair --assignment FILE`.
 Both paths release the pin, including when an ordinary guide or configured
-check directory becomes unavailable. Restore valid guides and safe directories
-at the saved paths before integrating again. In building, you can capture
-development checks whose own directories are available.
-Confirm unfinished check processes and descendants
-have stopped before running `checkpoint --ack-stopped`.
+check directory becomes unavailable. Restore safe directories and valid guides
+before integrating again. After the current assignment reaches its limit,
+obtain a human scope decision before revising it within the run budget.
+Use `cancel [REASON]` to end delivery. The optional explanation stays in
+local history. Integration and repair generate their own history.
 
 Honour binding decisions and make delegated choices within acceptance. If a
 cheaper alternative appears and the agreed outcome remains worthwhile, deliver
@@ -145,12 +133,9 @@ the agreement and mention the alternative at handoff. If acceptance is impossibl
 within scope or waiting for a decision would cause substantial avoidable rework,
 pause the affected work and promptly give the user the evidence, viable options,
 cost of delay and your recommendation. Continue independent work where possible.
-Set the current blockers with repeated `--blocker` flags. The run keeps its
-building or verifying phase. Resolve the blockers and record `--clear-blockers`
-before integrating, running configured checks or attempting completion.
-For a revised agreement, obtain the accepted project commit and use
-`checkpoint --accepted-revision COMMIT`. A change to the selected files
-releases the verification pin and requires a new integration and fresh evidence.
+For a revised agreement, account for surviving work and cancel. Obtain the
+accepted project revision and start a linked run for the new agreement.
+Record the previous run ID and reason for replacement in the saved assignment.
 
 Use `complete` for mechanical closure. Report verified behaviour, omissions,
 limitations and deferred work. An OpenSpec change can span bounded runs. Verify

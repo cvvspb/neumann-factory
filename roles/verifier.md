@@ -22,9 +22,8 @@ files and ignored evidence at their recorded paths. You may use available
 runtime tools for independent diagnostics that preserve the candidate and
 shared evidence. Report any access limitation and continue independent work.
 
-Ask the Coordinator to capture any additional check through the helper. Leave
-state-changing helper commands to the Coordinator. If another required check
-is captured, the Coordinator obtains a fresh review against the new results.
+Flag gaps in the required evidence to the Coordinator. If another required
+check is captured, the Coordinator obtains a fresh review against the new results.
 Diagnostic results remain claims. Completion requires the captured checks.
 Separate observable results from claims. A separate context is useful separation,
 not proof of independent reasoning.
@@ -44,4 +43,6 @@ Return JSON with `verdict` (`pass`, `fail`, `inconclusive`),
 Include actual session/runtime/model identity when observable, otherwise unknown.
 List every configured check and cite its latest captured result. A pass
 requires eligible passing evidence for each check and no blocking omissions.
-The coordinator records the original report bytes with the helper.
+For a Factory dispatch, put the single JSON object in the final response.
+For a native session, return the original report and available session identity
+together so the Coordinator can record them.

@@ -6,7 +6,7 @@ import subprocess
 import uuid
 
 from . import session
-from .common import Refused, atomic, digest, intact, local, now, read_json, require, stop_group
+from .common import Refused, atomic, digest, intact, local, now, require, stop_group
 from .project import effective_check, read_candidate, require_check_directory
 
 OUTPUT_SUFFIXES = (".stdout", ".stderr")
@@ -58,63 +58,68 @@ class Evidence:
         """Record the interruption after the Coordinator has confirmed workers stopped."""
         for check in self._state["checks"]:
             if check["outcome"] == "running":
-                check.update(outcome="interrupted", finished_at=now(), exit_status=None)
+                outputs = []
+                for path in check["output_paths"]:
+                    try:
+                        data = local(self.directory, path).read_bytes()
+                    except (OSError, Refused) as error:
+                        check["error"] = str(error)
+                    else:
+                        outputs.append({"path": path, "sha256": digest(data)})
+                check.update(outcome="interrupted", finished_at=now(), exit_status=None,
+                             eligible=False, outputs=outputs)
 
     def _clear_approval(self):
         self._state["active_verifier"] = None
 
-    def invalidate(self, reason, *, keep_matching=False):
-        """Withdraw approval and report whether any checks were newly invalidated."""
-        invalidated = False
+    def invalidate(self, reason):
+        """Withdraw approval and mark checks superseded without erasing their results."""
         for check in self._state["checks"]:
-            if keep_matching and self._matches_candidate(check):
-                continue
             check["eligible"] = False
-            if "invalidated_reason" not in check:
-                check["invalidated_reason"] = reason
-                invalidated = True
+            check.setdefault("invalidated_reason", reason)
         self._clear_approval()
-        return invalidated
 
-    def record_return(self, request, imported, problem):
-        """Supersede approval on a Verifier launch and retain only admissible claims."""
-        if imported and imported["role"] == "verifier" and self._state.get("role_settings"):
-            self._clear_approval()
-        if request.report or request.report_kind or request.report_session_id is not None:
-            require(request.report and request.report_kind, "Supply both --report and --report-kind.")
-            require(imported is None or imported["role"] == request.report_kind,
-                    "Session and report must have the same role.")
-            if not problem:
-                return self._record_report(request, imported)
-        return problem
-
-    def _record_report(self, args, imported):
-        run, state = self.directory, self._state
-        data = Path(args.report).read_bytes()
+    def validate_report(self, kind, data):
+        """Parse the exact report bytes and verify a verdict's claimed context."""
         require(data.strip(), "Empty report.")
-        kind = args.report_kind
-        report = {}
-        if kind == "verifier":
-            require(state["phase"] == "verifying", "Record verifier reports during the verifying phase.")
-            report = json.loads(data)
-            _validate_verifier_report(report)
-        index, problem = session.identify_producer(run, state, kind, imported, args.report_session_id, report)
-        if problem:
-            return problem
+        if kind != "verifier":
+            return {}
+        require(self._state["phase"] == "verifying", "Record Verifier reports during verification.")
+        report = json.loads(data, object_pairs_hook=_unique_report_fields)
+        _validate_verifier_report(report)
+        self._validate_review_evidence(report)
+        return report
+
+    def record_report(self, kind, data, producer):
+        """Save a report once for its producer and current verification context."""
+        run, state = self.directory, self._state
+        session.require_current_producer(run, state, producer, kind)
+        sha = digest(data)
+        for metadata in state["reports"]:
+            existing = state["sessions"][metadata["session_index"]]
+            if existing is producer or (
+                producer["session_id"] == "unknown"
+                and metadata["kind"] == kind and metadata["sha256"] == sha
+                and not session.find_producer_problem(run, state, metadata)
+            ):
+                require(metadata["sha256"] == sha and intact(run, metadata),
+                        "Report bytes differ from the producer's recorded return.")
+                return metadata["id"], False
+        if not any(item is producer for item in state["sessions"]):
+            state["sessions"].append(producer)
+        index = next(i for i, item in enumerate(state["sessions"]) if item is producer)
         identity = kind + "-" + uuid.uuid4().hex[:12]
         folder = "artifacts" if kind == "builder" else "reviews"
         path = folder + "/" + identity + (".json" if kind == "verifier" else ".txt")
         atomic(local(run, path), data)
-        metadata = {"id": identity, "kind": kind, "path": path, "sha256": digest(data),
-                    "at": now(), "classification": "agent report; not a tool-captured check"}
-        if kind == "builder":
-            assignment = state["assignments"][-1]
-            metadata.update(assignment_id=assignment["id"], attempt=assignment["attempt"])
-        if index is not None:
-            metadata["session_index"] = index
-        state["reports"].append(metadata)
+        state["reports"].append({
+            "id": identity, "kind": kind, "path": path, "sha256": sha, "at": now(),
+            "classification": "agent report; not a tool-captured check", "session_index": index,
+            "assignment_id": producer["assignment_id"], "attempt": producer["attempt"],
+        })
         if kind == "verifier":
             state["active_verifier"] = identity
+        return identity, True
 
     def execute_check(self, root, check_id, save, checkout, fingerprint, read_checked_inputs):
         """Persist the running check, PID and final evidence through Run's save callback."""
@@ -122,7 +127,6 @@ class Evidence:
         definitions = {c["id"]: c for c in state["config"]["checks"]}
         require(check_id in definitions, "Unknown configured check: " + check_id)
         definition = effective_check(definitions[check_id])
-        require_check_directory(root, definition)
         assignment = state["assignments"][-1]
         identity = "check-" + uuid.uuid4().hex[:12]
         paths = ["artifacts/" + identity + suffix for suffix in OUTPUT_SUFFIXES]
@@ -139,8 +143,8 @@ class Evidence:
         _run_command(root, run, record, definition, save)
         _record_result(root, run, record, definition, read_checked_inputs)
         save("check-finished", identity + ": " + record["outcome"])
-        return {"id": identity, "outcome": record["outcome"], "eligible": record["eligible"],
-                "outputs": record["outputs"], "exit_code": 0 if record["outcome"] == "passed" else 1}
+        return {"id": identity, "check_id": check_id, "outcome": record["outcome"], "eligible": record["eligible"],
+                "outputs": record["outputs"], "exit_code": 0 if record["eligible"] else 1}
 
     def _find_active_report(self):
         state = self._state
@@ -213,10 +217,15 @@ class Evidence:
         problem = session.find_producer_problem(run, state, metadata)
         require(not problem, problem)
         require(intact(run, metadata), "Verifier report hash mismatch.")
-        report = read_json(local(run, metadata["path"]))
+        report = json.loads(local(run, metadata["path"]).read_bytes(), object_pairs_hook=_unique_report_fields)
         _validate_verifier_report(report)
         require(report["verdict"] == "pass", "Verifier is " + report["verdict"] + ", not pass.")
         require(not any(o["blocking"] for o in report["omissions"]), "Verifier lists an acceptance-blocking omission.")
+        self._validate_review_evidence(report)
+        return metadata["id"]
+
+    def _validate_review_evidence(self, report):
+        state = self._state
         require(report["candidate_commit"] == state["candidate"]["commit"], "Verifier candidate is stale.")
         require(report["accepted_input_fingerprint"] == state["accepted_input_fingerprint"], "Verifier inputs are stale.")
         required = set(state["required_check_ids"])
@@ -229,9 +238,9 @@ class Evidence:
         require(set(latest) == required, "Missing required checks: " + ", ".join(sorted(required - set(latest))))
         require(set(report["evidence_ids"]) == {c["id"] for c in latest.values()},
                 "Verifier evidence must identify the latest result for every required check.")
-        for record in latest.values():
-            self._validate_required_result(record)
-        return metadata["id"]
+        if report["verdict"] == "pass":
+            for record in latest.values():
+                self._validate_required_result(record)
 
     def describe_results(self) -> list[str]:
         """Render check outcomes and separate agent claims for the recovery handoff."""
@@ -240,7 +249,8 @@ class Evidence:
         for check in state["checks"]:
             rows.append(f'- {check["id"]}: {check["check_id"]} {check["outcome"]}; eligible={check["eligible"]}; '
                         f'candidate={check["before"]["commit"]}; outputs=' +
-                        ", ".join(x["path"] for x in check.get("outputs", [])))
+                        ", ".join(check.get("output_paths", []))
+                        + (f'; process group={check["pid"]}' if check.get("pid") else ""))
         for required in state["required_check_ids"]:
             if not any(c["check_id"] == required for c in state["checks"]):
                 rows.append("- " + required + ": missing")
@@ -293,6 +303,14 @@ def _record_result(root, run, record, definition, read_checked_inputs):
             record["ineligible_reason"] = "Failed/incomplete check, dirty or changed candidate, or changed inputs. Inspect before/after and output records. Unignored byproducts must be deliberately ignored and committed before rechecking."
     except (OSError, ValueError, KeyError, TypeError, Refused) as error:
         record.update(eligible=False, ineligible_reason=str(error))
+
+
+def _unique_report_fields(pairs):
+    report = {}
+    for key, value in pairs:
+        require(key not in report, "Duplicate Verifier report field: " + key)
+        report[key] = value
+    return report
 
 
 def _validate_verifier_report(report):

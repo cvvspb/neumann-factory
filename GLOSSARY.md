@@ -63,7 +63,7 @@ _Avoid_: chat, session when referring to the whole delivery effort.
 The **Coordinator**’s brief to one **Builder**, defining the outcome, permitted scope and constraints for its part of a **Run**.
 
 **Run handoff**:
-The current account of a **Run** for a returning **Coordinator**. It identifies the observed checkout, any pinned **Candidate**, completed work, outstanding checks, blockers and next action.
+The current account of a **Run** for a returning **Coordinator**. It identifies the observed checkout, any pinned **Candidate**, completed work, outstanding checks, delivery constraints and next action.
 
 **Repair cycle**:
 A further attempt within a **Run** to correct a failed or inconclusive result. Each cycle counts towards both the current **Assignment**’s repair limit and the **Run**’s overall limit.

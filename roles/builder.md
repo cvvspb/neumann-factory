@@ -17,6 +17,7 @@ continue independent work. Report what you observed so the Coordinator can
 capture the required checks separately.
 
 Return changes, checks actually executed, unresolved issues, requirement
-references and the next useful action. Identify runtime/model/session only when
-observable, otherwise `unknown`. Your return is an agent report, not captured
-verification evidence. The coordinator integrates and records it.
+references and the next useful action. Include available native session identity
+with the return. Mark unavailable runtime, model or session details `unknown`.
+The Coordinator records the report as a claim and captures verification evidence
+during integration.

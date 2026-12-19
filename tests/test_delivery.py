@@ -400,7 +400,7 @@ else:
         revision = delivery.git(factory_repo, "rev-parse", "HEAD").decode().strip()
         return factory_repo, revision
 
-    def test_bundled_driver_uses_one_selection_for_native_launch_and_factory_start(self):
+    def test_bundled_driver_uses_same_raw_overrides_for_launch_and_factory_start(self):
         factory_repo, revision = self.make_factory_fixture()
         self.write("home/.codex/auth.json", b"fixture sign-in", root=self.root)
         brief = self.repo / "accepted.md"
@@ -447,8 +447,9 @@ else:
                 for key in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
                     assert key not in os.environ
                 brief = sys.stdin.read()
-                selection = root / "test-command/role-selection.json"
-                assert "--role-settings " + json.dumps(str(selection)) in brief
+                overrides = root / "test-command/overrides.json"
+                assert "--overrides " + json.dumps(str(overrides)) in brief
+                assert "--role-settings" not in brief
                 assert "--role-overrides" not in brief and "--coordinator-selection" not in brief
                 assert "--runtime" not in brief and "--session-id" not in brief
                 assert not list((root / "scratch").rglob("overrides.json"))
@@ -468,7 +469,7 @@ else:
                     assignment.write_text("fixture assignment")
                     started = subprocess.run([*helper, "start", "--change", "accepted.md",
                                               "--accepted-revision", "HEAD", "--assignment", str(assignment),
-                                              "--role-settings", str(selection)], check=True, stdout=subprocess.PIPE,
+                                              "--overrides", str(overrides)], check=True, stdout=subprocess.PIPE,
                                              env={**os.environ,
                                                   "CODEX_SESSION_ID": "00000000-0000-4000-8000-000000000001",
                                                   "CODEX_THREAD_ID": "00000000-0000-4000-8000-000000000002"})
@@ -504,7 +505,7 @@ else:
         configured_env = {"NEUMANN_EVAL_ROLE_OVERRIDES_FILE": str(overrides)}
         launched, folder = driver("selected-runtime", configured_env)
         self.assertEqual(launched.returncode, 0, launched.stdout + launched.stderr)
-        selection = resources.read_json(folder / "test-command/role-selection.json")
+        self.assertEqual(resources.read_json(folder / "test-command/overrides.json"), resources.read_json(overrides))
         started = resources.read_json(folder / "scratch/run-start.json")
         state = resources.read_json(self.repo / ".agent/runs" / started["run_id"] / "run.json")
         self.assertEqual(state["run_id"], started["run_id"])
@@ -514,7 +515,8 @@ else:
         metadata = resources.read_json(folder / "result.json")
         self.assertEqual(state["config"]["framework_ref"], revision)
         self.assertEqual(state["config"]["checks"], [{"id": "public", "argv": ["true"]}])
-        self.assertEqual(state["role_settings"], selection["role_settings"])
+        self.assertEqual(state["role_settings"]["builder"]["sources"],
+                         {"runtime": "shipped", "model": "shipped", "effort": "caller"})
         coordinator, = state["sessions"]
         self.assertEqual(coordinator["session_id"], "00000000-0000-4000-8000-000000000001")
         self.assertEqual(coordinator["thread_id"], "00000000-0000-4000-8000-000000000002")
@@ -604,7 +606,8 @@ else:
                 assert "spawn_agent" not in assignment
             else:
                 assert "configured native agent_type" in brief
-                assert "--role-settings " + json.dumps(str(transport / "role-selection.json")) in brief
+                assert "--overrides " + json.dumps(str(transport / "overrides.json")) in brief
+                assert "--role-settings" not in brief
                 assert "--role-overrides" not in brief and "--coordinator-selection" not in brief
                 workspace = Path(option("-C"))
                 (workspace / "staged.txt").write_text("fixture implementation\\n")
@@ -665,7 +668,7 @@ else:
             self.assertEqual(process["exit_code"], 0, (folder / "driver.stderr").read_text())
             self.assertEqual(resources.read_json(root / "isolation-probe.json")["factory_files"],
                              list(delivery.FACTORY_FILES))
-            self.assertFalse((root / "test-command/role-selection.json").exists())
+            self.assertFalse((root / "test-command/overrides.json").exists())
             root, folder, process = probe(batch, "runtime-preflight", "factory", settings, "--runtime-preflight")
             self.assertEqual(process["exit_code"], 0, (folder / "driver.stderr").read_text())
             self.assertTrue((root / "test-command/probe.py").exists())
@@ -682,10 +685,10 @@ else:
                              [{"model": "different-model", "effort": "xhigh"}])
             self.assertTrue((folder / "runtime-records/000.jsonl").is_file())
             root = Path(outcome["process"]["argv"][outcome["process"]["argv"].index("--attempt-root") + 1])
-            saved = resources.read_json(root / "test-command/role-selection.json")["role_settings"]
+            saved = resources.read_json(root / "test-command/overrides.json")["roles"]
             fields = {"runtime": "codex", "model": settings["model"], "effort": settings["effort"]}
             for role in ("coordinator", "builder", "verifier", "observer"):
-                self.assertEqual(saved[role], fields | {"sources": dict.fromkeys(fields, "caller")})
+                self.assertEqual(saved[role], fields)
 
             overrides.write_text('{"roles": {"verifier": {"runtime": "claude-code"}}}')
             for mode in ("standalone", "factory"):

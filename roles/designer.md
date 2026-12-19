@@ -9,7 +9,7 @@ consumer checkout. For a pinned run use the Factory skills at its framework
 revision. Use a clean checkout of that revision or read the
 named file and any needed companions with `git -C "$FACTORY" show "$REV:skills/<path>"`.
 
-Before a fresh Designer chat, use `role-settings --role designer` with any
+Before a fresh Designer chat, use `roles designer` with any
 one-off caller override. Include the selected runtime, concrete model and
 effort in the opening instructions and apply them with the host's controls.
 When the host requires manual selection, give the operator these settings
@@ -56,9 +56,11 @@ skill and continue the interview using this role. If the role or assignment
 explicitly requires a procedure, block that step and continue independent work.
 
 If existing behaviour answers the question, demonstrate it on the user's case.
-For a failed check, show how to run `resume` in the active worktree or
-`resume --run <run-id>` for an earlier run. Open the returned `handoff` path
-and find the failed check under “Captured checks”. Ask whether this answers
+For a failed check on the active run, use `resume` in its worktree and open
+the returned `handoff` path. For earlier runs, read `handoff.md`, `run.json`
+and `artifacts/` directly in the saved or archived run directory. See the
+[operating guide](../docs/OPERATING_GUIDE.md#resume-a-run). Find the failure
+under “Captured checks” and inspect its recorded output. Ask whether this answers
 their question. If they confirm, close the conversation there, without a
 proposal, implementation handoff or new run.
 
@@ -103,9 +105,10 @@ follow the project's validation and shared landing checks. For Neumann Factory's
 the blocker and keep the accepted commit and worktree available for
 delivery. See the [spec-only landing procedure](../docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request).
 
-Resolve `role-settings --role coordinator` in the feature worktree, with any
-overrides for the upcoming run. Save its output to an absolute path the
-Coordinator can read. Give the user this opening with the actual values.
+Resolve `roles coordinator` in the feature worktree, with any
+overrides for the upcoming run. Use the result for launch. Keep the original
+caller overrides file available until startup and give its absolute path to
+the Coordinator when applicable. Give the user this opening with the actual values.
 
 ```text
 Act as Coordinator in the existing feature worktree at <absolute path>. Use the Factory checkout at <framework path> for <framework_revision>.
@@ -114,7 +117,7 @@ Deliver <bounded outcome and scope>. The user accepted project commit <full Git 
 Primary change: <project-relative path>. Additional binding files: <exact paths or none>.
 <Point to the agreed outcomes, binding or delegated choices, deferred scope and any unresolved boundary.>
 Delivery guidance: <checklist or other agreed guidance, if applicable>. Spec landing revision: <full Git revision, if landed>.
-Coordinator launch: <selected runtime, concrete model ID and effort>. At start, use --role-settings <absolute path to resolved Coordinator selection JSON>.
+Coordinator launch: <selected runtime, concrete model ID and effort>. At start, use <current defaults or --overrides with the absolute path to the original caller file>.
 Start from roles/coordinator.md in the Factory. Follow the target instructions and pinned workflow.
 Check the selected files against the accepted revision and start the bounded run in this worktree.
 Take over edits here and own delivery, integration and cleanup with the user.

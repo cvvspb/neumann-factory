@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from .common import RUNTIME_IDENTITY_ENV, Refused, atomic, git, local, now, require, runtime_identity
+from .common import RUNTIME_IDENTITY_ENV, Refused, atomic, digest, git, local, now, require, runtime_identity
 from .project import verify_run_storage
 from .role import REVIEW_ROLES, get_requested_settings, build_runtime_arguments, find_setting_mismatches
 from .tracing import LANGSMITH_PLUGIN, observe, tracing_call, tracing_plugin
@@ -47,7 +47,7 @@ def session_events(stdout, session_id):
 
 
 def role_observations(directory, record):
-    requested = record["requested"]
+    requested = record.get("requested", {})
     values = {"model": [], "effort": []}
     for _, event in session_events(directory / record["stdout"], record["claude_session_id"]):
         if event.get("type") == "system" and event.get("subtype") == "init":
@@ -66,7 +66,7 @@ def role_observations(directory, record):
     observed = {"runtime": "claude-code" if record["exit_status"] is not None else "unknown"}
     for field, candidates in values.items():
         # Retain a reported disagreement even if Claude initialised with the requested value.
-        observed[field] = next((value for value in candidates if value != requested[field]),
+        observed[field] = next((value for value in candidates if value != requested.get(field)),
                                candidates[0] if candidates else "unknown")
     return observed
 
@@ -339,7 +339,8 @@ def _run_worker(project, command, env, prompt, directory, record, *, revalidate=
 
 def _record_role_observations(directory, record, description):
     record["observed"] = role_observations(directory, record)
-    record["mismatches"] = find_setting_mismatches(record["requested"], record["observed"])
+    record["mismatches"] = (find_setting_mismatches(record["requested"], record["observed"])
+                            if "requested" in record else [])
     if record["mismatches"]:
         print(f"{description} reported a settings mismatch: " + "; ".join(record["mismatches"]),
               file=sys.stderr)
@@ -349,7 +350,7 @@ def _record_role_observations(directory, record, description):
 
 
 def capture(project, run, *, role_name, role_settings, prompt, identity, starting_commit, candidate,
-            revalidate_review, verification):
+            revalidate, revalidate_return, verification, finalize, launch_context):
     """Execute a prepared dispatch, save its capture and return the CLI exit code."""
     plugin = tracing_plugin(project, run)
     session_id = str(uuid.uuid4())
@@ -371,7 +372,7 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
     candidate_commit = candidate["commit"] if candidate is not None else None
     review_diff = None
     if is_review:
-        revalidate_review()
+        revalidate()
         review_diff = _review_diff(project, starting_commit, candidate_commit)
 
     directory.parent.mkdir(exist_ok=True)
@@ -388,6 +389,7 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
     identity.update(context)
     record = {
         **identity,
+        "launch_context": launch_context,
         "started_at": now(),
         "finished_at": None,
         "exit_status": None,
@@ -426,31 +428,40 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
         if plugin:
             notify_worker(project, plugin, directory, record, "worker_dispatched", trace_env)
         try:
-            _run_worker(project, command, env, prompt, directory, record,
-                        revalidate=revalidate_review if is_review else None)
+            _run_worker(project, command, env, prompt, directory, record, revalidate=revalidate)
             if is_review:
-                record["review_problem"] = "Review revalidation was incomplete on worker return."
                 try:
-                    revalidate_review()
+                    revalidate_return()
                 except (OSError, ValueError, TypeError, KeyError, Refused) as error:
-                    problem = str(error) or record["review_problem"]
-                    record["review_problem"] = problem
-                    raise Refused(f"Review became invalid after the worker returned: {problem}") from error
-                del record["review_problem"]
+                    record["review_problem"] = str(error) or "Review revalidation was incomplete."
+        except (OSError, Refused, KeyboardInterrupt):
+            # Launch diagnostics and the interrupt status are already in the capture.
+            pass
         finally:
-            if role_settings:
-                _record_role_observations(directory, record, description)
+            _record_role_observations(directory, record, description)
             outcome = {key: record[key] for key in (
                 "exit_status", "duration_ms", "launch_error", "interrupted", "review_problem",
             ) if key in record}
+            record["capture_outputs"] = [
+                {"path": str(path.relative_to(run)), "sha256": digest(path.read_bytes())}
+                for key in ("stdout", "stderr") if (path := directory / record[key]).is_file()
+            ]
             atomic(manifest, json.dumps(record, indent=2).encode() + b"\n")
             write_event(events, identity, "worker_outcome", record["finished_at"],
                         invocation_record=str(manifest.relative_to(run)), **outcome)
             summary = {"capture_directory": str(directory), **record}
+            try:
+                summary.update(finalize(session_id))
+            except (OSError, ValueError, TypeError, KeyError, Refused) as error:
+                summary.update(return_problem=str(error), recoverable_capture=True)
             if plugin and tracing_plugin(project, run) == plugin:
                 summary.update(notify_worker(project, plugin, directory, record, "worker_outcome", trace_env))
             print(json.dumps(summary, indent=2))
     status = record["exit_status"]
-    if status == 0 and record.get("mismatches"):
+    if record.get("interrupted"):
+        return 130
+    if summary.get("return_problem"):
+        print(f"{description}: {summary['return_problem']}", file=sys.stderr)
+    if status is None or (status == 0 and (record.get("mismatches") or summary.get("return_problem"))):
         return 2
     return status if status >= 0 else 128 - status

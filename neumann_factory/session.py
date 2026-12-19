@@ -1,12 +1,11 @@
 """Launch and capture workers, record observations and link reports to the producing session."""
 import json
-from pathlib import Path
 import uuid
 
 from . import claude
 from .common import FACTORY_ROOT, Refused, digest, intact, local, now, require, runtime_identity, slug
 from .role import (
-    ROLE_FIELDS, find_setting_mismatches, get_observed_settings, get_requested_settings,
+    REPORT_ROLES, ROLE_FIELDS, find_setting_mismatches, get_requested_settings,
     read_instructions,
 )
 
@@ -36,15 +35,26 @@ def _verification_context(state):
     }
 
 
-def dispatch_worker(project, run, state, assignment, worker, brief_path, *, revalidate_review):
-    """Launch the selected worker and leave its finished capture for explicit import."""
+def dispatch_context(state, role, checkout):
+    context = {"identity": _capture_identity(state), "phase": state["phase"]}
+    if role in {"verifier", "observer"}:
+        context.update(verification=_verification_context(state), checkout=checkout)
+    if role == "verifier":
+        # A delayed dispatch cannot supersede a more recent verdict on the same checks.
+        context["active_verifier"] = state["active_verifier"]
+    return context
+
+
+def dispatch_worker(project, run, state, assignment, worker, brief_path, *, revalidate, revalidate_return, finalize, context):
+    """Launch the selected worker and reconcile its finished capture."""
     role_name, role_settings = worker
     instructions = read_instructions(run, state, role_name)
     prompt = _build_worker_prompt(project, run, state, role_name, instructions, assignment, brief_path)
     return claude.capture(project, run, role_name=role_name, role_settings=role_settings,
                           prompt=prompt, identity=_capture_identity(state), starting_commit=state["starting_commit"],
-                          candidate=state["candidate"], revalidate_review=revalidate_review,
-                          verification=_verification_context(state) if role_name == "verifier" else None)
+                          candidate=state["candidate"], revalidate=revalidate, revalidate_return=revalidate_return,
+                          finalize=finalize,
+                          verification=context.get("verification") if role_name == "verifier" else None, launch_context=context)
 
 
 def _build_worker_prompt(project, run, state, role_name, instructions, assignment, brief_path):
@@ -69,8 +79,9 @@ def _describe_launch(state, role, session_id, observations, **evidence):
     selection = state.get("role_settings", {}).get(role)
     metadata = {"role": role, "session_id": session_id, "at": now(), **evidence}
     assignment = state["assignments"][-1]
-    if selection is not None or role == "builder":
-        metadata.update(assignment_id=assignment["id"], attempt=assignment["attempt"])
+    if role in REPORT_ROLES or selection is not None:
+        metadata.setdefault("assignment_id", assignment["id"])
+        metadata.setdefault("attempt", assignment["attempt"])
     if selection is None:
         return {**metadata, "runtime": observations["runtime"], "model": observations["model"]}
     return {**metadata, "requested": get_requested_settings(selection), "observed": observations,
@@ -89,29 +100,12 @@ def find_latest_session(state, role):
     return sessions[-1] if sessions else None
 
 
-def _session_key(session_id):
-    """Group UUID spellings for worker provenance, preserving opaque IDs."""
-    if session_id is not None:
-        try:
-            return str(uuid.UUID(session_id.lower()))
-        except ValueError:
-            pass
-    return session_id
-
-
-def _require_current_builder(state, session_id):
-    if not session_id.strip() or session_id == "unknown":
-        return
-    assignment = state["assignments"][-1]
-    current = (assignment["id"], assignment["attempt"])
-    # Older observations without a binding could only be current if the run never advanced.
-    unbound = current if state["run_repairs"] == 0 else (None, None)
-    identity = _session_key(session_id)
-    require(not any(item["role"] == "builder" and _session_key(item["session_id"]) == identity
-                    and (item.get("assignment_id", unbound[0]), item.get("attempt", unbound[1])) != current
-                    for item in state["sessions"]),
-            f"Builder session {session_id} was already recorded outside the current assignment attempt. "
-            "Use the session ID of the current Builder.")
+def session_identity(value):
+    """Group alternate spellings of the same UUID without folding opaque runtime IDs."""
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return value
 
 
 def _find_session_problem(run, state, session, *, for_report=False):
@@ -125,26 +119,29 @@ def _find_session_problem(run, state, session, *, for_report=False):
         label = f"{role} thread {thread_id}"
         related = [item for item in state["sessions"] if item["role"] == role and item.get("thread_id") == thread_id]
     elif session_id != "unknown":
-        identity = _session_key(session_id)
+        identity = session_identity(session_id)
         related = [item for item in state["sessions"] if item["role"] == role
                    and item.get("thread_id", "unknown") == "unknown"
-                   and _session_key(item["session_id"]) == identity]
+                   and session_identity(item["session_id"]) == identity]
+    if session not in related:
+        related.append(session)
     for item in related:
         # An interactive Coordinator reports observations. Captured dispatches must match their launch.
         if item.get("mismatches") and (role != "coordinator" or item.get("capture")):
             return f"{label} reported a settings mismatch: " + "; ".join(item["mismatches"])
         if item.get("launch_failure"):
-            return f"{label} failed with settings {item['requested']}: {item['launch_failure']}"
+            return f"{label} failed with settings {item.get('requested', 'unknown')}: {item['launch_failure']}"
         if item.get("review_problem"):
             return f"{label} review became invalid: {item['review_problem']}"
-        if item.get("capture") and not intact(run, item["capture"]):
+        if item.get("return_problem"):
+            return f"{label} return was refused: {item['return_problem']}"
+        if item.get("capture") and not all(intact(run, artifact) for artifact in
+                                           [item["capture"], *item["capture_outputs"]]):
             return f"{label} capture was altered or removed."
     if for_report and role == "verifier":
         current = _verification_context(state)
         for item in related:
             launch = item.get("verification")
-            if launch is None and not item.get("capture"):
-                continue
             if (launch != current or current["phase"] != "verifying" or current["candidate"] is None
                     or item.get("assignment_id") != state["assignments"][-1]["id"]
                     or item.get("attempt") != state["assignments"][-1]["attempt"]):
@@ -163,130 +160,31 @@ def require_coordinator_session(run, state):
 def require_current_coordinator(state):
     """Compare native threads first, falling back to independently known sessions."""
     runtime, session_id, thread_id = runtime_identity()
-    current = find_latest_session(state, "coordinator")
-    if runtime is None or current is None:
+    coordinators = [item for item in _list_attempt_sessions(state, "coordinator") if not item.get("capture")]
+    if runtime is None or not coordinators:
         return
-    saved_thread = current.get("thread_id", "unknown")
-    saved_runtime = (current.get("observed") or current).get("runtime")
-    try:
-        saved_session = str(uuid.UUID(current["session_id"]))
-    except ValueError:
-        saved_session = None
-    if saved_runtime in {"codex", "claude-code"} and runtime != saved_runtime and (
-        saved_thread != "unknown" or saved_session
-    ):
-        different = True
-    elif thread_id and saved_thread != "unknown":
-        different = thread_id != saved_thread
-    elif session_id and saved_session:
-        different = saved_session not in (session_id, thread_id)
-    else:
-        return
-    require(not different, f"Active run {state['run_id']} records a different Coordinator. "
-            "Inspect the handoff with resume, then explicitly take over with "
-            "checkpoint --session-role coordinator.")
 
-
-def _import_session(run, state, args):
-    path = args.session_capture
-    if path:
-        require(not args.session_role and not args.launch_failure and args.session_id == "unknown" and
-                all(value == "unknown" for value in get_observed_settings(args).values()),
-                "A captured session supplies its own role, session ID and observations.")
-        require(path.absolute().is_relative_to(run), "Capture must be in this run's artifacts.")
-        relative = str(path.absolute().relative_to(run))
-        raw = local(run, relative).read_bytes()
-        capture = json.loads(raw)
-        session_id = slug(capture["claude_session_id"])
-        require(relative == f"artifacts/claude-{session_id}/invocation.json",
-                "Use a Claude invocation.json from this run's artifacts.")
-        require(capture.get("finished_at") and
-                all(capture.get(key) == value for key, value in _capture_identity(state).items()),
-                "Capture must be finished and belong to the current run, assignment and attempt.")
-        role = capture["worker_role"]
-        selection = state.get("role_settings", {}).get(role)
-        require(selection is not None and selection["runtime"] == "claude-code"
-                and capture.get("requested") == get_requested_settings(selection),
-                f"{role}: capture does not apply the saved Claude Code selection.")
-        values = capture["observed"]
-        require(isinstance(values, dict) and values.keys() == set(ROLE_FIELDS) and
-                all(isinstance(value, str) and value for value in values.values()),
-                f"{role}: capture has invalid observations.")
-        evidence = {"capture": {"path": relative, "sha256": digest(raw)}}
-        if role == "verifier":
-            evidence["verification"] = capture.get("verification")
-        if capture.get("review_problem"):
-            evidence["review_problem"] = capture["review_problem"]
-        if capture["exit_status"] != 0:
-            failure = capture.get("launch_error") or (
-                "interrupted" if capture.get("interrupted") else f"exit status {capture['exit_status']}"
-            )
-            evidence["launch_failure"] = failure + ". See " + str(Path(relative).with_name("stderr.log"))
-        return _describe_launch(state, role, session_id, values, **evidence)
-    if args.session_role:
-        evidence = {"launch_failure": args.launch_failure} if args.launch_failure and state.get("role_settings") else {}
-        observed = get_observed_settings(args)
-        observed_id = args.session_id
-        if args.session_role == "verifier":
-            evidence["verification"] = _verification_context(state)
-        if args.session_role == "coordinator":
-            runtime, session_id, thread_id = runtime_identity()
-            if runtime and args.runtime in ("unknown", runtime) and args.session_id.lower() in (
-                "unknown", session_id, thread_id,
-            ):
-                observed["runtime"] = runtime
-                if observed_id.lower() == "unknown":
-                    observed_id = session_id or observed_id
-                if thread_id:
-                    evidence["thread_id"] = thread_id
-        return _describe_launch(state, args.session_role, observed_id, observed, **evidence)
-    require(not args.launch_failure, "--launch-failure requires --session-role.")
-    return None
-
-
-def _resolve_producer(state, role, imported, session_id, report):
-    if not state.get("role_settings"):
-        require(session_id is None, "--report-session-id requires saved role settings.")
+    def relation(item):
+        saved_thread = item.get("thread_id", "unknown")
+        saved_session = session_identity(item["session_id"])
+        saved_runtime = (item.get("observed") or item).get("runtime")
+        if saved_runtime in {"codex", "claude-code"} and runtime != saved_runtime:
+            return False
+        if thread_id and saved_thread != "unknown":
+            return thread_id == saved_thread
+        if session_id and isinstance(saved_session, uuid.UUID):
+            return str(saved_session) == session_id
         return None
-    supplied = report.get("session")
-    nested_id = supplied.get("session_id") if isinstance(supplied, dict) else None
-    claims = [claim for claim in (report.get("session_id"), nested_id) if claim not in (None, "unknown")]
-    require(all(isinstance(claim, str) and claim for claim in claims),
-            "Verifier report session IDs must be concrete IDs or unknown.")
-    require(len(set(claims)) <= 1, "Verifier report contains conflicting session IDs.")
-    claimed_id = claims[0] if claims else None
-    require(session_id is None or session_id and session_id != "unknown",
-            "--report-session-id requires a concrete runtime session ID.")
-    require(session_id is None or claimed_id is None or claimed_id == session_id,
-            "Verifier report session ID differs from --report-session-id.")
-    producer_id = session_id or claimed_id
-    producer_key = _session_key(producer_id)
-    sessions = _list_attempt_sessions(state, role)
-    prior_mismatch = any(entry.get("mismatches") for entry in sessions[:-1])
-    if imported is not None:
-        imported_id = imported["session_id"]
-        require(producer_id is None or producer_key == _session_key(imported_id),
-                "Report session ID differs from the imported session.")
-        require(not prior_mismatch or imported_id.strip() and imported_id != "unknown",
-                f"A {role} session reported a settings mismatch in this assignment attempt. "
-                "Import the report with a concrete --session-id or a capture from the producing session.")
-        return imported
-    if producer_id is not None:
-        producer = next((entry for entry in reversed(sessions)
-                         if _session_key(entry["session_id"]) == producer_key), None)
-        require(producer is not None,
-                f"Report session {producer_id} has no recorded {role} session in this assignment attempt.")
-        return producer
-    latest = sessions[-1] if sessions else None
-    if latest is not None and not latest.get("mismatches"):
-        require(not prior_mismatch,
-                f"A {role} session reported a settings mismatch in this assignment attempt. "
-                "Supply --report-session-id for the producing session or import its evidence with the report.")
-    return latest
+
+    current = relation(coordinators[-1])
+    displaced = any(relation(item) is True for item in coordinators[:-1])
+    require(current is not False and not (current is None and displaced),
+            f"Active run {state['run_id']} records a different Coordinator. "
+            "Inspect with resume, then explicitly take over with resume --takeover.")
 
 
 def record_coordinator(state):
-    """Retain the initial Coordinator's native identity and any settings mismatch."""
+    """Retain available native identity independently of the saved choices."""
     runtime, session_id, thread_id = runtime_identity()
     observations = {"runtime": runtime or "unknown", "model": "unknown", "effort": "unknown"}
     state["sessions"].append(_describe_launch(
@@ -294,45 +192,150 @@ def record_coordinator(state):
     ))
 
 
-def record_launch(run, state, request, *, expected_role=None):
-    """Append a native observation or finished capture before evaluating that session."""
-    session = _import_session(run, state, request)
-    if session:
-        require(expected_role is None or session["role"] == expected_role,
-                f"This operation requires a {expected_role} session.")
-        if session["role"] == "builder":
-            _require_current_builder(state, session["session_id"])
-        state["sessions"].append(session)
-    return session, _find_session_problem(run, state, session)
+def claimed_identity(report, supplied):
+    """Resolve optional native identity without treating report claims as observations."""
+    nested = report.get("session")
+    values = [supplied, report.get("session_id"), nested.get("session_id") if isinstance(nested, dict) else None]
+    require(supplied is None or supplied != "unknown", "--session-id requires a concrete runtime session ID.")
+    claims = [slug(value) for value in values if value not in (None, "unknown")]
+    identities = {session_identity(value) for value in claims}
+    require(len(identities) <= 1, "Conflicting report session IDs.")
+    return claims[0] if claims else None
 
 
-def identify_producer(run, state, role, imported, session_id, report):
-    """Return the session reference to store with a report and any reason to refuse it."""
-    session = _resolve_producer(state, role, imported, session_id, report)
-    if session is None:
-        return None, None
-    if role == "builder" and session is not imported:
-        _require_current_builder(state, session["session_id"])
-    index = next(i for i, item in enumerate(state["sessions"]) if item is session)
-    problem = _find_session_problem(run, state, session, for_report=True)
-    if not problem and role == "verifier" and session.get("verification"):
-        launch = session["verification"]
-        if (report["candidate_commit"] != launch["candidate"]["commit"]
-                or report["accepted_input_fingerprint"] != launch["accepted_input_fingerprint"]):
-            problem = "Verifier report candidate or accepted inputs differ from its launch."
-    return index, problem
+def capture_path(session_id):
+    return f"artifacts/claude-{session_id}/invocation.json"
+
+
+def read_capture(run, state, session_id):
+    """Read a finished capture from its exact identity and validate its saved output."""
+    relative = capture_path(session_id)
+    raw = local(run, relative).read_bytes()
+    capture = json.loads(raw)
+    require(capture["claude_session_id"] == session_id and capture.get("finished_at")
+            and all(capture.get(key) == state[value] for key, value in
+                    (("project_id", "project_id"), ("project_root", "checkout_root"), ("run_id", "run_id"))),
+            "Capture must be finished and belong to this checkout and run.")
+    require(type(capture.get("attempt")) is int and any(
+        capture.get("assignment_id") == assignment["id"]
+        and capture.get("assignment_sha256") == assignment["sha256"]
+        and 1 <= capture["attempt"] <= assignment["attempt"] for assignment in state["assignments"]
+    ), "Capture has invalid assignment provenance.")
+    role = capture["worker_role"]
+    selection = state.get("role_settings", {}).get(role)
+    require((selection is None and "role_settings" not in state and "requested" not in capture)
+            or (selection and selection["runtime"] == "claude-code"
+                and capture.get("requested") == get_requested_settings(selection)),
+            f"{role}: capture does not apply the saved Claude Code selection.")
+    values = capture["observed"]
+    require(isinstance(values, dict) and values.keys() == set(ROLE_FIELDS) and
+            all(isinstance(value, str) and value for value in values.values()),
+            f"{role}: capture has invalid observations.")
+    outputs = capture["capture_outputs"]
+    require({item["path"] for item in outputs} <= {
+        f"artifacts/claude-{session_id}/stdout.jsonl", f"artifacts/claude-{session_id}/stderr.log"
+    } and all(intact(run, item) for item in outputs), "Capture output altered or missing.")
+    evidence = {
+        "capture": {"path": relative, "sha256": digest(raw)}, "capture_outputs": outputs,
+        "assignment_id": capture["assignment_id"], "attempt": capture["attempt"],
+    }
+    if role == "verifier":
+        evidence["verification"] = capture.get("verification")
+    if capture.get("review_problem"):
+        evidence["review_problem"] = capture["review_problem"]
+    if capture["exit_status"] != 0:
+        failure = capture.get("launch_error") or (
+            "interrupted" if capture.get("interrupted") else f"exit status {capture['exit_status']}"
+        )
+        evidence["launch_failure"] = failure + f". See artifacts/claude-{session_id}/stderr.log"
+    producer = _describe_launch(state, role, session_id, values, **evidence)
+    return producer, capture
+
+
+def captured_report(run, capture, producer):
+    """Require a single final result from the exact reporting worker."""
+    session_id = capture["claude_session_id"]
+    paths = {artifact["path"] for artifact in producer["capture_outputs"]}
+    path = f"artifacts/claude-{session_id}/stdout.jsonl"
+    require(path in paths and len(paths) == 2, "Capture is missing worker output.")
+    raw = local(run, path).read_bytes()
+    require(digest(raw) == next(item["sha256"] for item in producer["capture_outputs"] if item["path"] == path),
+            "Capture stdout was altered.")
+
+    def unique_fields(pairs):
+        event = dict(pairs)
+        require(len(event) == len(pairs), "Duplicate Claude stream field.")
+        return event
+
+    events = [json.loads(line, object_pairs_hook=unique_fields) for line in raw.splitlines() if line.strip()]
+    require(all(isinstance(event, dict) for event in events), "Invalid Claude stream output.")
+    results = [event for event in events if event.get("type") == "result"]
+    require(len(results) == 1 and results[0] is events[-1] and results[0].get("session_id") == session_id,
+            "Expected a single final result from the captured Claude session.")
+    result = results[0]
+    require(not result.get("is_error") and result.get("subtype", "success") == "success"
+            and isinstance(result.get("result"), str) and result["result"].strip(),
+            "Claude did not return a successful nonempty report.")
+    return result["result"].encode()
+
+
+def find_session(state, session_id):
+    identity = session_identity(session_id)
+    return next((item for item in state["sessions"] if session_identity(item["session_id"]) == identity
+                 or session_identity(item.get("thread_id", "unknown")) == identity), None)
+
+
+def pending_capture(run, state, role):
+    """Find an unregistered invocation that makes an anonymous return ambiguous."""
+    stored = {item["session_id"] for item in state["sessions"]}
+    identity = _capture_identity(state)
+    for path in local(run, "artifacts").glob("claude-*/invocation.json"):
+        session_id = path.parent.name.removeprefix("claude-")
+        if session_id in stored:
+            continue
+        capture = json.loads(local(run, capture_path(session_id)).read_bytes())
+        if capture.get("worker_role") == role and all(capture.get(key) == value for key, value in identity.items()):
+            return session_id
+    return None
+
+
+def native_producer(state, role, session_id):
+    return _describe_launch(
+        state, role, session_id or "unknown", {field: "unknown" for field in ROLE_FIELDS},
+        **({"verification": _verification_context(state)} if role == "verifier" else {}),
+    )
+
+
+def require_current_producer(run, state, producer, role):
+    assignment = state["assignments"][-1]
+    require(producer["role"] == role, "Report session belongs to a different role.")
+    require((producer.get("assignment_id"), producer.get("attempt")) == (assignment["id"], assignment["attempt"]),
+            "Report session belongs to a previous assignment or attempt.")
+    problem = _find_session_problem(run, state, producer, for_report=True)
+    require(not problem, problem)
 
 
 def find_producer_problem(run, state, metadata):
-    """Recheck the recorded producer, including related launches and capture integrity."""
-    if "session_index" in metadata:
-        return _find_session_problem(run, state, state["sessions"][metadata["session_index"]], for_report=True)
+    """Recheck the recorded producer, including applicable verification context."""
+    producer = state["sessions"][metadata["session_index"]]
+    try:
+        require_current_producer(run, state, producer, metadata["kind"])
+    except Refused as error:
+        return str(error)
     return None
 
 
 def latest_session_problem(run, state, role):
     """Inspect the latest recorded session for this role and assignment attempt."""
     return _find_session_problem(run, state, find_latest_session(state, role))
+
+
+def attempt_session_problem(run, state, role):
+    for item in reversed(_list_attempt_sessions(state, role)):
+        problem = _find_session_problem(run, state, item)
+        if problem:
+            return problem
+    return None
 
 
 def describe_settings(run, state):

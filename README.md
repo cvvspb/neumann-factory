@@ -63,11 +63,11 @@ as overdue falls outside the assignment. That boundary leaves implementation
 decisions with the Builder and keeps a product decision in your hands.
 
 Suppose the Builder's test passes with three overdue invoices. The Coordinator
-integrates the reviewed commit, pinning it for verification. A fresh
-**Verifier** starts with your 25-invoice example, the committed code and the
-captured test results. Reading the export code, it spots that the CSV would
+integrates the reviewed commit, pinning it and capturing every configured check.
+A fresh **Verifier** starts with your 25-invoice example, the committed code
+and the captured results. Reading the export code, it spots that the CSV would
 stop at row 20. The Coordinator sends that finding back to the Builder, then
-integrates the repaired commit, captures checks and requests a fresh review.
+integrates the repaired commit and requests a fresh review of its captured checks.
 To complete the run, every configured check and the review must pass on the same clean commit and
 accepted inputs.
 
@@ -90,7 +90,7 @@ with a question about the existing export.
 
 Set `FACTORY` to the path of the Factory checkout. From anywhere in your
 project's Git worktree, look up the Explorer settings with
-`python3 "$FACTORY/neumann-factory" role-settings --role explorer`.
+`python3 "$FACTORY/neumann-factory" roles explorer`.
 To [target another checkout](docs/OPERATING_GUIDE.md#choose-a-project),
 put `--project` and its root path before the command.
 

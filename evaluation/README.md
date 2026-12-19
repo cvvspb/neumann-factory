@@ -157,12 +157,16 @@ python3 evaluation/delivery.py compare "$BATCH" --case django__django-12983 \
 ```
 
 The bundled driver resolves role settings before opening the Coordinator.
-It applies overrides during lookup and tells the Coordinator to pass the
-resulting file to `start --role-settings FILE`. Both lookup and startup use
+The launcher uses the lookup result to open Codex. The Coordinator receives
+the same raw `overrides.json` used for lookup and passes it to
+`start --overrides FILE`. Both lookup and startup use
 the attempt's scratch directory as `HOME`, so your personal Factory role
 defaults stay out of the evaluation. Codex still uses your sign-in.
-For Factory revisions that use the earlier two-file handoff, use the driver
-from that revision.
+With the streamlined delivery CLI, integration captures the configured public
+check. The Coordinator obtains a fresh native verdict against those evidence
+IDs and records the return before completion. The evaluation driver still
+validates observed runtime settings separately from the saved choices.
+Use the matching driver when evaluating an older Factory interface.
 
 `NEUMANN_EVAL_MODEL` and `NEUMANN_EVAL_EFFORT` set the standalone selection
 and can also set the Factory Coordinator fields.

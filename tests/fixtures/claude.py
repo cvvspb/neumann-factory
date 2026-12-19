@@ -80,6 +80,23 @@ activity("user", {"type": "tool_result", "tool_use_id": "call_fixture",
                   "content": "PRIVATE_FIXTURE_FILE"},
          tool_use_result={"file": {"content": "PRIVATE_FIXTURE_FILE",
                                     "numLines": 3, "startLine": 2}})
-print(json.dumps({"type": "result", "session_id": session,
-                  "result": "PRIVATE_FIXTURE_RESULT", "usage": {"input_tokens": 42}}))
+result = os.environ.get("FACTORY_FIXTURE_RESULT", "PRIVATE_FIXTURE_RESULT")
+if dispatch["worker_role"] == "verifier" and "FACTORY_FIXTURE_RESULT" not in os.environ:
+    state = json.loads(Path(run_path.decode()).read_bytes())
+    candidate = state["candidate"]
+    latest = {record["check_id"]: record["id"] for record in state["checks"]}
+    result = json.dumps({
+        "verdict": "pass",
+        "candidate_commit": candidate["commit"] if candidate else state["starting_commit"],
+        "accepted_input_fingerprint": state["accepted_input_fingerprint"],
+        "required_check_ids": state["required_check_ids"],
+        "evidence_ids": [latest[key] for key in state["required_check_ids"] if key in latest],
+        "requirement_references": [state["change"]],
+        "omissions": [],
+        "findings": "PRIVATE_FIXTURE_RESULT",
+    })
+envelope = {"type": "result", "session_id": session, "result": result, "usage": {"input_tokens": 42}}
+print(json.dumps(envelope))
+if os.environ.get("FACTORY_FIXTURE_DUPLICATE_RESULT"):
+    print(json.dumps(envelope))
 sys.exit(int(os.environ["FACTORY_FIXTURE_EXIT"]))
