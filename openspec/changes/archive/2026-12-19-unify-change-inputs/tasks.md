@@ -6,4 +6,4 @@
 ## 2. Verification
 
 - [x] 2.1 Cover one and multiple files, malformed invocations, drift, handoff, reconciliation and verification.
-- [ ] 2.2 Run the full unit suite, strict OpenSpec validation and whitespace checks and obtain independent verification.
+- [x] 2.2 Run the full unit suite, strict OpenSpec validation and whitespace checks and obtain independent verification.
