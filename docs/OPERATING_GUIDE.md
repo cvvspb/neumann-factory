@@ -541,11 +541,73 @@ target tip to check the setup once.
 ### Land and clean up your feature
 
 Each feature Coordinator lands its own verified change and handles its own
-cleanup. Use the shared local target branch and its Git history to see which
-changes have landed. Use this linear landing recipe for Neumann Factory's
-`main` (`TARGET_REF=refs/heads/main`). Consumer projects use their own
-conventions. Designers, Coordinators and manual updaters of Neumann Factory's
-`main` use the same repository-local branch lock and landing checks.
+cleanup. Use `tools/land.py` for a completed Neumann Factory delivery to local
+`main`, or follow the manual recipe below. Completing an intermediate run
+leaves its feature branch and worktree available for the remaining delivery.
+Consumer projects use their own conventions. Designers, Coordinators and
+manual updaters of Neumann Factory's `main` share the same branch lock and
+checked fast-forward.
+
+#### Automated delivery
+
+Start in the primary checkout with the [contributor dependencies](OPENSPEC.md)
+installed. The script uses its OpenSpec tools in the detached checkout without
+installing packages. Keep unrelated files and dependency output out of the
+feature checkout. For Python checks, set `PYTHONDONTWRITEBYTECODE=1` before
+integration to avoid leaving ignored caches.
+
+After the full change passes verification and all workers stop, supply the
+dedicated worktree, branch, recorded base and completed run. Add
+`--linked-run ID` for each earlier run in this checkout. The script reads the
+verified commit and the single accepted OpenSpec proposal from the run.
+
+```sh
+python3 tools/land.py prepare --project "$PROJECT" --feature-branch "$FEATURE_BRANCH" \
+  --base "$BASE_COMMIT" --run "$RUN"
+```
+
+Preparation records the target tip, rebases in a detached worktree and commits
+the OpenSpec sync and archive there. Keep the printed `attempt.json` path as
+`ATTEMPT` and note the full candidate commit. If the rebase conflicts,
+inspect the capture, resolve within scope in the detached worktree and finish
+the rebase. Resume from the clean result with
+`python3 tools/land.py finish-prepare "$ATTEMPT"`.
+
+Review the exact candidate even after a clean rebase. Compare the verified
+feature diff, intervening changes on `main` and the combined diff from the
+recorded target tip. Check interactions and lost behaviour against both
+accepted scopes. Test plausible failures where useful. Save `REVIEW_FILE`
+outside the worktrees. Start with `Candidate <full commit ID>` on its own line.
+Record the findings, checks and scope decisions below it. Resolve in-scope
+issues and ask the user to decide if accepted behaviours conflict. If a resolution
+changes the verified result, capture fresh feature checks and a fresh verdict
+in a linked run before landing. A moved target alone needs no extra Verifier.
+
+```sh
+python3 tools/land.py land "$ATTEMPT" --review "$REVIEW_FILE"
+```
+
+The script saves the review, commands, output, results and checkout identities
+in the run's artifacts. It runs all required checks outside the lock, then
+fast-forwards local `main` under the shared lock. If the target moved, prepare
+again, repeat the review and rerun the checks. Preserve failed attempts.
+Use the manual procedure below if an unusual integration needs a separate
+resolved candidate. The same review and verification rules apply.
+
+After landing, the script bundles original commits missing from the landed
+history, confirms the external archive of the delivery and linked runs, then
+removes clean worktrees and the unused feature branch. A cleanup blocker
+leaves the landing in place. Inspect ignored files, locked or changed
+worktrees and archive differences. After resolving the blocker, retry with
+`python3 tools/land.py cleanup "$ATTEMPT"`. If the feature worktree is gone,
+use the copy of `attempt.json` under
+`~/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN/artifacts/`.
+
+#### Manual and spec-only landing
+
+Set `TARGET_REF=refs/heads/main` for Neumann Factory. Spec-only landings use
+the same validation and update steps and retain the feature branch and
+worktree for delivery.
 
 1. For delivery, finish verification on the feature branch. Set
    `FEATURE_COMMIT` to the exact verified feature commit and `BASE_COMMIT` to
@@ -602,8 +664,10 @@ conventions. Designers, Coordinators and manual updaters of Neumann Factory's
 
 2. Inspect the candidate against `EXPECTED_TIP` to confirm the proposed changes
    are within scope and the verified feature or accepted spec versions are
-   present, including any changes already on the target. Run every required
-   project check in the detached checkout on the clean, committed candidate.
+   present, including any changes already on the target. For delivery, record
+   the Coordinator integration review for this exact commit using the same
+   scope, interaction and focused-check guidance as automated delivery. Run
+   every required project check on the clean, committed candidate.
    Candidate preparation and checks can run in parallel across features.
    Capture commands, outcomes, output, commit and clean status before and
    after the checks. For delivery, keep the
@@ -663,7 +727,7 @@ conventions. Designers, Coordinators and manual updaters of Neumann Factory's
          "$incoming_merge" >&2
        exit 1
      fi
-     git merge --ff-only "$candidate"
+     git merge --ff-only --no-overwrite-ignore --no-autostash "$candidate"
    SH
    ```
 
@@ -740,6 +804,9 @@ conventions. Designers, Coordinators and manual updaters of Neumann Factory's
      diff -qr "$source" "$archive"
      test "$(git -C "$PROJECT" symbolic-ref HEAD)" = "$feature_ref"
      test "$(git -C "$PROJECT" rev-parse --verify HEAD)" = "$FEATURE_COMMIT"
+     ignored=$(git -C "$PROJECT" ls-files --others --ignored --exclude-standard \
+       -- . ':(exclude).agent/runs/**')
+     test -z "$ignored"
      git worktree remove "$PROJECT"
 
      git merge-base --is-ancestor "$INTEGRATED_COMMIT" "$TARGET_REF"

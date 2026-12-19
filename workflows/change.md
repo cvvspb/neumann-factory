@@ -140,17 +140,23 @@ mandatory, block the dependent step and continue independent work.
    explanation on `cancel [REASON]` stays local. Link replacement runs to the
    previous run in the new assignment. Keep an OpenSpec change active across
    bounded runs and sync/archive after verification of the whole accepted change.
-8. For a feature worktree, the Coordinator prepares and checks a committed
-   candidate based on the shared target tip. On Neumann Factory's `main`,
-   prepare it by rebasing in a detached worktree. On that branch, both roles
-   use the shared lock to check the tip and reject new merge commits before
-   fast-forwarding to the checked candidate. If the tip moved, release the
-   lock, rebuild from the new tip and rerun the required checks.
-   After delivery lands, record the source and integrated commits, confirm the
-   external archive and remove the clean feature worktree. Then delete only
-   its dedicated local branch if unused and still at the verified tip. Report
-   any remaining cleanup. A Designer's spec-only landing keeps both the branch
-   and worktree for delivery. Follow the
+8. For a feature worktree, the Coordinator prepares a committed candidate
+   based on the shared target tip. Review the verified feature, intervening
+   target changes and combined diff even after a clean rebase. Check
+   interactions and lost behaviour against both accepted scopes, exercise
+   plausible failures where useful and record the review against the candidate.
+   Resolve within scope or ask the user to decide if accepted behaviours
+   conflict. Capture fresh feature checks and obtain a fresh verdict when
+   resolution changes the verified feature result. Reuse the existing verdict
+   when the verified feature result survives integration.
+   On Neumann Factory's local `main`, use `tools/land.py` for full delivery.
+   Manual and spec-only landings share its branch lock, tip and linear-history
+   guards. If the tip moved, rebuild from the new tip, renew the integration
+   review and run the required checks on the new candidate. After delivery
+   lands, confirm the external archive before removing clean owned worktrees
+   and deleting the dedicated branch at the verified tip when unused. Report
+   any remaining cleanup. A Designer's spec-only landing keeps the branch and
+   worktree for delivery. Follow the
    [landing and cleanup recipe](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
    Stop after the applicable delivery steps.
 

@@ -1,0 +1,319 @@
+"""Repository delivery fixtures. All Git and check commands use isolated homes."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "tools/land.py"
+BRANCH = "codex/example"
+PROPOSAL = "openspec/changes/example/proposal.md"
+
+
+class LandingTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="local-landing-")
+        self.addCleanup(temporary.cleanup)
+        self.area = Path(temporary.name).resolve()
+        self.home = self.area / "home"
+        self.home.mkdir()
+        self.primary = self.area / "primary"
+        self.project = self.area / "feature checkout"
+        self.bin = self.area / "bin"
+        self.bin.mkdir()
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home), TMPDIR=str(self.area),
+                        GIT_CONFIG_NOSYSTEM="1", PATH=str(self.bin) + os.pathsep + os.environ["PATH"])
+        self.primary.mkdir()
+        self.git(self.primary, "init", "-q", "-b", "main")
+        self.git(self.primary, "config", "user.name", "Fixture")
+        self.git(self.primary, "config", "user.email", "fixture@example.invalid")
+        self.git(self.primary, "config", "core.hooksPath", str(self.area / "hooks"))
+        self.write(self.primary, ".gitignore", "/.agent/runs/\n/node_modules/\n*.ignored\n")
+        self.write(self.primary, "shared", "base\n")
+        self.checks = [
+            {"id": "first", "argv": ["fixture-check", "first"], "cwd": "checks", "timeout_seconds": 2},
+            {"id": "second", "argv": ["fixture-check", "second"], "timeout_seconds": 2},
+        ]
+        self.config = {"project_id": "factory-fixture", "checks": self.checks}
+        self.write(self.primary, ".agent/project.json", json.dumps(self.config))
+        self.write(self.primary, "checks/file", "directory for the configured check")
+        self.base = self.commit(self.primary)
+        self.git(self.primary, "worktree", "add", "-b", BRANCH, self.project)
+        self.write(self.project, PROPOSAL, "accepted")
+        self.write(self.project, "openspec/changes/example/specs/cap/spec.md", "delta")
+        self.write(self.project, "shared", "feature\n")
+        self.write(self.project, "new.ignored", "committed feature output")
+        self.git(self.project, "add", "-f", "new.ignored")
+        self.feature = self.commit(self.project)
+        self.make_run("run", "complete", self.feature)
+        self.write(self.bin, "pnpm", """#!/bin/sh
+set -eu
+test "$pnpm_config_verify_deps_before_run" = false
+test "$*" = 'spec archive example --yes'
+openspec "$@"
+""").chmod(0o755)
+        self.write(self.primary, "node_modules/.bin/openspec", """#!/bin/sh
+set -eu
+mkdir -p openspec/changes/archive openspec/specs/cap
+cp openspec/changes/example/specs/cap/spec.md openspec/specs/cap/spec.md
+mv openspec/changes/example openspec/changes/archive/2026-12-19-example
+""").chmod(0o755)
+        lock = shlex.quote(str(self.primary / ".git/neumann-factory/refs/heads/main.lock"))
+        self.write(self.bin, "fixture-check", f"""#!/bin/sh
+set -eu
+test ! -d {lock} || exit 89
+if [ "$1" = first ]; then test -f file; fi
+printf 'checked %s\n' "$1"
+""").chmod(0o755)
+        self.review = self.area / "review.md"
+        self.archive = self.home / ".local/share/neumann-factory/archive/factory-fixture/.agent/runs"
+        self.lock = self.primary / ".git/neumann-factory/refs/heads/main.lock"
+
+    def write(self, root, name, body):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        return path
+
+    def git(self, root, *args):
+        return subprocess.run(["git", "-C", str(root), *args], env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(self, root):
+        self.git(root, "add", "-A")
+        self.git(root, "commit", "-qm", "fixture commit")
+        return self.git(root, "rev-parse", "HEAD")
+
+    def make_run(self, run, phase, candidate):
+        root = self.project / ".agent/runs" / run
+        pin = {"commit": candidate, "status": ""}
+        results = []
+        for check in self.checks:
+            outputs = []
+            for channel in ("stdout", "stderr"):
+                name = f"artifacts/{check['id']}.{channel}"
+                path = self.write(root, name, channel)
+                outputs.append({"path": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+            results.append({"id": check["id"], "check_id": check["id"], "outcome": "passed",
+                            "exit_status": 0, "eligible": True, "before": pin, "after": pin, "outputs": outputs})
+        report = self.write(root, "artifacts/verdict.json",
+                            json.dumps({"verdict": "pass", "candidate_commit": candidate,
+                                        "evidence_ids": [check["id"] for check in self.checks]}))
+        return self.write(root, "run.json", json.dumps({
+            "run_id": run, "project_id": self.config["project_id"], "change": PROPOSAL,
+            "checkout_root": str(self.project), "phase": phase, "starting_commit": self.base,
+            "active_verifier": "verdict", "candidate": pin, "config": self.config,
+            "checks": results, "required_check_ids": [check["id"] for check in self.checks],
+            "reports": [{"id": "verdict", "kind": "verifier", "path": "artifacts/verdict.json",
+                         "sha256": hashlib.sha256(report.read_bytes()).hexdigest()}],
+        }))
+
+    def advance(self, name="other", value="other feature\n"):
+        self.write(self.primary, name, value)
+        return self.commit(self.primary)
+
+    def invoke(self, *args, error=None):
+        result = subprocess.run([sys.executable, SCRIPT, *args], cwd=self.area,
+                                env=self.env, capture_output=True, text=True, timeout=8)
+        if error is None:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(error, result.stderr)
+        return result.stdout
+
+    def prepare(self, *args, error=None):
+        output = self.invoke("prepare", "--project", self.project, "--feature-branch", BRANCH,
+                             "--base", self.base, "--run", "run", *args, error=error)
+        return next((Path(line.removeprefix("Attempt: ")) for line in output.splitlines()
+                     if line.startswith("Attempt: ")), None)
+
+    def prepared(self, attempt):
+        return json.loads(attempt.read_text())
+
+    def land(self, attempt, *, review_file=None, error=None):
+        candidate = self.prepared(attempt)["candidate"]["head"]
+        self.review.write_text(f"Candidate {review_file or candidate}\n"
+                               "Compared the feature, intervening changes and combined diff.\n")
+        self.invoke("land", attempt, "--review", self.review, error=error)
+        return candidate
+
+    def archived(self, attempt):
+        return self.archive / "run/artifacts" / attempt.parent.name / "attempt.json"
+
+    def test_replayed_delivery_archives_linked_runs_and_recovers_original_tip(self):
+        tree = self.git(self.primary, "rev-parse", self.base + "^{tree}")
+        linked = self.git(self.primary, "commit-tree", tree, "-p", self.base, "-m", "linked run")
+        self.make_run("linked", "cancelled", linked)
+        record = self.project / ".agent/runs/run/run.json"
+        state = json.loads(record.read_bytes())
+        dispatch = "8f98e2b0-380b-42bf-8deb-26a781b9db2a"
+        capture = self.write(record.parent, f"artifacts/claude-{dispatch}/invocation.json",
+                             json.dumps({"dispatch_id": dispatch, "finished_at": None}))
+        state["verifier_dispatch"] = dispatch
+        record.write_text(json.dumps(state))
+        self.prepare("--linked-run", "linked", error="Unfinished verifier")
+        capture.write_text(json.dumps({"dispatch_id": dispatch, "finished_at": "2026-12-19T10:30:00Z"}))
+        combined_checks = [*self.checks, {"id": "merged", "argv": ["fixture-check", "merged"]}]
+        tip = self.advance(".agent/project.json", json.dumps({**self.config, "checks": combined_checks}))
+        unrelated = self.git(self.primary, "rev-parse", "HEAD")
+        self.git(self.primary, "branch", "unrelated", unrelated)
+        attempt = self.prepare("--linked-run", "linked")
+        prepared = self.prepared(attempt)
+        self.assertEqual(prepared["tip"], tip)
+        self.assertEqual(self.git(self.project, "rev-parse", "HEAD"), self.feature)
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), tip)
+        self.land(attempt, review_file=self.feature, error="exact prepared candidate")
+        landed = self.land(attempt)
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
+        self.assertTrue((self.primary / "openspec/specs/cap/spec.md").is_file())
+        archived = self.archived(attempt)
+        self.assertFalse(self.project.exists())
+        self.assertFalse(Path(prepared["worktree"]).exists())
+        self.assertTrue((self.archive / "linked/run.json").is_file())
+        receipt = json.loads(archived.with_name("update.json").read_text())
+        evidence = archived.parent / receipt["checks"]
+        self.assertEqual((evidence / "01-first/stdout").read_text(), "checked first\n")
+        self.assertEqual((evidence / "03-merged/stdout").read_text(), "checked merged\n")
+        observed = json.loads((evidence / "02-second/result.json").read_text())
+        self.assertEqual(observed["before"], observed["after"])
+        self.assertEqual(observed["after"]["head"], landed)
+        self.assertFalse(self.git(self.primary, "branch", "--list", BRANCH))
+        restored = self.area / "restored"
+        self.git(self.area, "clone", "--no-local", "--single-branch", self.primary, restored)
+        self.git(restored, "fetch", archived.with_name("feature.bundle"), "refs/heads/" + BRANCH)
+        self.assertEqual(self.git(restored, "rev-parse", "FETCH_HEAD"), self.feature)
+        self.git(restored, "fetch", archived.with_name("feature.bundle"), "refs/neumann-factory/landing/" + linked)
+        self.assertEqual(self.git(restored, "rev-parse", "FETCH_HEAD"), linked)
+        self.assertEqual(self.git(self.primary, "rev-parse", "unrelated"), unrelated)
+        self.invoke("cleanup", archived)
+
+    def test_stale_target_reprepare_and_conflicting_rebase(self):
+        original = self.prepare()
+        checker = self.bin / "fixture-check"
+        check_script = checker.read_text()
+        primary = shlex.quote(str(self.primary))
+        checker.write_text(f"""#!/bin/sh
+set -eu
+if [ "$1" = first ]; then
+    touch {primary}/other
+    git -C {primary} add other
+    git -C {primary} commit -qm 'competing delivery'
+fi
+""")
+        self.land(original, error="Target moved")
+        self.assertTrue((self.primary / "other").exists())
+        self.assertTrue(list(original.parent.glob("checks-*/*/result.json")))
+        self.assertFalse(self.lock.exists())
+        self.assertFalse(original.with_name("update.json").exists())
+        checker.write_text(check_script)
+        retry = self.prepare()
+        self.land(retry, review_file=self.prepared(original)["candidate"]["head"], error="review file must name")
+        conflicting = self.advance("shared", "incompatible\n")
+        failed = self.prepare(error="rebase failed")
+        self.assertTrue(list(failed.parent.glob("rebase-*/stderr")))
+        source = self.prepared(failed)
+        self.assertNotIn("candidate", source)
+        self.invoke("finish-prepare", failed, error="Finish the detached rebase")
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), conflicting)
+        self.assertEqual(self.git(self.project, "rev-parse", "HEAD"), self.feature)
+
+    def test_check_failure_and_unavailable_check_preserve_attempt(self):
+        check = self.bin / "fixture-check"
+        check.write_text("#!/bin/sh\nprintf '%s\n' \"$1\" >&2\nrm \"$0\"\nexit 7\n")
+        pnpm = self.bin / "pnpm"
+        archive = pnpm.read_text()
+        pnpm.write_text("#!/bin/sh\nexit 127\n")
+        attempt = self.prepare(error="openspec-archive failed")
+        pnpm.write_text(archive)
+        self.invoke("finish-prepare", attempt)
+        self.land(attempt, error="Required checks failed")
+        results = sorted(attempt.parent.glob("checks-*/*/result.json"))
+        self.assertEqual([json.loads(path.read_text())["outcome"] for path in results], ["failed", "unavailable"])
+        self.assertEqual(json.loads(results[0].read_text())["exit_status"], 7)
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), self.base)
+        self.assertFalse(self.lock.exists())
+        self.assertFalse(attempt.with_name("update.json").exists())
+
+    def test_dirty_source_changed_candidate_and_foreign_lock_block_update(self):
+        record = self.project / ".agent/runs/run/run.json"
+        self.make_run("run", "verifying", self.feature)
+        self.prepare(error="must be complete")
+        self.make_run("run", "complete", self.feature)
+        dirty = self.write(self.project, "untracked", "keep")
+        self.prepare(error="dirty or has drifted")
+        dirty.unlink()
+        self.git(self.project, "update-index", "--assume-unchanged", "shared")
+        self.prepare(error="dirty or has drifted")
+        self.git(self.project, "update-index", "--no-assume-unchanged", "shared")
+        attempt = self.prepare()
+        candidate = Path(self.prepared(attempt)["worktree"])
+        dirty = self.write(candidate, "untracked", "keep")
+        self.land(attempt, error="dirty or has changed")
+        dirty.unlink()
+        self.git(candidate, "commit", "--allow-empty", "-qm", "other candidate")
+        self.land(attempt, error="dirty or has changed")
+        record.write_text(record.read_text() + "\n")
+        self.land(attempt, error="Run records changed")
+        attempt = self.prepare()
+        self.lock.mkdir(parents=True)
+        self.write(self.lock, "owner", "another Coordinator")
+        # A check can pass while another updater owns the lock. The lock gate
+        # still prevents this attempt from advancing main.
+        self.write(self.bin, "fixture-check", "#!/bin/sh\nexit 0\n")
+        self.land(attempt, error="Target lock is held")
+        self.assertEqual((self.lock / "owner").read_text(), "another Coordinator")
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), self.base)
+
+    def test_ignored_and_archive_conflicts_support_safe_retry(self):
+        attempt = self.prepare()
+        collision = self.write(self.primary, "new.ignored", "unrelated primary data")
+        self.land(attempt, error="would be overwritten")
+        self.assertEqual(collision.read_text(), "unrelated primary data")
+        collision.unlink()
+        local = self.write(self.project, "notes.ignored", "unrelated source data")
+        landed = self.land(attempt, error="Ignored files prevent removal")
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
+        self.assertEqual(local.read_text(), "unrelated source data")
+        local.unlink()
+        archived_run = self.write(self.archive, "run/run.json", "conflicting archive")
+        self.invoke("cleanup", attempt, error="Existing archive differs")
+        self.assertEqual(archived_run.read_text(), "conflicting archive")
+        self.assertTrue(self.project.exists())
+        shutil.move(archived_run.parent, self.area / "old-archive")
+        candidate = Path(self.prepared(attempt)["worktree"])
+        ignored = self.write(candidate, "notes.ignored", "unrelated candidate data")
+        self.invoke("cleanup", attempt, error="Ignored files prevent removal")
+        self.assertEqual(ignored.read_text(), "unrelated candidate data")
+        self.assertTrue(self.archived(attempt).is_file())
+        ignored.unlink()
+        branch = shlex.quote("refs/heads/" + BRANCH)
+        hook = self.write(self.area, "hooks/reference-transaction", f"""#!/bin/sh
+if [ "$1" = prepared ]; then
+    while read -r old new ref; do
+        if [ "$ref" = {branch} ]; then exit 1; fi
+    done
+fi
+exit 0
+""")
+        hook.chmod(0o755)
+        self.invoke("cleanup", self.archived(attempt), error="Git update-ref")
+        self.assertFalse(self.project.exists())
+        self.assertEqual(self.git(self.primary, "rev-parse", BRANCH), self.feature)
+        hook.unlink()
+        self.git(self.primary, "update-ref", "refs/heads/" + BRANCH, landed)
+        self.invoke("cleanup", self.archived(attempt), error="Feature branch moved")
+        self.assertEqual(self.git(self.primary, "rev-parse", BRANCH), landed)
+        self.git(self.primary, "update-ref", "refs/heads/" + BRANCH, self.feature)
+        self.invoke("cleanup", self.archived(attempt))
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
+
+
+if __name__ == "__main__":
+    unittest.main()

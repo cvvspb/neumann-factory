@@ -48,8 +48,10 @@ linear-history guard. Report the landing revision or blocker and retain the
 feature worktree.
 [Spec-only merge procedure](OPERATING_GUIDE.md#merge-accepted-specs-on-request)
 
-Keep the change active while its bounded runs are being verified. When the whole
-delivery is accepted, run `pnpm spec archive <name>` to sync the deltas into
-`openspec/specs/` and archive the change. Review the resulting diff and run
-`pnpm spec validate --all --strict`. Earlier handoffs can still be read at
-their recorded revisions.
+Keep the change active while its bounded runs are being verified. When the
+whole delivery is accepted, `tools/land.py prepare` syncs the deltas into
+`openspec/specs/` and archives the change in the detached candidate. For a
+manual delivery, use `pnpm spec archive <name>` there. Review the combined
+diff before running the required checks, including
+`pnpm spec validate --all --strict`. Earlier handoffs remain available at their
+recorded revisions. [Local delivery procedure](OPERATING_GUIDE.md#land-and-clean-up-your-feature)

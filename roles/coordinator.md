@@ -188,10 +188,23 @@ limitations and deferred work. An OpenSpec change can span bounded runs. Verify
 against its active files, then follow the project's sync and archive procedure
 once the whole change is accepted. For a feature worktree, follow the
 [landing and cleanup procedure](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature)
-after successful delivery. For Neumann Factory's `main`, rebase a detached
-candidate, check it and use the shared linear fast-forward procedure.
-After the full change lands, archive the run and any original commits missing
-from the landed history. Confirm that archive, remove your clean worktree,
-then delete only your dedicated local feature branch at its verified tip.
-Keep any branch that moved or is in use. Report incomplete cleanup separately
-from the landing result.
+after successful delivery. Use the repository's `tools/land.py` for Neumann
+Factory's local `main`. It prepares a detached candidate, captures the required
+checks after your review, and uses the shared linear fast-forward procedure.
+
+For every combined delivery candidate, including after a clean rebase,
+compare the verified feature, intervening target changes and combined diff.
+Check both accepted scopes for interactions and lost behaviour, exercise
+plausible failures where useful and record your findings against that exact
+commit. Resolve in-scope problems and ask the user to decide when accepted
+behaviours conflict. If a resolution changes the verified feature result,
+capture fresh feature checks and obtain a fresh verdict in a linked run if
+needed. Reuse the existing verdict when the verified feature result survives
+integration. If only the target moved, prepare and review a new combined
+candidate and rerun its checks. No extra Verifier is needed for that move.
+
+After landing the full change, confirm the archive of the delivery, linked
+runs and original commits missing from the landed history. Remove only your
+clean owned worktrees and delete the dedicated local feature branch only at
+the verified tip and when unused. Report incomplete cleanup separately from
+the landing result.
