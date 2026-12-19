@@ -171,7 +171,7 @@ the bundled driver's existing sandbox limited to Codex delivery roles. Set
 the Verifier to Codex explicitly when using a revision that ships a Claude
 Code default. The isolated driver uses native Codex for worker sessions. A
 Claude Code worker or trace retry outside the driver uses `dispatch` on
-Factory revisions with role-based access. If a Factory revision predates role
+Factory revisions that support the command. If a Factory revision predates role
 settings, unset the override-file variable to use its historical launch route.
 
 Repeat `--case` with case IDs or manifest paths in the order you want them

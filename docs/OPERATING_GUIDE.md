@@ -59,8 +59,9 @@ private record. To save a view, specify the artefact and destination, for
 example “Save just the export sequence in `docs/export.md`.”
 
 Take a proposed change to the Designer or an accepted one to the Coordinator.
-Open Explorer independently of delivery with read-only host access. Omit
-`--run`. No attachment or run is created.
+Open Explorer independently of delivery and omit `--run`. No attachment or
+run is created. The host controls tool access. Explorer keeps the investigation
+in chat unless you ask to save it.
 
 ## Review modules and interfaces
 
@@ -78,8 +79,8 @@ once the Factory's local `main` includes the role. The project pin stays intact.
 
 Apply `role_settings.architect` in the host or pass `argv` to the selected
 runtime. Use the returned `framework_revision` for the role and both skills.
-Start with read-only host access and omit `--run`. No project attachment or
-delivery run is needed.
+Omit `--run`. The host controls tool access. No project attachment or delivery
+run is needed.
 
 > Use roles/architect.md from Neumann Factory at [Factory path], revision
 > [framework_revision]. I'm using Codex with gpt-6.2-sol at high effort.
@@ -229,8 +230,8 @@ has gone stale, resolve it again and open a fresh Coordinator with it.
 
 Use the selected runtime's binary and the `argv` from the pre-launch output.
 This example sends the opening on standard input and retains each runtime's
-native session stream. Use the runtime's controls to apply the
-[Coordinator's access](#fresh-sessions-in-the-installed-runtime).
+native session stream. Use the runtime's controls for
+[tool access and permissions](#fresh-sessions-in-the-installed-runtime).
 
 ```sh
 python3 - "$SELECTION" "$PROJECT" "$OPENING" > "$LAUNCH_LOG" <<'PY'
@@ -926,21 +927,16 @@ session directly. Here `MODEL` and `EFFORT` come from the saved selection for
 the role being launched.
 
 ```sh
-codex exec --json -C "$PROJECT" --sandbox workspace-write \
-  --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" - < /path/to/fresh-builder-brief.txt
-codex exec --json -C "$PROJECT" --sandbox read-only \
-  --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" - < /path/to/fresh-review-brief.txt
+codex exec --json -C "$PROJECT" \
+  --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" - < /path/to/fresh-role-brief.txt
 ```
 
 Start a fresh session for each worker. A Coordinator can resume from the
 saved run files in a fresh or [existing chat](#already-open-coordinator).
 When opening a session manually, supply the same role and task pointers.
-Use the native host's controls to give Builder workspace development access,
-Designer access for spec work and agreed local Git operations, and Coordinator
-access for the run lifecycle, delegation, checks and authorised integration.
-Give Verifier and Observer read-only access to the project, relevant changes
-and saved evidence. Use read-only access by default for standalone Explorer
-and Architect. The host enforces its own permissions for native sessions.
+The native host controls the session's tools, permission modes and sandbox.
+Role instructions define the work each agent may do. If required access is
+unavailable, report what it blocks and continue independent work.
 
 Record the native session ID, requested settings and available runtime
 observations through `checkpoint --session-role ROLE --session-id ID` with
@@ -997,37 +993,21 @@ Use `--brief FILE` for an independent task. For example,
 in this dispatch with the review brief. The run retains its assignment and
 attempt.
 
-The selected role determines its tools automatically.
+Claude Code controls tool availability, permission modes and sandbox policy.
+Dispatch uses `--permission-prompts none` for unattended handling. The
+default `--safe-mode` startup and the explicit tracing integration startup
+apply regardless of role. Report unavailable access and its effect on the
+assignment to the Coordinator, then continue independent work.
 
-- Verifier and Observer receive Claude Code's `Read`, `Glob` and `Grep` in the
-  project, including direct reads of ignored run evidence from the paths in
-  the run record. The prompt points to a local `review.diff` with committed
-  changes from the run's starting commit to the dispatch HEAD and tracked
-  working-tree changes relative to that HEAD. The helper generates it with
-  Git's built-in diff. These roles have no shell, editing or MCP tools. The
-  Coordinator captures any additional authoritative checks.
-- Builder receives read, search, file editing and creation, and shell commands
-  for common local builds, tests and diagnostics. Designer can validate specs
-  and perform agreed local Git work. Coordinator can run the Factory helper,
-  delegate work, capture checks and perform authorised local integration.
-
-Claude Code applies its permission controls and any tighter host restrictions.
-For Verifier and Observer, `dontAsk` denies requests that would need approval.
-Project file reads need no blanket grant. Read ignored evidence by its exact
-path because searches can skip ignored files.
-
-For Builder, Designer and Coordinator, [Claude Code's auto mode](https://code.claude.com/docs/en/permission-modes)
-reviews commands without pre-approving a shell or a project-specific list of
-programs. Designer and Coordinator can also delegate through the Agent tool.
-If the host or model lacks auto mode, Claude Code can fall back to manual mode.
-These unattended dispatches deny calls that would require a prompt. Report any
-missing access, skills or evidence to the Coordinator.
-
-Permission checks do not sandbox a shell. Use a trusted checkout and the
-host's filesystem and network restrictions. The role instructions limit what
-the worker may do with the available tools. Only the Coordinator writes run
-state or integrates implementation changes. Dispatch grants no authority to publish
-or deploy.
+The Verifier and Observer prompts point to a local `review.diff` with
+committed changes from the run's starting commit to dispatch HEAD and tracked
+working-tree changes relative to that HEAD. The helper generates it with
+Git's built-in diff. Read ignored evidence by its recorded path because
+searches can skip those files. Verifier can use available tools for independent
+diagnostics while preserving the candidate, acceptance criteria, run state and
+evidence. Only the Coordinator writes run state, integrates implementation
+changes and captures authoritative checks. Missing mandatory evidence blocks
+a pass. Dispatch grants no authority to publish or deploy.
 
 Each fresh dispatch prints its `capture_directory` under
 `.agent/runs/<run-id>/artifacts/claude-<session-id>/`. It writes raw stdout and
@@ -1233,12 +1213,14 @@ non-destructive recovery. No model is simulated as a live review.
 
 ## Boundaries
 
-The coordinator invokes all state-changing helper commands, including checks.
-Builders and reviewers write isolated reports. The verifier inspects captured
-checks; when it needs another command, it asks the coordinator to capture it.
-Uncaptured test claims cannot satisfy completion. A checkout-wide lock serializes
-helper writes and run selection. The helper releases it before starting a
-worker or retrying a trace. Each checkout has one active run and one Builder.
+The Coordinator invokes all state-changing helper commands, including checks.
+Builders and reviewers write isolated reports. The Verifier can diagnose with
+available tools while preserving the candidate and shared evidence. For each
+additional check needed as evidence, the Verifier asks the Coordinator to
+capture it. Completion requires captured evidence. A checkout-wide lock
+serializes helper writes and run selection. The helper releases it before
+starting a worker or retrying a trace. Each checkout has one active run and
+one Builder.
 
 The coordinator commits only assignment files. Never automatically stage, reset,
 clean or stash unrelated work. Ignored test output is allowed; unignored output

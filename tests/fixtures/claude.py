@@ -19,35 +19,35 @@ dispatch, = map(json.loads, (capture / "events.jsonl").read_text().splitlines())
 assert dispatch["event"] == "worker_dispatched" and dispatch["claude_session_id"] == session
 assert dispatch["run_id"] == run_id
 assert prompt == (capture / "prompt.md").read_bytes()
-if os.environ.get("FACTORY_NATIVE_PLUGIN"):
-    assert sys.argv[sys.argv.index("--plugin-dir") + 1] == os.environ["FACTORY_NATIVE_PLUGIN"]
-    assert "--safe-mode" not in sys.argv and "--strict-mcp-config" in sys.argv
-    assert os.environ["TRACE_TO_LANGSMITH"] == "true" and os.environ["CC_LANGSMITH_PROJECT"] == "fixture"
-    assert os.environ["LANGSMITH_ENDPOINT"] == "https://eu.api.smith.langchain.com"
-    assert os.environ["LANGSMITH_PROFILE"] == "eu" and "LANGSMITH_API_KEY" not in os.environ
-if os.environ.get("FACTORY_REQUIRE_SAFE_MODE"):
-    assert "--safe-mode" in sys.argv and "--plugin-dir" not in sys.argv
-    assert os.environ.get("TRACE_TO_LANGSMITH") == "false"
+
 def option(field):
     return sys.argv[sys.argv.index(field) + 1] if field in sys.argv else None
 
-assert option("--permission-prompts") == "none"
-assert "--add-dir" not in sys.argv and "--dangerously-skip-permissions" not in sys.argv
-assert "--allow-dangerously-skip-permissions" not in sys.argv
-role = dispatch["worker_role"]
-tools = set(option("--tools").split(","))
-read_tools = {"Read", "Glob", "Grep"}
+
+flags = {argument.partition("=")[0] for argument in sys.argv[1:] if argument.startswith("--")}
+assert sys.argv.count("--permission-prompts") == 1 and option("--permission-prompts") == "none"
+assert flags.isdisjoint({
+    "--tools", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools",
+    "--permission-mode", "--chrome", "--no-chrome", "--add-dir",
+    "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions",
+})
+native_plugin = os.environ.get("FACTORY_NATIVE_PLUGIN")
+if native_plugin:
+    assert option("--plugin-dir") == native_plugin and option("--setting-sources") == ""
+    assert "--safe-mode" not in flags and sys.argv.count("--strict-mcp-config") == 1
+    assert sys.argv.count("--mcp-config") == 1 and json.loads(option("--mcp-config")) == {"mcpServers": {}}
+    assert os.environ["TRACE_TO_LANGSMITH"] == "true" and os.environ["CC_LANGSMITH_PROJECT"] == "fixture"
+    assert os.environ["LANGSMITH_ENDPOINT"] == "https://eu.api.smith.langchain.com"
+    assert os.environ["LANGSMITH_PROFILE"] == "eu" and "LANGSMITH_API_KEY" not in os.environ
+else:
+    assert sys.argv.count("--safe-mode") == 1
+    assert flags.isdisjoint({"--plugin-dir", "--setting-sources", "--strict-mcp-config", "--mcp-config"})
+    assert os.environ.get("TRACE_TO_LANGSMITH") == "false"
+
 review_path = capture / "review.diff"
-if role in {"verifier", "observer"}:
-    assert tools == read_tools and option("--permission-mode") == "dontAsk"
-    assert "--allowedTools" not in sys.argv and option("--disallowedTools") == "mcp__*"
-    assert "--no-chrome" in sys.argv and sys.argv.count("--strict-mcp-config") == 1
-    assert json.loads(option("--mcp-config")) == {"mcpServers": {}}
+if dispatch["worker_role"] in {"verifier", "observer"}:
     assert review_path.is_file() and str(review_path.resolve()).encode() in prompt
 else:
-    assert tools == read_tools | {"Edit", "Write", "Bash"} | ({"Agent"} if role in {"coordinator", "designer"} else set())
-    assert option("--permission-mode") == "auto"
-    assert "--allowedTools" not in sys.argv and "--allowed-tools" not in sys.argv
     assert not review_path.exists()
 
 for field in ("model", "effort"):

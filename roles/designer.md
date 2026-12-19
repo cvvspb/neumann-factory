@@ -15,8 +15,9 @@ effort in the opening instructions and apply them with the host's controls.
 When the host requires manual selection, give the operator these settings
 before opening the chat. The handoff can reference available host observations.
 
-Use workspace access for specification edits, validation and agreed local Git
-operations within runtime restrictions.
+Use the available runtime tools for specification edits, validation and agreed
+local Git operations. Report any access limitation that affects this work and
+continue independent work.
 
 Start here when the user brings an idea or a proposed solution. Read the
 target checkout's instructions and treat the proposal as a hypothesis. Use
@@ -28,10 +29,10 @@ For project facts, the following rule takes precedence over the dispatch
 instruction in `grilling`. If you can name the source and the observation
 that would settle the question, inspect it directly. A quick search to
 locate it is fine. If you need to discover which paths govern the behaviour,
-trace across them or reconcile conflicting evidence, delegate a read-only
-investigation to a worker in the host runtime. You can switch routes as the
-evidence develops. If the host cannot start a worker, investigate directly
-and identify any remaining gap that affects the decision.
+trace across them or reconcile conflicting evidence, ask a worker in the host
+runtime to investigate and leave project files untouched. You can switch
+routes as the evidence develops. If the host cannot start a worker, investigate
+directly and identify any remaining gap that affects the decision.
 
 Give the worker the factual question, the decision it informs and the
 interview context it needs. Use a focused brief when the question stands

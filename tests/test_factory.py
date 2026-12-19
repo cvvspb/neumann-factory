@@ -1837,9 +1837,14 @@ class FactoryTests(unittest.TestCase):
                      for item in self.state()["inputs"]
                      if item["role"] == "framework" and item["source"].startswith("roles/")}
 
+        settings = self.state()["role_settings"]
+
         def prompt(role, *args):
-            record = json.loads(self.dispatch("--local-only", *args, expected=0, helper=helper).stdout)
+            with patch.dict(os.environ, {"FACTORY_EXPECTED_MODEL": settings[role]["model"],
+                                         "FACTORY_EXPECTED_EFFORT": settings[role]["effort"]}):
+                record = json.loads(self.dispatch("--local-only", *args, expected=0, helper=helper).stdout)
             self.assertEqual(record["worker_role"], role)
+            self.assertEqual(record["requested"], {key: settings[role][key] for key in ("runtime", "model", "effort")})
             supplied = (Path(record["capture_directory"]) / record["prompt"]).read_bytes()
             self.assertIn(b"Accepted project inputs: requirements.md, AGENTS.md", supplied)
             self.assertIn(f"Factory role: {role}\n".encode(), supplied)
@@ -1879,6 +1884,7 @@ class FactoryTests(unittest.TestCase):
             next_assignment.write_text("Update the help text.")
             self.cp("--new-assignment", str(next_assignment))
             fresh = prompt("builder")
+            self.assertEqual(fresh, prompt("builder", "--role", "builder"))
             self.assertTrue(fresh.endswith(next_assignment.read_bytes()))
             self.assertNotIn(b"release/check/", fresh)
             self.assertNotIn(b"perf/trace/", fresh)
@@ -2342,7 +2348,7 @@ class FactoryTests(unittest.TestCase):
         append("event_msg", type="task_started", turn_id=turn)
         env = {"PATH": str(self.area), "TRACE_FIXTURE_PROJECT": str(self.root), "CODEX_THREAD_ID": chat,
                "CODEX_SESSION_ID": root_session, "CODEX_HOME": str(home),
-               "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}
+               "FACTORY_FIXTURE_EXIT": "17"}
         builder = {"runtime": "claude-code", "model": "requested-alias", "effort": "high"}
         with patch.dict(os.environ, env):
             self.create_run(*self.start_settings({"builder": builder}))
@@ -2397,7 +2403,7 @@ class FactoryTests(unittest.TestCase):
         git(self.root, "config", "--local", key, str(self.area / "missing-plugin"))
         self.start()
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "17",
-               "TRACE_FIXTURE_PROJECT": str(self.root), "FACTORY_REQUIRE_SAFE_MODE": "1"}
+               "TRACE_FIXTURE_PROJECT": str(self.root)}
         with patch.dict(os.environ, env):
             missing = self.dispatch(expected=17)
             self.assertIn("missing-plugin", missing.stderr)
@@ -2437,7 +2443,7 @@ class FactoryTests(unittest.TestCase):
                            ("langsmithCodexNesting", "true"), ("tracingPlugin", "off")):
             git(self.root, "config", "--local", "neumannFactory." + key, value)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
-                                     "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}):
+                                     "FACTORY_FIXTURE_EXIT": "17"}):
             self.cp("--next", "Verify with tracing disabled")
             result = self.dispatch(expected=17)
             self.assertIn("verifier Claude Code with model claude-opus-5-5 and effort high", result.stderr)
@@ -2457,7 +2463,7 @@ class FactoryTests(unittest.TestCase):
         self.start()
         self.fixture_executable("claude")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
-                                     "FACTORY_FIXTURE_EXIT": "17", "FACTORY_REQUIRE_SAFE_MODE": "1"}):
+                                     "FACTORY_FIXTURE_EXIT": "17"}):
             result = self.dispatch("--langsmith-native-plugin", str(self.area / "missing-native"),
                                    "--langsmith-eu-project", "fixture", "--langsmith-profile", "eu", expected=17)
         self.assertIn("LangSmith tracing", result.stderr)
@@ -2472,7 +2478,7 @@ class FactoryTests(unittest.TestCase):
         helper = self.copy_helper(broken)
         git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
-                                     "FACTORY_REQUIRE_SAFE_MODE": "1", "FACTORY_FIXTURE_EXIT": "17"}):
+                                     "FACTORY_FIXTURE_EXIT": "17"}):
             result = self.dispatch(expected=17, helper=helper)
         self.assertIn("LangSmith tracing unavailable", result.stderr)
         self.assertEqual(json.loads(result.stdout)["exit_status"], 17)

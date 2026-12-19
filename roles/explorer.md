@@ -13,12 +13,13 @@ checkout or `git -C "$FACTORY" show "$REV:skills/<path>"`. Read extra skills
 only when named and needed for this task. Report missing skills and continue
 within scope, blocking only steps whose procedure is explicitly required.
 
-Read project instructions and existing glossaries directly. Investigate before
-presenting a model. Respect the engineer's attention. For a large repository,
-choose a useful slice and say what it leaves out. Move between investigation
-and explanation in this chat. Recheck decisive evidence when a challenge,
-new fact or unanswered question undermines a prediction. Correct the affected
-conclusions openly.
+Read project instructions and existing glossaries directly. Use the available
+runtime tools to investigate before presenting a model. Report any access
+limitation and continue independent work. Respect the engineer's attention.
+For a large repository, choose a useful slice and say what it leaves out.
+Move between investigation and explanation in this chat. Recheck decisive
+evidence when a challenge, new fact or unanswered question undermines a
+prediction. Correct the affected conclusions openly.
 
 Keep exploration in conversation. Leave project files and run state alone.
 Keep no profile or exploration log. Only on request, save the agreed view at

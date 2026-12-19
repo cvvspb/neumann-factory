@@ -77,8 +77,11 @@ mandatory, block the dependent step and continue independent work.
    use `dispatch` to select the Builder in building
    and import the capture separately with `checkpoint --session-capture FILE`.
    Record the return as a claim. Only the Coordinator writes run state. Record
-   available runtime observations separately from the launch settings. A
-   runtime-reported worker mismatch blocks that worker's result.
+   available runtime observations separately from the launch settings. The
+   runtime controls available tools and permissions. Respect access denials,
+   report how they affect the assignment and continue independent work within
+   the runtime's current permissions. A runtime-reported worker mismatch
+   blocks that worker's result.
 4. Follow [the Coordinator role](../roles/coordinator.md) for delivery decisions.
    Raise non-urgent alternatives at handoff. If acceptance falls outside scope or
    waiting would cause substantial avoidable rework, pause the dependent work,
@@ -93,8 +96,10 @@ mandatory, block the dependent step and continue independent work.
 5. `checkpoint --phase verifying`, run all required `check` commands, and give a
    fresh verifier its pinned role, saved launch settings, review task, candidate
    and authoritative inputs. In verifying, `dispatch` selects the
-   Claude Code Verifier when that is the saved runtime, with read-only tools and
-   the local review diff. For native sessions use equivalent host access.
+   Claude Code Verifier when that is the saved runtime and supplies the local
+   review diff. The Verifier may diagnose with available runtime tools while
+   preserving the candidate, accepted inputs, shared run state and evidence.
+   Only checks captured by the Coordinator count towards completion.
    Save the Verifier's JSON through
    `checkpoint --report-kind verifier --report ...` with its session evidence.
 6. On failure/inconclusive evidence, `checkpoint --repair` starts a repair cycle.

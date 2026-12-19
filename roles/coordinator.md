@@ -68,11 +68,11 @@ Omit `--role` to select Builder in building or Verifier in verifying.
 For a fresh dispatch from a blocked run, name the delivery role explicitly.
 The helper records the current unambiguous Coordinator thread and any
 available active turn automatically.
-For the Verifier, use `--role verifier` with a focused review brief. The
-command gives Verifier and Observer read-only tools and a local Git diff. For
-native sessions, select equivalent read-only access through the host. When
-working as a dispatched Coordinator, use the available shell and delegation
-tools for the agreed lifecycle and integration steps within host restrictions.
+For the Verifier, use `--role verifier` with a focused review brief. Dispatch
+supplies a local Git diff to Verifier and Observer. The runtime controls
+tool availability and permissions for every session. Use available tools for
+the agreed lifecycle and integration steps. If required access is unavailable,
+record the limitation and continue independent work.
 Import the completed `invocation.json` in a separate
 `checkpoint --session-capture FILE`. For host launches, record
 runtime evidence with `checkpoint --session-role ROLE` and available observation

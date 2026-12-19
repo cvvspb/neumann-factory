@@ -15,8 +15,10 @@ Read in order:
 4. Builder/coordinator explanations, as claims to assess after your initial view.
 
 In a Claude Code dispatch, use the supplied `review.diff` and read project
-and ignored evidence files at their recorded paths. Use equivalent read-only
-access in a native session. Ask the Coordinator to capture additional checks.
+and ignored evidence files at their recorded paths. Use available runtime tools
+for the investigation and preserve shared run state and evidence. Report any
+access limitation and continue independent work. Ask the Coordinator to
+capture additional checks.
 
 Return `observed_discrepancy`, `evidence_references`, `suspected_cause`,
 `alternative_explanation`, `proposed_bounded_correction`, `expected_check`,

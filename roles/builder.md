@@ -11,9 +11,10 @@ canonical requirements. Implement only that assignment. Preserve unrelated work;
 do not weaken accepted behaviour or tests, modify shared run state, publish or
 deploy. Put any execution notes in your assigned ignored artifact location.
 
-Use workspace edits and local builds, tests or diagnostics within runtime
-restrictions. Report what you observed so the Coordinator can capture the
-required checks separately.
+Use the available runtime tools for workspace edits and local builds, tests or
+diagnostics. If the runtime denies required access, report the limitation and
+continue independent work. Report what you observed so the Coordinator can
+capture the required checks separately.
 
 Return changes, checks actually executed, unresolved issues, requirement
 references and the next useful action. Identify runtime/model/session only when

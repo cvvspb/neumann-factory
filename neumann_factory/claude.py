@@ -18,7 +18,7 @@ BUILT_IN_TOOLS = {
     "Agent", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Skill",
     "Task", "TodoWrite", "WebFetch", "WebSearch", "Write",
 }
-READ_ONLY_ROLES = {"verifier", "observer"}
+REVIEW_ROLES = {"verifier", "observer"}
 
 
 def write_event(output, identity, event, timestamp, **details):
@@ -296,21 +296,10 @@ def _require_subscription(project, env, description):
     )
 
 
-def _build_worker_command(role_name, role_settings, session_id):
-    enabled_tools = ["Read", "Glob", "Grep"]
-    if role_name in READ_ONLY_ROLES:
-        permission_rules = ["--permission-mode", "dontAsk", "--disallowedTools", "mcp__*", "--no-chrome"]
-    else:
-        enabled_tools.extend(["Edit", "Write", "Bash"])
-        if role_name in {"designer", "coordinator"}:
-            enabled_tools.append("Agent")
-        # Let Claude assess the actual command. Prefix approvals like npm run *
-        # would also approve release scripts and miss other project toolchains.
-        permission_rules = ["--permission-mode", "auto"]
+def _build_worker_command(role_settings, session_id):
     command = [
         "claude", "-p", "--verbose", "--output-format", "stream-json",
-        "--session-id", session_id, "--tools", ",".join(enabled_tools),
-        "--permission-prompts", "none", *permission_rules,
+        "--session-id", session_id, "--permission-prompts", "none",
     ]
     if role_settings:
         command.extend(build_runtime_arguments(role_settings))
@@ -375,9 +364,8 @@ def capture(project, run, args, *, role_name, role_settings, prompt, identity, s
     if role_settings:
         description += f" with model {role_settings['model']} and effort {role_settings['effort']}"
     _require_subscription(project, env, description)
-    command = _build_worker_command(role_name, role_settings, session_id)
-    read_only = role_name in READ_ONLY_ROLES
-    review_diff = _review_diff(project, starting_commit) if read_only else None
+    command = _build_worker_command(role_settings, session_id)
+    review_diff = _review_diff(project, starting_commit) if role_name in REVIEW_ROLES else None
 
     directory.parent.mkdir(exist_ok=True)
     directory.mkdir()
@@ -403,7 +391,7 @@ def capture(project, run, args, *, role_name, role_settings, prompt, identity, s
     }
     if role_settings:
         record["requested"] = get_requested_settings(role_settings)
-    if read_only:
+    if review_diff is not None:
         review_path = directory / "review.diff"
         atomic(review_path, review_diff)
         prompt = f"Git changes captured at dispatch: {review_path}\n\n".encode() + prompt
@@ -420,8 +408,6 @@ def capture(project, run, args, *, role_name, role_settings, prompt, identity, s
         except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired, Refused) as error:
             print(f"LangSmith tracing unavailable for this dispatch: {error}", file=sys.stderr)
             plugin = None
-    if read_only and "--strict-mcp-config" not in native_options:
-        command.extend(["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'])
     command.extend(native_options)
     atomic(manifest, json.dumps(record, indent=2).encode() + b"\n")
     with (directory / record["events"]).open("x", encoding="utf-8") as events:

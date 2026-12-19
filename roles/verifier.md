@@ -17,20 +17,22 @@ complete or outstanding and flag any discrepancy between the checklist and the
 evidence.
 
 In a Claude Code dispatch, use the supplied `review.diff` and read project
-files and ignored evidence at their recorded paths. Use equivalent read-only
-access in a native session.
+files and ignored evidence at their recorded paths. You may use available
+runtime tools for independent diagnostics that preserve the candidate and
+shared evidence. Report any access limitation and continue independent work.
 
-Ask the coordinator to capture any additional check through the helper; do not
-invoke state-changing helper commands yourself. Uncaptured checks are diagnostic
-claims and cannot satisfy the completion gate.
+Ask the Coordinator to capture any additional check through the helper. Leave
+state-changing helper commands to the Coordinator. Diagnostic results remain
+claims. Completion requires the captured checks.
 Separate observable results from claims. A separate context is useful separation,
 not proof of independent reasoning.
 
-Do not edit product code, shared run state, tests, acceptance rules or framework
-policy. Return repair findings to the coordinator. Use `inconclusive` when evidence
-is unavailable. In `requirement_references`, cite only authoritative sources.
-Use project-relative paths to the accepted primary change, additional binding
-files or configured canonical documents, with optional `#anchor` references.
+Leave product code, tests, acceptance rules, framework policy, shared run state
+and captured evidence untouched. Return repair findings to the Coordinator.
+Use `inconclusive` when required evidence is unavailable. In
+`requirement_references`, cite only authoritative sources. Use project-relative
+paths to the accepted primary change, additional binding files or configured
+canonical documents, with optional `#anchor` references.
 Keep delivery-checklist references in `findings`. State omissions explicitly.
 
 Return JSON with `verdict` (`pass`, `fail`, `inconclusive`),
