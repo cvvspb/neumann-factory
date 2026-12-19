@@ -152,9 +152,7 @@ class TargetChecks:
         self.thread.join(timeout=10)
 
 
-def options(args, checks):
-    scratch = args.attempt_root / "scratch"
-    scratch.mkdir(exist_ok=True)
+def options(args, checks, scratch):
     filesystem = {
         ":root": "deny", ":minimal": "read", ":slash_tmp": "deny", ":tmpdir": "deny",
         "/opt/homebrew": "read", str(args.workspace): "write", str(scratch): "write",
@@ -209,10 +207,11 @@ def caller_role_overrides(settings):
     return overrides
 
 
-def factory_launch(args, checks, overrides, model, effort):
+def factory_launch(args, checks, overrides, model, effort, scratch):
     """Resolve the selected Factory revision before opening the Codex Coordinator."""
     helper = [sys.executable, str(args.factory / "neumann-factory"), "--project", str(args.workspace)]
-    help_text = subprocess.check_output([*helper, "--help"], text=True, timeout=10)
+    env = os.environ | {"HOME": str(scratch)}
+    help_text = subprocess.check_output([*helper, "--help"], text=True, timeout=10, env=env)
     if not re.search(r"\brole-settings\b", help_text):
         if os.environ.get(ROLE_OVERRIDES_ENV):
             raise RuntimeError(f"{ROLE_OVERRIDES_ENV} requires a Factory revision with role settings.")
@@ -232,7 +231,7 @@ def factory_launch(args, checks, overrides, model, effort):
     selection_path = checks.root / "role-selection.json"
     result = subprocess.run(
         [*helper, "role-settings", "--role", "coordinator", "--overrides", str(overrides_path)],
-        capture_output=True, text=True, timeout=15, check=False,
+        capture_output=True, text=True, timeout=15, check=False, env=env,
     )
     if result.returncode:
         raise RuntimeError("Could not resolve Factory role settings: " + result.stderr.strip())
@@ -466,16 +465,18 @@ def run(args):
         if not os.environ.get(name):
             raise RuntimeError(f"Missing {name}; start this driver through delivery.py.")
     checks = TargetChecks(args)
+    scratch = args.attempt_root / "scratch"
+    scratch.mkdir(exist_ok=True)
     launch = None
     if not args.preflight and (settings or args.factory):
         overrides = caller_role_overrides(settings)
         if args.factory:
-            launch = factory_launch(args, checks, overrides, model, effort)
+            launch = factory_launch(args, checks, overrides, model, effort, scratch)
     if launch:
         selection = launch[0]["role_settings"]["coordinator"]
         metadata.update(requested_model=selection["model"], requested_effort=selection["effort"])
         json_write(args.result, metadata)
-    config = options(args, checks)
+    config = options(args, checks, scratch)
     isolation_probe(args, config, codex)
     probe = nonce = None
     if args.probe_config:
@@ -505,6 +506,11 @@ def run(args):
     env.pop("CODEX_THREAD_ID", None)
     env.pop(SETTINGS_ENV, None)
     env.pop(ROLE_OVERRIDES_ENV, None)
+    if args.factory:
+        # Keep Factory startup in the same home as lookup and sandboxed commands.
+        # Codex itself still needs its sign-in outside the solver's writable scratch.
+        env["HOME"] = str(scratch)
+        env["CODEX_HOME"] = env.get("CODEX_HOME") or str(Path.home() / ".codex")
     if settings:
         runtime_options, home = private_runtime(args, settings)
         cmd.extend(runtime_options)

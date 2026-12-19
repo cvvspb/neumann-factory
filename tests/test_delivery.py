@@ -380,6 +380,11 @@ else:
                     self.assertLess(result["elapsed_seconds"], budget)
 
     def make_factory_fixture(self, *, scored=False):
+        host = self.root / "home"
+        self.write(".config/neumann-factory/role-defaults.json", b"invalid host preferences", root=host)
+        isolated = patch.dict(os.environ, HOME=str(host))
+        isolated.start()
+        self.addCleanup(isolated.stop)
         source = Path(__file__).resolve().parents[1]
         factory_repo = self.root / "framework-source"
         factory_repo.mkdir()
@@ -397,6 +402,7 @@ else:
 
     def test_bundled_driver_passes_native_and_saved_factory_role_overrides(self):
         factory_repo, revision = self.make_factory_fixture()
+        self.write("home/.codex/auth.json", b"fixture sign-in", root=self.root)
         brief = self.repo / "accepted.md"
         brief.write_text("fixture accepted brief\n")
         self.commit("accepted")
@@ -424,10 +430,14 @@ else:
             if sys.argv[1:] == ["--version"]:
                 print("fixture Codex")
             elif sys.argv[1] == "sandbox":
+                assert str(Path.home() / ".codex/auth.json") in sys.argv
                 print("fixture isolation preflight")
             else:
                 root = Path(option("--output-last-message")).parent
                 (root / "codex-launched").touch()
+                assert Path.home() == root / "scratch"
+                assert "HOME=" + json.dumps(str(Path.home())) in " ".join(sys.argv)
+                assert (Path(os.environ["CODEX_HOME"]) / "auth.json").read_bytes() == b"fixture sign-in"
                 assert option("--model") == "gpt-6-luna"
                 assert 'model_reasoning_effort="medium"' in sys.argv
                 assert 'permissions.pilot.network.enabled=false' in sys.argv
@@ -464,7 +474,7 @@ else:
         codex.chmod(0o700)
         env = dict(os.environ, PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}")
         env.update({resources.BATCH_ENV: "b" * 32, resources.PUBLIC_CHECK_ENV: str(check)})
-        for key in ("NEUMANN_EVAL_MODEL", "NEUMANN_EVAL_EFFORT", "NEUMANN_EVAL_ROLE_OVERRIDES_FILE"):
+        for key in ("CODEX_HOME", "NEUMANN_EVAL_MODEL", "NEUMANN_EVAL_EFFORT", "NEUMANN_EVAL_ROLE_OVERRIDES_FILE"):
             env.pop(key, None)
 
         def driver(mode, extra_env):
@@ -514,6 +524,7 @@ else:
 
     def test_bundled_scored_driver_pins_roles_and_preserves_mismatched_grade(self):
         factory_repo, revision = self.make_factory_fixture(scored=True)
+        self.write("fixture-codex-home/auth.json", b"fixture sign-in", root=self.root)
         case = SimpleNamespace(
             scored=True, target=self.pin, manifest={"case": "fixture"}, image_pin="fixture-img",
             platform="fixture", public_check=b'{"argv": ["fake-check"]}', private_paths=[],
@@ -546,6 +557,9 @@ else:
             assert "NEUMANN_EVAL_FROZEN_SETTINGS" not in os.environ
             assert "NEUMANN_EVAL_ROLE_OVERRIDES_FILE" not in os.environ
             home = Path(os.environ["CODEX_HOME"])
+            assert home == Path(option("--output-last-message")).parent / "private-runtime"
+            assert Path.home() == home.parent / "scratch"
+            assert (home / "auth.json").read_bytes() == b"fixture sign-in"
             for role in ("builder", "verifier", "observer"):
                 config = home / (role + ".toml")
                 assert "agents." + role + ".config_file=" + json.dumps(str(config)) in sys.argv

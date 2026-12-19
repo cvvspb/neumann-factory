@@ -141,29 +141,30 @@ with `{"roles":{"architect":{"effort":"medium"}}}` in that file. This changes
 only that launch. Each standalone role requires explicit selection with
 `--role`. Coordinator preflight and saved runs keep the original five roles.
 
-An installation file or the optional `roles` object in `.agent/project.json`
-can provide only the roles and fields you need. Each project or installation
-role entry identifies its runtime.
+To use personal defaults across Factory clones, save a JSON file at
+`~/.config/neumann-factory/role-defaults.json`. If you previously registered
+a file in a Factory checkout, place its contents here. The Factory ignores
+the former Git setting. This example changes only the Builder's model.
 
 ```json
 {"roles":{"builder":{"runtime":"codex","model":"gpt-6-luna"}}}
 ```
 
-Set or remove the installation file's absolute path in the Factory checkout's
-local Git configuration.
+Each fresh lookup and new run reads that file if present. A missing file
+leaves the shipped settings available. If the file is unreadable or invalid,
+the helper identifies it and stops before launch. Editing or removing it
+leaves saved runs unchanged.
 
-```sh
-git -C "$FACTORY" config --local neumannFactory.roleDefaultsFile \
-  "$HOME/.config/neumann-factory/role-defaults.json"
-git -C "$FACTORY" config --local --unset neumannFactory.roleDefaultsFile
-```
+The optional `roles` object in `.agent/project.json` uses the same format.
+Include only the roles you want to customise. Each project or user entry
+must name a runtime. A caller override file can set just a model or effort,
+for example `{"roles":{"builder":{"effort":"medium"}}}`.
 
-A caller override file uses the same shape and can set a single model or
-effort, for example `{"roles":{"builder":{"effort":"medium"}}}`. The highest
-applicable source wins in this order: caller, project, installation, shipped.
-Fields inherit only from entries for the selected runtime. When switching a
-runtime, give the caller override a concrete model ID and any required effort
-that its runtime cannot inherit.
+For each field, `role-settings` checks `caller` first, followed by `project`,
+`user` and `shipped`. The `sources` object records which layer supplied each
+field. Fields inherit only from entries for the selected runtime. When
+switching a runtime, give the caller override a concrete model ID and any
+required effort that its runtime cannot inherit.
 
 Resolve a Designer or Coordinator from the project worktree before opening
 the chat. When using an override file, set `OVERRIDES` to its absolute path.
@@ -345,7 +346,7 @@ that govern the project and the checks that verify a change. Start from
   `cwd` or a positive, finite `timeout_seconds`. Check results record the
   effective settings. Implicit defaults stay out of the project file.
 - Optional [role settings](#choose-role-settings-before-launch) override
-  installation and shipped defaults. The optional `repair_limit` allows zero
+  user and shipped defaults. The optional `repair_limit` allows zero
   to four repairs per assignment and defaults to two.
 
 Set `FACTORY` to the absolute path of the Factory checkout.
@@ -830,7 +831,7 @@ For each dispatch, read the role's selected `runtime`, `model` and `effort` in
 `run.json`. The read-only `role-settings --run RUN --role ROLE` returns these
 settings, their sources and the arguments for the selected role's native CLI.
 Run settings follow the run through fresh sessions, assignment changes and
-repairs. Project and installation edits affect future runs. Project attachment
+repairs. Edits to project and user defaults affect future runs. Project attachment
 drift still requires reconciliation. An earlier run with no saved role settings
 uses its existing launch behaviour.
 
@@ -1109,7 +1110,8 @@ cd "$FACTORY"
 python3 -m unittest discover -s tests -v
 ```
 
-Tests use temporary local Git repositories with explicit identities. They cover
+Tests use temporary local Git repositories with explicit identities and
+isolated home directories for Factory role settings. They cover
 attachment/isolation, pause/resume, drift, stale/altered/missing evidence, dirty
 checks, real interruption, timeouts with descendant cleanup, repair bounds and
 non-destructive recovery. No model is simulated as a live review.

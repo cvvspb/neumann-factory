@@ -58,6 +58,12 @@ class FactoryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="factory-risk-")
         self.addCleanup(self.temp.cleanup)
         self.area = Path(self.temp.name)
+        home = self.area / "home"
+        home.mkdir()
+        isolated = patch.dict(os.environ, HOME=str(home))
+        isolated.start()
+        self.addCleanup(isolated.stop)
+        self.user_defaults = home / ".config/neumann-factory/role-defaults.json"
         self.root = self.area / "project"
         make_repo(self.root)
         (self.root / "requirements.md").write_text("R1: a bounded verified change.\n")
@@ -115,6 +121,7 @@ class FactoryTests(unittest.TestCase):
 
     def role_file(self, roles, name="role-overrides.json"):
         path = self.area / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"roles": roles}))
         return str(path)
 
@@ -150,12 +157,10 @@ class FactoryTests(unittest.TestCase):
         verifier = self.call("role-settings", "--role", "verifier")
         self.assertEqual(verifier["argv"], ["--model", "claude-opus-5-5", "--effort", "high"])
         self.assertEqual(shipped["verifier"]["runtime"], "claude-code")
-        self.framework = shutil.copytree(self.framework, self.area / "installation")
-        installation = self.role_file({
+        self.role_file({
             "builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "xhigh"},
             "coordinator": {"runtime": "codex", "effort": "medium"},
-        }, "installation.json")
-        git(self.framework, "config", "--local", "neumannFactory.roleDefaultsFile", installation)
+        }, self.user_defaults)
         self.assertEqual(self.call("role-settings")["role_settings"]["builder"]["effort"], "xhigh")
         self.project_roles({
             "builder": {"runtime": "codex", "model": "gpt-6-luna"},
@@ -173,9 +178,9 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(saved["verifier"]["model"], "claude-sonnet-5")
         self.assertEqual(saved["verifier"]["sources"]["model"], "project")
         self.assertEqual(saved["coordinator"]["effort"], "medium")
-        self.assertEqual(saved["coordinator"]["sources"]["effort"], "installation")
+        self.assertEqual(saved["coordinator"]["sources"]["effort"], "user")
         self.assertEqual(saved["designer"], shipped["designer"])
-        git(self.framework, "config", "--local", "--unset", "neumannFactory.roleDefaultsFile")
+        self.user_defaults.unlink()
         effort = self.role_file({"builder": {"effort": "medium"}, "verifier": {
             "runtime": "codex", "model": "gpt-6.2-sol", "effort": "high",
         }})
@@ -198,19 +203,70 @@ class FactoryTests(unittest.TestCase):
                 result = self.call("role-settings", "--overrides", override, expected=2)
                 self.assertIn("builder", result.stderr)
                 self.assertIn(message, result.stderr)
-        self.framework = shutil.copytree(self.framework, self.area / "installation")
-        key = "neumannFactory.roleDefaultsFile"
-        for path, message in (("relative.json", "absolute JSON path"),
-                              (str(self.area / "missing.json"), "Cannot load"),
-                              (self.role_file({"builder": {"effort": "low"}}), ".builder.runtime is required")):
-            git(self.framework, "config", "--local", key, path)
-            refused = self.call("role-settings", expected=2)
-            self.assertIn(key, refused.stderr)
-            self.assertIn(message, refused.stderr)
-        git(self.framework, "config", "--local", "--unset", key)
         self.project_roles({"builder": {"model": "gpt-6-luna"}})
         self.assertIn(".builder.runtime is required", self.call("role-settings", expected=2).stderr)
         self.assertFalse(self.directory.exists())
+
+    def test_user_defaults_follow_the_user_across_clones_and_freeze_at_start(self):
+        clone = self.area / "another-factory"
+        git(self.area, "clone", "--quiet", "--no-local", self.framework, clone)
+        git(clone, "config", "--local", "neumannFactory.roleDefaultsFile", "obsolete.json")
+        shipped = self.call("role-settings")
+        self.assertFalse(self.user_defaults.parent.exists())
+        self.role_file({"builder": {"runtime": "codex", "effort": "medium"}}, self.user_defaults)
+        first = self.call("role-settings")
+        self.assertEqual(first["role_settings"]["builder"], {
+            "runtime": "codex", "model": "gpt-6.2-sol", "effort": "medium",
+            "sources": {"runtime": "user", "model": "shipped", "effort": "user"},
+        })
+        self.framework = clone
+        self.assertEqual(self.call("role-settings"), first)
+        self.start()
+        self.assertEqual(self.state()["role_settings"], first["role_settings"])
+
+        self.role_file({"builder": {"runtime": "codex", "effort": "low"}}, self.user_defaults)
+        updated = self.call("role-settings")
+        self.assertEqual(updated["role_settings"]["builder"]["effort"], "low")
+        self.assertEqual(self.call("role-settings", "--run", "risk"), first)
+        self.cp("--phase", "cancelled", "--next", "Start with updated preferences")
+        self.call("start", "--run", "next", "--change", "requirements.md",
+                  "--assignment", str(self.assignment), "--next", "Build R1")
+        self.user_defaults.unlink()
+        self.assertEqual(self.call("role-settings"), shipped)
+        self.assertEqual(self.call("role-settings", "--run", "next"), updated)
+        self.user_defaults.write_text("{")
+        self.assertEqual(self.call("role-settings", "--run", "next"), updated)
+        self.assertFalse(self.call("resume", "--run", "next")["mismatches"])
+
+    def test_invalid_user_defaults_identify_the_file_before_lookup_or_start(self):
+        begin = ("start", "--run", "risk", "--change", "requirements.md",
+                 "--assignment", str(self.assignment), "--next", "Build R1")
+
+        def refused(message):
+            for command in (("role-settings",), begin):
+                result = self.call(*command, expected=2)
+                self.assertIn(str(self.user_defaults), result.stderr)
+                self.assertIn(message, result.stderr)
+            self.assertFalse(self.directory.exists())
+
+        self.user_defaults.mkdir(parents=True)
+        refused("Cannot load")
+        self.user_defaults.rmdir()
+        self.user_defaults.symlink_to(self.area / "missing")
+        refused("Cannot load")
+        self.user_defaults.unlink()
+        self.user_defaults.write_text("{")
+        refused("Cannot load")
+        self.role_file({"builder": {"effort": "low"}}, self.user_defaults)
+        refused(".builder.runtime is required")
+        self.role_file({"builder": {"runtime": "claude-code"}}, self.user_defaults)
+        refused("supply an explicit model")
+        self.role_file({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5"}}, self.user_defaults)
+        refused("supply an explicit effort")
+        override = self.role_file({"builder": {"effort": "high"}})
+        self.start("--role-overrides", override)
+        self.assertEqual(self.state()["role_settings"]["builder"]["sources"],
+                         {"runtime": "user", "model": "user", "effort": "caller"})
 
     def test_standalone_roles_use_the_selected_revision_without_attaching_or_bypassing_a_pin(self):
         target = self.area / "unattached"
@@ -537,13 +593,11 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
 
     def test_standalone_overrides_are_independent_of_each_other_and_delivery(self):
-        self.framework = shutil.copytree(self.framework, self.area / "installation")
-        installed = self.role_file({
+        self.role_file({
             "designer": {"runtime": "codex", "model": "gpt-6-luna", "effort": "low"},
             "explorer": {"runtime": "codex", "effort": "xhigh"},
             "architect": {"runtime": "codex", "effort": "low"},
-        }, "installation.json")
-        git(self.framework, "config", "--local", "neumannFactory.roleDefaultsFile", installed)
+        }, self.user_defaults)
         designer = self.call("role-settings", "--role", "designer")
         for role, other, effort in (("explorer", "architect", "xhigh"), ("architect", "explorer", "low")):
             with self.subTest(role=role):

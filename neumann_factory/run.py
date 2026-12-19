@@ -91,7 +91,7 @@ def lookup_role_settings(args, root, framework):
         revision = select_framework_revision(framework, config)
         read_pinned_helper(framework, revision)
         caller = role.read_overrides(args.overrides, "caller overrides") if args.overrides else {}
-        selections = role.resolve_roles(config.get("roles", {}), role.read_installation_defaults(framework), caller, roles)
+        selections = role.resolve_roles(config.get("roles", {}), caller, roles)
     result = {"framework_revision": revision, "role_settings": selections}
     if args.role and selections:
         result["role"] = args.role
@@ -172,7 +172,7 @@ class Run:
         revision = select_framework_revision(framework, config)
         preflight = role.read_preflight(args.coordinator_selection, revision)
         _, entries, fingerprint = read_inputs(root, framework, agreement, revision, configuration)
-        selections = role.resolve_for_start(framework, config, args.role_overrides, preflight)
+        selections = role.resolve_for_start(config, args.role_overrides, preflight)
         required = _select_checks(config, args.required, args.reason)
         require(Path(args.assignment).read_bytes().strip(), "Empty assignment.")
         current = read_candidate(root)

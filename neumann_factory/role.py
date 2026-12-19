@@ -1,10 +1,9 @@
 """Resolve role settings and supply the instructions and arguments for a launch."""
 import json
-import os
 from pathlib import Path
 import re
 
-from .common import Refused, digest, git, local, read_json, require
+from .common import Refused, digest, local, read_json, require
 
 RUN_ROLES = ("designer", "coordinator", "builder", "verifier", "observer")
 ROLE_DEFAULTS = {
@@ -15,7 +14,6 @@ ROLE_DEFAULTS["verifier"] = {"runtime": "claude-code", "model": "claude-opus-5-5
 ROLE_FIELDS = ("runtime", "model", "effort")
 RUNTIMES = {"codex", "claude-code"}
 MODEL_ALIASES = {"default", "best", "opus", "sonnet", "haiku", "opusplan"}
-ROLE_DEFAULTS_KEY = "neumannFactory.roleDefaultsFile"
 STALE_SELECTION = ("Role settings or Factory revision changed since pre-launch resolution. Resolve again "
                    "with role-settings --role coordinator and open a fresh Coordinator before starting.")
 
@@ -58,25 +56,25 @@ def read_overrides(path, label, require_runtime=False):
     return validate_entries(data["roles"], f"{label} ({path})", require_runtime)
 
 
-def read_installation_defaults(framework):
-    setting = git(framework, "config", "--local", "--null", "--get-all", ROLE_DEFAULTS_KEY, ok=False)
-    if setting.returncode == 1 and not setting.stderr:
+def read_user_defaults(path):
+    try:
+        path.lstat()  # Report dangling symlinks as unreadable.
+    except FileNotFoundError:
         return {}
-    require(setting.returncode == 0 and setting.stdout.count(b"\0") == 1,
-            f"Set exactly one {ROLE_DEFAULTS_KEY} in the Factory checkout {framework}.")
-    path = Path(os.fsdecode(setting.stdout.rstrip(b"\0")))
-    require(path.is_absolute(), f"{ROLE_DEFAULTS_KEY} must name an absolute JSON path: {path}")
-    return read_overrides(path, ROLE_DEFAULTS_KEY, require_runtime=True)
+    require(path.is_file(), f"Cannot load user defaults from {path}: expected a regular file.")
+    return read_overrides(path, "user defaults", require_runtime=True)
 
 
-def resolve_roles(project, installation, caller, roles=RUN_ROLES):
+def resolve_roles(project, caller, roles=RUN_ROLES):
     """Resolve runtime first. Inherit model and effort only within that runtime."""
+    user_path = Path.home() / ".config/neumann-factory/role-defaults.json"
+    user = read_user_defaults(user_path)
     result = {}
     for role in roles:
         override = caller.get(role, {})
         defaults = [
             ("project", project.get(role, {})),
-            ("installation", installation.get(role, {})),
+            ("user", user.get(role, {})),
             ("shipped", ROLE_DEFAULTS[role]),
         ]
         default_runtime = next(entry["runtime"] for _, entry in defaults if "runtime" in entry)
@@ -91,7 +89,9 @@ def resolve_roles(project, installation, caller, roles=RUN_ROLES):
                 if field in entry:
                     chosen[field], sources[field] = entry[field], source
                     break
-            require(field in chosen, f"{role}: supply an explicit {field} for runtime {runtime} before launch.")
+            else:
+                origin = f" ({user_path})" if user.get(role, {}).get("runtime") == runtime else ""
+                raise Refused(f"{role}{origin}: supply an explicit {field} for runtime {runtime} before launch.")
         result[role] = {**chosen, "sources": sources}
     return result
 
@@ -127,11 +127,10 @@ def read_preflight(path, revision):
     return preflight
 
 
-def resolve_for_start(framework, config, overrides, preflight):
+def resolve_for_start(config, overrides, preflight):
     """Freeze launch choices for the run and validate any pre-launch selection."""
     caller = read_overrides(overrides, "caller overrides") if overrides else {}
-    installation = read_installation_defaults(framework)
-    selections = resolve_roles(config.get("roles", {}), installation, caller)
+    selections = resolve_roles(config.get("roles", {}), caller)
     if preflight is not None:
         require(preflight.get("role") == "coordinator"
                 and preflight.get("argv") == build_runtime_arguments(selections["coordinator"])
