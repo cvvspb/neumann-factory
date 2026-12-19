@@ -14,9 +14,14 @@ the [shared landing procedure](docs/OPERATING_GUIDE.md#land-and-clean-up-your-fe
 Fast-forward to the exact checked candidate from the current tip, with zero
 merge commits in the newly introduced history.
 
-Keep the helper and launcher standard-library only. Put reusable logic in
-`neumann_factory/` and keep both executable entry points compatible. When adding
-runtime modules, cover them in revision checks, snapshots and isolated evaluation.
+Maintain backwards compatibility only when explicitly requested. When
+replacing a Factory interface, remove the old one and update affected callers,
+role instructions, documentation, specs and tests in the same change. This
+includes CLI commands and flags. Avoid compatibility wrappers and aliases.
+
+Keep the Factory CLI and launcher standard-library only. Put reusable logic in
+`neumann_factory/`. When adding runtime modules, cover them in revision checks,
+snapshots and isolated evaluation.
 Use the installed runtime for agents and tools. Do not introduce a scheduler,
 database, provider layer, permanent observer or automatic policy updates.
 Record justified future work in `TODO.md` with a trigger.
