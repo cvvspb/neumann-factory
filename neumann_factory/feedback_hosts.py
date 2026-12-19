@@ -77,8 +77,7 @@ def chat(root, args):
         if runtime == "codex":
             argv += ["-c", "hooks=" + toml(hooks())]
         else:
-            argv += ["--settings", json.dumps({"hooks": hooks(), "remoteControlAtStartup": False}),
-                     "--disallowedTools", "CronCreate,SendMessage"]
+            argv += ["--settings", json.dumps({"hooks": hooks()})]
     if runtime == "codex":
         argv += ["-c", "developer_instructions=" + json.dumps(instructions)]
     else:
@@ -339,12 +338,10 @@ def json_lines(data):
 def observe(selection, prompt):
     argv = command(selection)
     if selection["runtime"] == "codex":
-        argv[1:1] = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only"]
-        argv += ["--ignore-user-config", "--no-subagents", "--disable", "shell_tool", "--disable", "unified_exec",
-                 "--disable", "multi_agent_v2", "-"]
+        argv[1:1] = ["exec", "--json", "--ephemeral", "--skip-git-repo-check"]
+        argv.append("-")
     else:
-        argv += ["-p", "--output-format", "json", "--no-session-persistence", "--tools", "",
-                 "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", ""]
+        argv += ["-p", "--output-format", "json", "--no-session-persistence"]
     with tempfile.TemporaryDirectory(prefix="neumann-observer-") as working:
         result = subprocess.run(argv, input=prompt, encoding="utf-8", stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, cwd=working, env=environment(), timeout=180)

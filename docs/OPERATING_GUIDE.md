@@ -1444,8 +1444,9 @@ The inbox lives in neumann-factory/.agent/runs/feedback/ under the project's Git
 common directory. It stores event metadata, native turn references, findings
 and decisions. Linked worktrees share it. Separate clones have separate inboxes.
 The runtime keeps its transcripts. A review sends bounded selected exchanges to
-the configured Observer model in a fresh session. Expired selected evidence or
-host format changes can limit findings. Feedback opt-in is independent of
+the configured Observer model in a fresh session. The runtime controls tools,
+permissions and sandbox policy. Expired selected evidence or host format changes
+can limit findings. Feedback opt-in is independent of
 tracing. Disable stops new collection and notices. Past records remain available.
 The separate Factory handoff receipt carries approved project-neutral scope.
 

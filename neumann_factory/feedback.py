@@ -85,8 +85,15 @@ class Inbox:
             cursor = read(file, {"observed": 0, "reviewed": 0})
             position = cursor["observed"] + 1
             save(file, {**cursor, "observed": position})
+            at = now()
+            if not pending:
+                # A new eligible submit closes earlier input boundaries in this chat.
+                # A duplicate never advances them, and this turn still awaits its own boundary.
+                for event in data["events"].values():
+                    if event["kind"] == "turn" and event.get("session") == session and not event["ready"]:
+                        event.update(ready=True, finished_at=at)
             data["events"][identifier] = {
-                "at": now(), "kind": "pending" if pending else "turn", "session": session, "position": position, "role": role,
+                "at": at, "kind": "pending" if pending else "turn", "session": session, "position": position, "role": role,
                 "revision": revision, "reference": reference, "ready": False,
             }
             return True

@@ -1,7 +1,9 @@
 """Temporary Git and hook fixtures. Live terminal checks are recorded separately."""
+from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -88,6 +90,97 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(self.inbox.inspect()["unreviewed"], 0)
         self.turn(10, end=True)
         self.assertEqual(list(self.inbox.batch()), ["turn-10"])
+
+    def test_codex_submissions_close_prior_turns_without_stop(self):
+        fb.enable(self.root, True)
+        marker = self.marker()
+        context = {"cwd": str(self.root), "session_id": "chat"}
+        launches = []
+
+        def send(event, **extra):
+            hosts.invoke_hook(context | {"hook_event_name": event} | extra, marker,
+                              launch=lambda *args: launches.append(args))
+
+        send("SessionStart")
+        for index in range(fb.THRESHOLD - 1):
+            send("UserPromptSubmit", turn_id=str(index), prompt=f"Prompt {index}")
+        self.assertEqual(launches, [])
+        send("UserPromptSubmit", turn_id="0", prompt="Prompt 0")
+        self.assertEqual(launches, [])
+        self.assertEqual(sum(event["ready"] for event in self.inbox.read()["events"].values()), fb.THRESHOLD - 2)
+
+        latest = str(fb.THRESHOLD - 1)
+        send("UserPromptSubmit", turn_id=latest, prompt="Latest prompt")
+        batch = self.inbox.batch()
+        self.assertEqual(launches, [(self.root, "review")])
+        self.assertEqual([event["reference"]["turn"] for event in batch.values()],
+                         [str(index) for index in range(fb.THRESHOLD - 1)])
+        send("UserPromptSubmit", turn_id=latest, prompt="Latest prompt")
+        self.assertEqual(len(launches), 1)
+        self.inbox.return_review(batch, {"finding": None, "gap": ""}, {})
+        remaining, = self.inbox.read()["events"].values()
+        self.assertEqual(remaining["reference"]["turn"], latest)
+        self.assertFalse(remaining["ready"])
+
+    def test_interactive_chat_passes_only_role_settings_and_hooks(self):
+        fb.enable(self.root, True)
+        args = Namespace(role="explorer", overrides=None, inspect_only=False)
+        store = fb.storage(self.root)
+        hooks = hosts.hooks()
+        cases = (
+            ("codex", ["codex", "--model", "fixture-model", "-c", 'model_reasoning_effort="high"',
+                       "-c", "hooks=" + hosts.toml(hooks), "-c", 'developer_instructions="Explorer instructions"']),
+            ("claude-code", ["claude", "--model", "fixture-model", "--effort", "high",
+                             "--settings", json.dumps({"hooks": hooks}),
+                             "--append-system-prompt", "Explorer instructions"]),
+        )
+        for runtime, expected in cases:
+            with self.subTest(runtime=runtime), patch.object(hosts.sys.stdin, "isatty", return_value=True), \
+                    patch.object(hosts.sys.stdout, "isatty", return_value=True), \
+                    patch.object(hosts, "instruction", return_value="Explorer instructions"), \
+                    patch.object(hosts.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+                    patch.object(fb, "enabled", return_value=True), patch.object(fb, "storage", return_value=store), \
+                    patch.dict(hosts.os.environ, {"CODEX_THREAD_ID": "old-thread",
+                                                  "FACTORY_FIXTURE_RUNTIME_SETTING": "keep"}):
+                selection = {"runtime": runtime, "model": "fixture-model", "effort": "high"}
+                with patch.object(hosts, "settings", return_value=(self.pin, selection)):
+                    self.assertEqual(hosts.chat(self.root, args), {"exit_code": 0})
+                self.assertEqual(run.call_args.args, (expected,))
+                env = run.call_args.kwargs["env"]
+                self.assertNotIn("CODEX_THREAD_ID", env)
+                self.assertEqual(env["FACTORY_FIXTURE_RUNTIME_SETTING"], "keep")
+                marker = json.loads(env[hosts.CHAT])
+                self.assertRegex(marker.pop("launch"), fb.TOKEN)
+                self.assertEqual(marker, {"project": str(store), "runtime": runtime, "role": "explorer",
+                                          "revision": self.pin, "notices": True})
+
+    def test_fresh_review_keeps_runtime_permission_defaults(self):
+        report = {"finding": None, "gap": "", "follow_up": {}}
+        cases = (
+            ("codex", ["codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check",
+                       "--model", "fixture-model", "-c", 'model_reasoning_effort="high"', "-"],
+             {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(report)}}),
+            ("claude-code", ["claude", "--model", "fixture-model", "--effort", "high",
+                             "-p", "--output-format", "json", "--no-session-persistence"],
+             {"result": json.dumps(report)}),
+        )
+        for runtime, expected, output in cases:
+            with self.subTest(runtime=runtime), patch.object(hosts.subprocess, "run",
+                    return_value=subprocess.CompletedProcess(expected, 0, json.dumps(output))) as run, \
+                    patch.dict(hosts.os.environ, {"CODEX_THREAD_ID": "old-thread", hosts.CHAT: "old-chat",
+                                                  "FACTORY_FIXTURE_RUNTIME_SETTING": "keep"}):
+                selection = {"runtime": runtime, "model": "fixture-model", "effort": "high"}
+                self.assertEqual(hosts.observe(selection, "Bounded Observer brief"), report)
+                self.assertEqual(run.call_args.args, (expected,))
+                self.assertEqual(run.call_args.kwargs["input"], "Bounded Observer brief")
+                cwd = Path(run.call_args.kwargs["cwd"])
+                self.assertTrue(cwd.name.startswith("neumann-observer-"))
+                self.assertNotEqual(cwd, self.root)
+                self.assertFalse(cwd.exists())
+                env = run.call_args.kwargs["env"]
+                self.assertNotIn("CODEX_THREAD_ID", env)
+                self.assertNotIn(hosts.CHAT, env)
+                self.assertEqual(env["FACTORY_FIXTURE_RUNTIME_SETTING"], "keep")
 
     def test_next_notice_atomic_and_known_failure_retryable(self):
         self.finding()
