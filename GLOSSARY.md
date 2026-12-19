@@ -80,7 +80,7 @@ The versions of the change documents, project instructions, configuration and Fa
 An agent’s account of what it did or observed. A **Builder** saying that the tests passed is a **Claim**.
 
 **Required check**:
-A named project check selected for a **Run**. Each **Required check** needs **Eligible evidence** before the **Run** can complete.
+A check in the project configuration accepted at the start of a **Run** or its latest reconciliation. The **Run** needs **Eligible evidence** for every configured check before it can complete.
 
 **Captured check**:
 The Factory’s record of one execution of a project check, including its outcome, output and the **Candidate** it ran against. A failed execution still produces a **Captured check**.

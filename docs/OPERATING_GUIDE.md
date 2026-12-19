@@ -743,7 +743,8 @@ the shared project configuration as it stands. For a single accepted Markdown
 file, pass `--change` and `--accepted-revision` without `--binding-file`.
 
 The example saves the returned `run_id` in `RUN` for subsequent commands.
-The run starts in `building`. No Builder has been launched. Open the returned
+The run starts in `building` with a generated history entry naming the accepted
+change. No Builder has been launched. Open the returned
 `handoff` path to review the saved assignment and dispatch the Builder directly
 with its saved settings. No initial checkpoint is needed.
 
@@ -763,9 +764,11 @@ effective Factory revision and reads its committed definitions. The executing
 helper must match the committed helper at the run's recorded revision. The run
 keeps that revision for the rest of delivery.
 
-All configured checks are required by default. A narrower `--required unit,lint`
-selection needs `--reason`. Reconciliation defaults to all currently configured
-checks; explicitly repeat a narrower selection and its reason if still justified.
+You can run `check --run "$RUN" --id unit` on its own during development.
+Completion requires eligible passing results for every configured check.
+Supply `--reason` with every `checkpoint`. If the configuration changes,
+`checkpoint --reconcile` adopts the full current list of checks and
+invalidates earlier results and approval.
 
 After the builder returns, commit only the assignment files and record the return:
 
@@ -778,10 +781,11 @@ python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
 python3 "$FACTORY/neumann-factory" check --run "$RUN" --id unit
 ```
 
-Run each required check. Commands execute as argument arrays, in the configured
-project-relative directory, with a finite timeout. Results include timestamps,
-exit status, pre/post candidate status, fingerprint, output paths and SHA-256
-hashes. Failed, unavailable, interrupted and timed-out results never qualify.
+Repeat `check` for each remaining configured ID. Commands execute as argument
+arrays in the configured project-relative directory with a finite timeout.
+Results include timestamps, exit status, candidate status before and after the
+check, fingerprint, output paths and SHA-256 hashes. Failed, unavailable,
+interrupted and timed-out results never qualify.
 Dirty-tree results remain diagnostic even if the tree is cleaned later.
 Timeout/caught interruption terminates the process group. A killed coordinator
 can leave a worker alive; inspect it before acknowledging it stopped.
@@ -798,7 +802,7 @@ python3 "$FACTORY/neumann-factory" complete --run "$RUN"
 ```
 
 Any subsequent check clears the active verifier. Changes to candidate, documents,
-configuration, check selection or captured evidence require appropriate new checks
+configuration or captured evidence require appropriate new checks
 and a new report. Report references name accepted document paths (optional `#anchor`).
 Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
 
@@ -871,7 +875,8 @@ Cancellation uses `checkpoint --phase cancelled --reason ... --next ...` and
 preserves records. If checks are unfinished, cancellation requires `--ack-stopped`
 after confirming workers and descendants stopped. Replacement runs are refused
 while any earlier run still records a running check.
-A new checkout needs a new run; reference the old run in its start reason.
+A new checkout needs a new run. Include the old run ID and the reason for
+replacement in the assignment file you pass to `start`.
 
 ## Fresh sessions in the installed runtime
 
@@ -929,8 +934,8 @@ If the runtime rejects a requested setting, preserve its reason and report
 the role and saved settings. A native rejection can be recorded using
 `checkpoint --session-role ROLE --launch-failure REASON`. Retry the same saved
 selection if access returns. To change settings, account for any surviving
-workers, cancel the old run and include the predecessor ID and why it was
-replaced in the new run's `start --reason`. A replacement can use a suitable
+workers, cancel the old run and include its ID and the reason for changing
+settings in the new run's saved assignment. A replacement can use a suitable
 committed candidate with fresh checks and verification. Follow the existing
 repair rules and obtain the scope decision if the old run hit its limit.
 
@@ -1175,7 +1180,8 @@ helper writes; there is one active run and one builder per checkout.
 The coordinator commits only assignment files. Never automatically stage, reset,
 clean or stash unrelated work. Ignored test output is allowed; unignored output
 makes a check diagnostic. Deliberately fix ignore rules, commit and recheck if
-appropriate. A clean checkout needs its own run; record any previous run reference.
+appropriate. When switching checkouts, start a new run and record the previous
+run ID and reason for switching in its assignment.
 
 The gate proves evidence consistency, not requirement completeness, verifier
 judgement or independent reasoning. Commands and local coordinators are trusted;

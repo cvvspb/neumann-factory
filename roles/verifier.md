@@ -34,5 +34,6 @@ Return JSON with `verdict` (`pass`, `fail`, `inconclusive`),
 `evidence_ids` (captured check record IDs), `requirement_references`, `omissions`
 (objects with `description` and boolean `blocking`), and `findings`.
 Include actual session/runtime/model identity when observable, otherwise unknown.
-Every mandatory check must have eligible passing evidence; no blocking omission
-permits a pass. The coordinator records the original report bytes with the helper.
+List every configured check and cite its latest captured result. A pass
+requires eligible passing evidence for each check and no blocking omissions.
+The coordinator records the original report bytes with the helper.

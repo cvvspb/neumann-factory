@@ -55,8 +55,8 @@ mandatory, block the dependent step and continue independent work.
    The helper checks the selected files before creating the run. Identify any
    missing or changed file and resolve it with the user before startup.
    Keep delivery checklists outside the binding inputs. Existing single-file
-   starts also work. All configured checks are mandatory unless a narrower
-   set has a recorded scope-based reason.
+   starts also work. You can run an individual check during development.
+   Completion requires every configured check to pass.
    Resolve settings before opening a fresh Coordinator and send the launch
    selection and same overrides to `start`. An existing chat can start or
    resume without confirmation. Record available Coordinator observations
@@ -80,10 +80,11 @@ mandatory, block the dependent step and continue independent work.
    waiting would cause substantial avoidable rework, pause the dependent work,
    raise the decision promptly and continue independent work where possible.
    Integrate and commit. `resume` compares the actual checkout with the run.
-   `checkpoint --reconcile` explicitly accepts changed candidate/inputs with a
-   reason, preserves old evidence and invalidates its eligibility. For a changed
-   binding file, first agree and commit the revised contents, then provide the
-   new `--accepted-revision` on that reconciliation. Diagnose any
+   Supply `--reason` with every checkpoint. `checkpoint --reconcile` accepts the
+   current candidate and inputs, including all currently configured checks.
+   It retains old evidence for inspection and invalidates earlier results and
+   approval. For a changed binding file, agree and commit the revisions first,
+   then provide the new `--accepted-revision` on reconciliation. Diagnose any
    unfinished check and confirm its process has stopped before acknowledging it.
 5. `checkpoint --phase verifying`, run all required `check` commands, and give a
    fresh verifier its pinned role, saved launch settings, review task, candidate
@@ -101,7 +102,8 @@ mandatory, block the dependent step and continue independent work.
 7. `complete` validates candidate, inputs, required checks, output/report hashes
    and the verifier verdict. If blocked, save evidence,
    blocker and next action. `checkpoint --phase cancelled` records cancellation;
-   reconcile any surviving worker before replacement work. Keep an OpenSpec
+   reconcile any surviving worker before replacement work. Include the old run
+   ID and reason for replacement in the new run's assignment. Keep an OpenSpec
    change active across bounded runs and sync/archive only after verification of
    the whole accepted change.
 8. For a feature worktree, the Coordinator prepares and checks a committed

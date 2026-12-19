@@ -75,8 +75,6 @@ def parser():
     begin.add_argument("--accepted-revision", metavar="COMMIT",
                        help="Verify the selected change and binding files against this project commit.")
     begin.add_argument("--assignment", required=True, help="Nonempty Builder assignment file.")
-    begin.add_argument("--required")
-    begin.add_argument("--reason")
     begin.add_argument("--role-overrides", type=Path, help="Caller role overrides JSON.")
     begin.add_argument("--coordinator-selection", type=Path, metavar="FILE",
                        help="Role settings JSON used to open a fresh Coordinator.")
@@ -92,7 +90,6 @@ def parser():
     cp.add_argument("--accepted-revision", metavar="COMMIT",
                     help="With --reconcile, accept the selected files at this new project commit.")
     cp.add_argument("--ack-stopped", action="store_true")
-    cp.add_argument("--required")
     cp.add_argument("--repair", action="store_true")
     cp.add_argument("--new-assignment")
     cp.add_argument("--session-role", choices=sorted(RUN_ROLES))

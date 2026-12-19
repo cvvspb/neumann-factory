@@ -32,7 +32,6 @@ class Checkpoint:
     reconcile: bool = False
     accepted_revision: str | None = None
     ack_stopped: bool = False
-    required: str | None = None
     repair: bool = False
     new_assignment: str | None = None
     session_role: str | None = None
@@ -113,13 +112,8 @@ def launch_session(project, args):
     return session.launch(project, run, state, saved, args)
 
 
-def _select_checks(config, selected, reason):
-    available = [c["id"] for c in config["checks"]]
-    chosen = selected.split(",") if selected is not None else available
-    require(chosen and len(set(chosen)) == len(chosen) and set(chosen) <= set(available),
-            "Required checks must be a nonempty unique subset of configured IDs.")
-    require(set(chosen) == set(available) or bool(reason), "A narrower check set needs --reason.")
-    return sorted(chosen)
+def _configured_check_ids(config):
+    return sorted(check["id"] for check in config["checks"])
 
 
 def _read_assignment(source):
@@ -182,7 +176,6 @@ class Run:
         preflight = role.read_preflight(args.coordinator_selection, revision)
         _, entries, fingerprint = read_inputs(root, framework, agreement, revision, configuration)
         selections = role.resolve_for_start(config, args.role_overrides, preflight)
-        required = _select_checks(config, args.required, args.reason)
         assignment = _read_assignment(args.assignment)
         current = read_candidate(root)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
@@ -196,8 +189,8 @@ class Run:
                  **agreement,
                  "checkout_root": str(root), "created_at": now(), "updated_at": now(),
                  "framework_revision": revision, "accepted_input_fingerprint": fingerprint,
-                 "inputs": save_snapshot(run, entries), "config": config, "required_check_ids": required,
-                 "required_check_reason": args.reason or "All configured checks are mandatory.",
+                 "inputs": save_snapshot(run, entries), "config": config,
+                 "required_check_ids": _configured_check_ids(config),
                  "starting_commit": current["commit"], "candidate": current, "phase": "building",
                  "assignments": [_save_assignment(run, assignment, 1)], "sessions": [],
                  "role_settings": selections,
@@ -210,7 +203,7 @@ class Run:
                  "active_verifier": None, "history": []}
         session.record_coordinator(state, args.session_id, role.get_observed_settings(args))
         instance = cls(root, framework, run, state)
-        instance._save("start", args.reason or "Bounded assignment accepted from " + args.change)
+        instance._save("start", "Bounded assignment accepted from " + args.change)
         result = {"run_id": run_id, "handoff": str(run / "handoff.md"), "accepted_input_fingerprint": fingerprint}
         result.update(observe_run(root, run, state, "run_started"))
         return result
@@ -222,7 +215,6 @@ class Run:
         if args.phase != "cancelled" and args.session_role != "coordinator":
             session.require_coordinator_session(run, state)
         require(not (args.repair and args.new_assignment), "Repair and new assignment are separate checkpoints.")
-        require(args.required is None or args.reconcile, "Changing required checks needs --reconcile.")
         require(args.accepted_revision is None or args.reconcile, "Updating the accepted revision needs --reconcile.")
         if args.phase == "cancelled" and has_unfinished_checks(state):
             require(args.ack_stopped, "Cancellation has unfinished checks. Confirm workers and descendants stopped, "
@@ -257,7 +249,6 @@ class Run:
         config, entries, fingerprint = read_inputs(root, framework, agreement, state["framework_revision"])
         require(config["project_id"] == state["project_id"], "Stable project ID cannot change within a run.")
         require(all(intact(run, a) for a in state["assignments"]), "Assignment changed; preserve and inspect it.")
-        required = _select_checks(config, args.required, args.reason)
         self.evidence.mark_unfinished_interrupted()
         self.evidence.invalidate(args.reason)
         if agreement.get("accepted_revision") != state.get("accepted_revision"):
@@ -269,8 +260,7 @@ class Run:
             })
             state["accepted_revision"] = agreement["accepted_revision"]
         state.update(config=config, inputs=save_snapshot(run, entries), accepted_input_fingerprint=fingerprint,
-                     candidate=read_candidate(root),
-                     required_check_ids=required, required_check_reason=args.reason)
+                     candidate=read_candidate(root), required_check_ids=_configured_check_ids(config))
 
     def _advance_assignment(self, args):
         run, state = self.directory, self._state
@@ -369,9 +359,8 @@ class Run:
                 problems.append("Project identity changed.")
             if fingerprint != state["accepted_input_fingerprint"]:
                 problems.append("Accepted documents/configuration/framework inputs changed.")
-            configured = {c["id"] for c in config["checks"]}
-            if not set(state["required_check_ids"]) <= configured:
-                problems.append("Required check set no longer exists in current configuration.")
+            if state["required_check_ids"] != _configured_check_ids(config):
+                problems.append("Required checks differ from current configuration.")
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
             problems.append("Cannot resolve current inputs: " + str(error))
         if read_candidate(root) != state["candidate"]:

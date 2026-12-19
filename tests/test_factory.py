@@ -251,6 +251,12 @@ class FactoryTests(unittest.TestCase):
         path.write_text(json.dumps(config))
         commit(self.root)
 
+    def add_second_check(self):
+        config = json.loads(self.config_path.read_text())
+        config["checks"].append(dict(config["checks"][0], id="second"))
+        self.config_path.write_text(json.dumps(config))
+        commit(self.root)
+
     def test_role_settings_layer_independently_and_supply_native_arguments(self):
         source = self.call("role-settings", "--role", "designer")
         self.assertEqual(source["argv"], ["--model", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"'])
@@ -440,12 +446,32 @@ class FactoryTests(unittest.TestCase):
 
     def test_start_rejects_obsolete_options_before_creating_run(self):
         for obsolete in (("--run", "codex"), ("--next", "Dispatch the Builder"),
+                         ("--required", "unit"), ("--reason", "Start this run"),
+                         ("--required=unit",), ("--reason=Start this run",),
                          ("--run=codex",), ("--next=Dispatch the Builder",)):
             with self.subTest(obsolete=obsolete):
                 result = self.call(*self.start_args(), *obsolete, expected=2)
                 self.assertIn("unrecognized arguments", result.stderr)
                 self.assertIn(obsolete[0], result.stderr)
                 self.assertFalse(self.runs.exists())
+
+    def test_checkpoint_rejects_required_and_still_needs_a_reason_without_mutation(self):
+        self.start()
+        self.check()
+        self.report()
+
+        def saved_files():
+            return {path: path.read_bytes() for path in self.runs.rglob("*") if path.is_file()}
+
+        before = saved_files()
+        for options in (("--required", "unit"), ("--reconcile", "--required=unit")):
+            with self.subTest(options=options):
+                refused = self.cp(*options, expected=2)
+                self.assertIn("unrecognized arguments: --required", refused.stderr)
+                self.assertEqual(saved_files(), before)
+        refused = self.call("checkpoint", "--run", self.run_id, "--reconcile", expected=2)
+        self.assertIn("--reason", refused.stderr)
+        self.assertEqual(saved_files(), before)
 
     def test_start_requires_a_nonempty_assignment(self):
         missing = self.call("start", "--change", "requirements.md", expected=2)
@@ -945,12 +971,19 @@ class FactoryTests(unittest.TestCase):
         self.cp("--session-role", "builder", "--session-id", "repair-rejected",
                 "--launch-failure", "native launcher denied the saved model", expected=2)
         self.cp("--phase", "cancelled", "--next", "Builder exit confirmed")
+        cancelled = self.state()
         reason = f"Replace {self.run_id} after its Builder model was rejected and use the current defaults."
-        started = self.call(*begin, "--reason", reason)
-        replacement = json.loads((self.runs / started["run_id"] / "run.json").read_bytes())
-        self.assertEqual(replacement["history"][0]["reason"], reason)
+        self.assignment.write_text(reason + "\n" + self.assignment.read_text())
+        started = self.call(*begin)
+        directory = self.runs / started["run_id"]
+        replacement = json.loads((directory / "run.json").read_bytes())
+        assignment, = replacement["assignments"]
+        self.assertIn(reason, (directory / assignment["path"]).read_text())
+        self.assertIn(reason, Path(started["handoff"]).read_text())
+        self.assertEqual(replacement["history"][0]["reason"], "Bounded assignment accepted from requirements.md")
         self.assertEqual(replacement["run_repairs"], 0)
         self.assertEqual(replacement["role_settings"]["builder"]["model"], "gpt-6.2-astra")
+        self.assertEqual(self.state(), cancelled)
         self.assertEqual(self.state()["run_repairs"], 1)
         self.assertEqual(self.state()["role_settings"], saved)
 
@@ -2023,11 +2056,7 @@ class FactoryTests(unittest.TestCase):
         return self.root / failure_flag
 
     def test_evidence_validation_completes_with_latest_eligible_results(self):
-        config_path = self.root / ".agent/project.json"
-        config = json.loads(config_path.read_text())
-        config["checks"].append(dict(config["checks"][0], id="second"))
-        config_path.write_text(json.dumps(config))
-        commit(self.root)
+        self.add_second_check()
         self.start()
         initial = self.state()
         earlier = self.check()
@@ -2046,15 +2075,18 @@ class FactoryTests(unittest.TestCase):
         self.assert_evidence_context_unchanged(initial)
 
     def test_evidence_validation_refuses_latest_failure_despite_earlier_pass(self):
+        self.add_second_check()
         failure_flag = self.start_toggleable_evidence_check()
         initial = self.state()
+        second = self.check(identity="second")
+        self.assertTrue(second["eligible"])
         earlier = self.check()
         failure_flag.touch()
         latest = json.loads(self.check(expected=1).stdout)
         self.assertTrue(earlier["eligible"])
         self.assertEqual(latest["outcome"], "failed")
         self.assertFalse(latest["eligible"])
-        self.report(evidence_ids=[latest["id"]])
+        self.report(evidence_ids=[second["id"], latest["id"]])
         self.assert_completion_refused("Required evidence is failed, unfinished or ineligible: " + latest["id"])
         self.assert_evidence_context_unchanged(initial)
 
@@ -2166,12 +2198,15 @@ class FactoryTests(unittest.TestCase):
         self.assertNotIn("format_version", self.state())
 
     def test_unignored_byproducts_and_dirty_checks_stay_ineligible(self):
+        self.add_second_check()
         self.change_command("from pathlib import Path; Path('byproduct').write_text('unignored')")
         self.start()
-        self.assertFalse(self.check()["eligible"])
+        self.assertTrue(self.check(identity="second")["eligible"])
+        diagnostic = self.check()
+        self.assertFalse(diagnostic["eligible"])
         (self.root / "byproduct").unlink()
         self.report()
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.assert_completion_refused("Required evidence is failed, unfinished or ineligible: " + diagnostic["id"])
         self.assertFalse(self.state()["checks"][-1]["eligible"])
         self.cp("--phase", "verifying")
         (self.root / "unrelated").write_text("preserve me")
@@ -2246,17 +2281,57 @@ class FactoryTests(unittest.TestCase):
         self.call("complete", "--run", self.run_id, expected=2)
         self.assertIsNone(self.state()["active_verifier"])
 
-    def test_check_selection_and_fingerprint(self):
-        config = json.loads((self.root / ".agent/project.json").read_text())
-        config["checks"].append(dict(config["checks"][0], id="second"))
-        (self.root / ".agent/project.json").write_text(json.dumps(config))
-        commit(self.root)
-        self.call(*self.start_args(), "--required", "unit", expected=2)
-        self.start("--required", "unit", "--reason", "Only R1 requires the unit check")
+    def test_development_check_needs_all_configured_checks_and_a_matching_report(self):
+        self.add_second_check()
+        self.create_run()
+        self.assertEqual(self.state()["required_check_ids"], ["second", "unit"])
+        self.assertNotIn("required_check_reason", self.state())
+        self.assertTrue(self.check()["eligible"])
+        self.cp("--phase", "verifying")
+        self.report()
+        self.assert_completion_refused("Missing required checks: second")
+        self.cp("--phase", "verifying")
+        self.assertTrue(self.check(identity="second")["eligible"])
+        self.report(required_check_ids=["unit"])
+        self.assert_completion_refused("Verifier required-check set differs.")
+        self.cp("--phase", "verifying")
+        self.report()
+        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+
+    def test_reconciliation_requires_fresh_evidence_for_the_full_changed_configuration(self):
+        self.start()
+        original = self.check()
+        self.report()
+        before = self.state()
+        self.add_second_check()
+        mismatches = self.call("resume", "--run", self.run_id)["mismatches"]
+        self.assertIn("Required checks differ from current configuration.", mismatches)
+        reason = "Accepted the additional project check"
+        self.call("checkpoint", "--run", self.run_id, "--reconcile", "--reason", reason)
+        state = self.state()
+        self.assertEqual(state["required_check_ids"], ["second", "unit"])
+        self.assertNotIn("required_check_reason", state)
+        self.assertNotEqual(state["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
+        self.assertEqual(state["history"][-1]["reason"], reason)
+        self.assertFalse(state["checks"][0]["eligible"])
+        self.assertEqual(state["checks"][0]["invalidated_reason"], reason)
+        self.assertIsNone(state["active_verifier"])
+        self.assertTrue(self.check(identity="second")["eligible"])
+        self.report()
+        self.assert_completion_refused("Required evidence is failed, unfinished or ineligible: " + original["id"])
+        self.cp("--phase", "verifying")
+        self.assertTrue(self.check()["eligible"])
+        self.assert_completion_refused("Missing current verifier report.")
+        self.cp("--phase", "verifying")
+        self.report()
+        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+
+    def test_reconciliation_of_unchanged_inputs_preserves_fingerprint_but_invalidates_evidence(self):
+        self.start()
         self.check()
         self.report()
         old = self.state()["accepted_input_fingerprint"]
-        self.cp("--reconcile", "--required", "unit,second")
+        self.cp("--reconcile")
         state = self.state()
         self.assertEqual(old, state["accepted_input_fingerprint"])
         self.assertFalse(state["checks"][0]["eligible"])

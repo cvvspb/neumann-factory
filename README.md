@@ -66,9 +66,9 @@ Suppose the Builder's test passes with three overdue invoices. A fresh
 **Verifier** starts with your 25-invoice example, the committed code and the
 captured test results. Reading the export code, it spots that the CSV would
 stop at row 20. The Coordinator sends that finding back to the Builder, then
-captures fresh checks and requests a fresh review. The local helper allows
-completion only when the required checks and a passing review cover the same
-clean commit and accepted inputs.
+captures fresh checks and requests a fresh review. To complete the run, every
+configured check and the review must pass on the same clean commit and
+accepted inputs.
 
 If repairs reach their limit or delivery requires changing what you agreed,
 the Coordinator brings you the evidence and the decision to make.

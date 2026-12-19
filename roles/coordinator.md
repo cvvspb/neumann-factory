@@ -67,8 +67,10 @@ flags. Missing observations stay unknown. A reported worker mismatch blocks
 that worker's result. Preserve its evidence and record a suitable fresh session
 before relying on a replacement result. If an explicit setting is rejected,
 surface the role, setting and reason. Retry the saved settings when available.
-Changing them requires accounting for surviving workers, cancelling the old run,
-and recording its ID and replacement reason in the new run's `start --reason`.
+To change settings, account for surviving workers, cancel the old run and
+include its ID and the reason for replacement in the new run's assignment.
+If the old run exhausted its repair budget, obtain the user's scope decision
+before proceeding.
 
 Delegate a concrete assignment in a fresh session. Give the worker only its own
 pinned role instructions, its task and the relevant source pointers. Each fresh
@@ -78,10 +80,11 @@ the shared Factory installation or name a skill in the target project. Carry
 decisions and references into handoffs. Keep skill bodies and previous roles'
 prompts out of briefs, and let later assignments start from their own defaults.
 Save the Builder's session identity when observable and record its return as a
-builder claim. Integrate and commit only authorised changes. Run required
-checks on a clean candidate, then launch a fresh verifier with requirements
-and evidence before builder explanations. All required checks
-and the verifier report must refer to this candidate and accepted inputs.
+builder claim. Integrate and commit only authorised changes. Give a reason
+for each checkpoint. Reconcile any changes and run every configured check
+on the clean candidate. Launch a fresh Verifier with requirements and evidence
+before Builder explanations. All checks and the Verifier report must refer to
+this candidate and accepted inputs.
 
 Allow at most the configured repair cycles (default two) for this assignment and
 four repairs total per run, including re-entry through revised assignments.
