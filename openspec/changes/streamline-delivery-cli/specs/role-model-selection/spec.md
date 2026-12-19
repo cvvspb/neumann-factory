@@ -161,7 +161,66 @@ preserve requested settings separately and reject `--session-id`, `--runtime`,
 - **THEN** the helper refuses before creating a run
 - **AND** automatic capture, external report submission, worker enforcement and controlled evaluation continue to operate
 
+### Requirement: Select a Factory revision for fresh sessions
+
+For fresh role resolution and new runs, the Factory SHALL honour an installation-local `neumannFactory.versionPolicy=latest` by selecting the full commit of its local `refs/heads/main`. Without this setting, the Factory SHALL retain the existing attached project pin and unattached lookup behaviour. Selection SHALL leave project files unchanged and require no network access.
+
+#### Scenario: Use a new role without repinning
+
+- **GIVEN** a project pinned to A and a Factory installation with the latest policy and local main at B
+- **WHEN** the operator resolves Explorer, Designer or Coordinator for a fresh session
+- **THEN** the selected framework revision is B and the project's stored pin remains A
+- **AND** a new run started while B is still selected records and snapshots B
+
+#### Scenario: Return to the default
+
+- **WHEN** the operator removes the local setting
+- **THEN** fresh lookups use the project pin for attached projects and committed Factory HEAD for unattached projects
+
+#### Scenario: Local main advances during launch
+
+- **WHEN** a Coordinator was selected at B and the effective Factory revision becomes C before start
+- **THEN** start selects and snapshots C with a matching helper, independently of the earlier lookup
+- **AND** a helper that does not match C still fails the revision check before creating a run
+
+#### Scenario: The requested revision cannot be used
+
+- **WHEN** the policy is invalid or ambiguous, local main is unavailable under latest, or the executing helper differs from the selected commit
+- **THEN** the helper explains the failure without silently substituting a different revision
+
 ## ADDED Requirements
+
+### Requirement: Resolve optional caller overrides at run start
+
+The Factory SHALL accept an optional `start --overrides FILE` with the same
+partial `roles` JSON and validation as `role-settings --overrides FILE`.
+Startup SHALL resolve the delivery roles using the current defaults and
+caller overrides, save the resulting values and sources, and require no
+prior lookup or generated selection file. Subsequent operations SHALL use
+the saved choices without rereading the caller file.
+
+#### Scenario: Override a single field
+
+- **WHEN** the Coordinator runs `start --overrides FILE` with only Builder effort set to medium
+- **THEN** the saved Builder effort is medium with source caller and all other fields follow their applicable defaults
+- **AND** editing or removing the file after startup leaves dispatch, repair and resume choices unchanged
+
+#### Scenario: Open a Coordinator before startup
+
+- **WHEN** a launcher such as the evaluation driver resolves launch arguments with one-run overrides
+- **THEN** it applies the launch settings and makes the same original overrides available to the Coordinator through startup
+- **AND** the Coordinator passes those overrides directly to start, which uses the defaults effective at startup even if they changed since lookup
+
+#### Scenario: Use defaults
+
+- **WHEN** a Coordinator starts a run without overrides
+- **THEN** startup resolves the current defaults with no input file or confirmation of the interactive chat settings
+
+#### Scenario: Reject invalid role input
+
+- **WHEN** a caller supplies an unreadable or invalid overrides file, a resolved selection as overrides, or a removed startup flag such as `--role-settings`, `--role-overrides` or `--coordinator-selection`
+- **THEN** startup refuses before creating a run
+
 
 ### Requirement: Associate returns with their worker automatically
 
@@ -190,3 +249,10 @@ launch failures and duplicate producer or role options.
 - **WHEN** a launch fails, output is ambiguous or malformed, the worker has a known settings mismatch, or the active run, assignment, attempt or applicable verification context changed during dispatch
 - **THEN** the failure or stale outcome and original evidence remain inspectable without granting approval or attaching the return to another run
 - **AND** the Coordinator can safely recover a completed capture after interruption using its identity without guessing the latest worker, duplicating the return or accepting inconsistent report bytes
+
+## REMOVED Requirements
+
+### Requirement: Pass one resolved selection to start
+
+**Reason**: Startup resolves current defaults and caller overrides directly.
+**Migration**: Pass the original caller file to `start --overrides FILE` or omit the option for defaults.

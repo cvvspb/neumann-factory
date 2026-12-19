@@ -23,15 +23,18 @@ to resume and review.
   explicit failure evidence, producer validation and independent verification.
 - Remove `--reason` from all three lifecycle commands. Generate history
   automatically and allow an optional explanation on `cancel [REASON]`.
-- Keep initial role selection, project setup, tracing policy and local landing
-  outside this change.
+- **BREAKING** Replace `start --role-settings FILE` with optional
+  `start --overrides FILE`. Resolve the original caller overrides and current
+  defaults at startup and save the result for the run. Launchers no longer
+  need to pass a generated selection file to the Coordinator.
+- Keep project setup, tracing policy and local landing outside this change.
 
 ## Capabilities
 
 ### Modified Capabilities
 
 - `accepted-run-inputs` defines delivery, recovery, evidence and completion.
-- `role-model-selection` defines automatic dispatch returns and native reporting.
+- `role-model-selection` defines startup overrides, dispatch returns and native reporting.
 
 ## Impact
 
