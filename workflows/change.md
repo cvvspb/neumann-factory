@@ -287,3 +287,21 @@ after handoff, keep the same owner and require a new recap and go. If the run
 started, the Coordinator accounts for workers, cancels and follows step 4
 with a new accepted revision, a linked run, fresh checks and a fresh verdict.
 Preserve the old inputs and evidence and honour the repair limit.
+
+### Act on Observer feedback
+
+A Factory role in an [enabled project](../docs/OPERATING_GUIDE.md#use-project-local-observer-feedback)
+can show one suggestion alongside the ordinary turn. After two Explorer
+walkthroughs in which the user asks where to start reading, Designer may show
+OBS-12 in a linked worktree. It proposes a verified entry-point link in Explorer
+walkthroughs and keeps file creation on request. The target is local Factory main.
+
+“Go OBS-12. Should the CSV include hidden columns?” approves that exact Factory
+scope. Designer answers the columns question. A fresh Coordinator records the
+agreement in Factory OpenSpec before starting verified delivery in a dedicated
+worktree. The project keeps its Factory selection. A later review checks the link
+once the project uses a revision containing the fix.
+
+“Defer OBS-12” keeps the suggestion available by ID. “Dismiss OBS-12” closes
+equivalent suggestions. Revised scope has its own notice and ID. An uncertain
+launch stays associated with the original handoff.

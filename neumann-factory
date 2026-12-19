@@ -18,6 +18,7 @@ if __name__ == "__main__":
     # Always load the adjacent checkout, even under python -I or PYTHONSAFEPATH.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from neumann_factory import feedback_hosts
 from neumann_factory.common import FACTORY_ROOT, Refused, checkout
 from neumann_factory.project import initialize
 from neumann_factory.role import REPORT_ROLES, ROLE_DEFAULTS, RUN_ROLES
@@ -72,6 +73,7 @@ def parser():
     cancel.add_argument("reason", nargs="?", metavar="REASON", help="Optional explanation for ending the run.")
     resume = sub.add_parser("resume", allow_abbrev=False, help="Inspect the active run and regenerate its handoff.")
     resume.add_argument("--takeover", action="store_true", help="Record ownership of the active run.")
+    feedback_hosts.arguments(sub)
     sub.add_parser("complete", allow_abbrev=False, help="Validate the current checks and verdict and close the run.")
     return p
 
@@ -99,6 +101,13 @@ def execute_record_command(args, root):
                 result = run.repair(assignment=args.assignment)
             elif args.command == "cancel":
                 result = run.cancel(reason=args.reason)
+                # Feedback is optional and cannot undo a saved cancellation.
+                try:
+                    feedback_hosts.record_outcome(root, run._state, "cancellation")
+                    if feedback_hosts.fb.enabled(root):
+                        feedback_hosts.spawn(root, "review")
+                except feedback_hosts.FAILURES:
+                    result["feedback_outcome"] = "unavailable"
             elif args.command == "complete":
                 result = run.complete_if_verified()
             else:
@@ -112,6 +121,14 @@ def main():
     if args.command == "integrate" and args.session_id is not None and args.report is None:
         cli.error("integrate --session-id requires --report")
     try:
+        if args.command == "feedback":
+            os.umask(0o077)
+            if args.feedback_command == "hook":
+                return feedback_hosts.hook_cli()
+            result = feedback_hosts.execute(checkout(args.project), args)
+            if result.keys() != {"exit_code"}:
+                print(json.dumps(result, indent=2))
+            return result.get("exit_code", 0)
         if args.command == "dispatch":
             os.umask(0o077)
             # Dispatch emits its own capture summary, including on interrupted workers.

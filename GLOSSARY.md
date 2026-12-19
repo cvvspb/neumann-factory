@@ -115,3 +115,15 @@ A **Driver** that the **Evaluation runner** relies on to enforce the **Solver**�
 
 **Grader**:
 An assessment procedure independent of the agent or Factory version being evaluated. It judges the delivered result against criteria fixed for the **Accepted change** before the attempt and records the evidence for its judgement.
+
+## Observer feedback
+
+**Feedback inbox** — Private observations, suggestions and decisions shared by
+linked worktrees of one opted-in local Git repository.
+
+**Feedback finding** — An advisory observation with evidence references,
+uncertainty, bounded Factory scope and an expected effect. A suggestion has a
+stable OBS ID and requires an explicit decision for the scope presented.
+
+**Feedback follow-up** — Assessment of new comparable evidence after the origin
+project uses a Factory revision containing the confirmed local landing.

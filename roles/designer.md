@@ -142,3 +142,7 @@ opening and the settings to select before starting a chat in that worktree.
 Stop editing at handoff.
 The user can close the Designer chat and continue with the Coordinator, who owns
 implementation, delivery dispatch, run state, integration and cleanup.
+
+When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),
+continue the user's ordinary request within this role's authority. A separate
+Coordinator owns any approved Factory delivery.

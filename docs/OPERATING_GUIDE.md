@@ -1410,3 +1410,75 @@ judgement or independent reasoning. Commands and local coordinators are trusted;
 this helper is not a security boundary against malicious commands or state edits.
 Ignored records are not backed up by Git. Copy a stopped run directory to your
 chosen backup location when retention matters; review it for sensitive output.
+
+## Use project-local Observer feedback
+
+Use a Factory checkout containing the feedback CLI. The project can be any
+local Git repository, including one without a Factory attachment.
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" feedback enable
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" feedback chat explorer
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" feedback inspect
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" feedback show OBS-12
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" feedback disable
+```
+
+Start a new terminal session with feedback chat ROLE for any Factory role.
+It reads the selected revision's role instructions and resolves runtime, model
+and effort. Pass --overrides FILE for caller overrides. If Codex asks you to
+trust the hooks, review them with /hooks and reopen the session after trusting
+them. The project keeps its existing Factory pin.
+
+The user-visible notice leaves the original request in place. Start a decision
+with the exact command and ID, such as “Go OBS-12. Should the CSV include hidden
+columns?” The Designer can answer the columns question in the same exchange.
+Defer and dismiss leave delivery unsent. Use --inspect-only to keep proposals
+ready for explicit retrieval. Use feedback inspect ID for the status, evidence
+references and follow-up, then feedback show ID to display the exact scope for
+a later reply in an eligible chat. If launch is confirmed unavailable, feedback
+handoff ID gives the manual opening and settings. Native startup and an owning
+Coordinator receipt are separate states. Reconcile an uncertain attempt
+before any manual transfer.
+
+The inbox lives in neumann-factory/.agent/runs/feedback/ under the project's Git
+common directory. It stores event metadata, native turn references, findings
+and decisions. Linked worktrees share it. Separate clones have separate inboxes.
+The runtime keeps its transcripts. A review sends bounded selected exchanges to
+the configured Observer model in a fresh session. Expired selected evidence or
+host format changes can limit findings. Feedback opt-in is independent of
+tracing. Disable stops new collection and notices. Past records remain available.
+The separate Factory handoff receipt carries approved project-neutral scope.
+
+Ten distinct interactions, a graceful session end or a recorded delivery outcome
+can trigger a review. The Coordinator records an explicit stall with feedback
+outcome stall. A normal cancel can contribute its saved cancellation. After
+landing, while the verified run is available, record feedback outcome landing
+--run RUN_ID. For a local target other than main pass --target refs/heads/BRANCH.
+An approved Factory handoff uses local main and passes --handoff HANDOFF.
+
+For a rebased Factory landing also pass --evidence FILE, a JSON receipt relative
+to the run's artifacts directory. Give it target (full branch ref), verified
+(original run candidate), expected_tip (before update), checked (combined clean
+candidate), integrated (commit on the target), and captures (relative paths to
+the configured checks' result.json files). Use replayed to identify the rebased
+commit before a separate archival commit. Each check record identifies its
+original argv, cwd, timeout_seconds, start and finish, passing exit status, and
+clean checked commit before and after. Keep stdout and stderr beside each result.
+A landing supervisor's attempt.json, when available, can supply this evidence
+with its saved target update and captured check directory. Retain all records
+with the run. Completion alone does not establish landing. After cleanup the inbox
+retains the observed outcome. Follow-up uses the Factory revision actually
+in use, and can conclude improvement, recurrence or insufficient evidence.
+
+### Verified terminal boundaries
+
+Disposable interactive probes with Codex CLI 0.179.0-alpha.5.1 and Claude Code
+2.1.332 showed a harmless user-visible systemMessage during real input. Both
+original prompts continued through loopback model fixtures. The notices stayed
+out of model requests. The next submit could read the previous prompt and
+adjacent reply in the native transcript. Graceful exits produced session-end
+hooks. Claude Code exposes typed-human provenance in the settled transcript,
+so decisions use settled native evidence at Stop or a later hook. These probes exercised the
+host boundary. Observer findings and the separate local landing use fixture
+evidence in automated tests. Desktop, Work Mode and remote role registration
+and presentation are unverified. Existing proposals remain inspectable locally.

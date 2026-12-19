@@ -45,10 +45,13 @@ LEGACY_FACTORY_FILES = ("neumann-factory", "AGENTS.md", "workflows/change.md") +
     "roles/" + role + ".md"
     for role in ("designer", "coordinator", "builder", "verifier", "observer")
 )
-FACTORY_FILES = LEGACY_FACTORY_FILES + tuple(
+MODULAR_FACTORY_FILES = LEGACY_FACTORY_FILES + tuple(
     f"neumann_factory/{module}.py"
     for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "claude")
 )
+FEEDBACK_FACTORY_FILES = ("neumann_factory/feedback.py", "neumann_factory/feedback_hosts.py",
+                          "roles/architect.md", "roles/explorer.md")
+FACTORY_FILES = MODULAR_FACTORY_FILES + FEEDBACK_FACTORY_FILES
 
 
 def git_env():
@@ -92,8 +95,10 @@ def prepare(case, workspace, folder):
 
 def factory_files(repo, commit):
     """Select the export allowlist from the pinned tree without executing its code."""
-    if git(repo, "ls-tree", commit, "--", "neumann_factory"):
+    if git(repo, "ls-tree", commit, "--", "neumann_factory/feedback_hosts.py"):
         return FACTORY_FILES
+    if git(repo, "ls-tree", commit, "--", "neumann_factory"):
+        return MODULAR_FACTORY_FILES
     return LEGACY_FACTORY_FILES
 
 

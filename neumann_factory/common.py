@@ -11,6 +11,7 @@ import tempfile
 import uuid
 
 FACTORY_ROOT = Path(__file__).resolve().parents[1]
+FEEDBACK_CHAT_ENV = "NEUMANN_FACTORY_FEEDBACK_CHAT"
 RUNTIME_IDENTITY_ENV = ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
 TERMINAL = {"complete", "cancelled"}
 

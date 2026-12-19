@@ -5103,6 +5103,112 @@ sys.exit(int(os.environ"""))
         finally:
             helper.write_bytes(original)
 
+    def test_observer_feedback_separate_verified_landing(self):
+        from neumann_factory import feedback as fb, feedback_hosts as hosts
+        from test_feedback import FINDING
+
+        self.start()
+        origin, origin_run = self.root, self.directory
+        original_pin = self.config_path.read_bytes()
+        original_evidence = {path.relative_to(origin_run): path.read_bytes()
+                             for path in origin_run.rglob("*") if path.is_file()}
+        old = git(self.framework, "rev-parse", "HEAD")
+        target = self.area / "factory-target"
+        shutil.copytree(self.framework, target)
+        self.framework = target
+        git(target, "config", "--local", VERSION_POLICY_KEY, "latest")
+        (target / ".agent").mkdir()
+        (target / ".agent/project.json").write_text(json.dumps(self.config | {"framework_ref": old}))
+        (target / "requirements.md").write_text("R1: Link the verified Explorer entry point.\n")
+        (target / ".gitignore").write_text("/.agent/runs/\n")
+        commit(target)
+        fb.enable(origin, True)
+        inbox = fb.Inbox(origin)
+        inbox.record("example", kind="landing", due=True)
+        inbox.return_review(inbox.batch(), {"gap": "", "finding": FINDING | {"evidence": ["example"]}}, {})
+        self.assertEqual(inbox.offer(lambda notice: "verified Explorer" in notice), "OBS-1")
+        proposal = inbox.decide("Go OBS-1. Should the CSV include hidden columns?")
+        token = proposal["handoff"]
+        self.assertEqual(inbox.decide("go OBS-1")["handoff"], token)
+        with patch.object(hosts, "FACTORY_ROOT", target):
+            launches = []
+            hosts.decide_handoff(origin, inbox, proposal, {"notices": True}, lambda _: True,
+                                 lambda *args: launches.append(args))
+            self.assertEqual(launches, [(origin, "deliver", "OBS-1")])
+            _, receipt = hosts.prepare_handoff(proposal)
+            brief = fb.opening(token, receipt["scope"], target, receipt["base"])
+            self.assertIn(FINDING["scope"], brief)
+            self.assertNotIn(str(origin), brief)
+        coordinator = "00000000-0000-4000-8000-000000000001"
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": coordinator}):
+            self.call("feedback", "claim", token, root=target)
+            feature = self.area / "factory-feature"
+            git(target, "worktree", "add", "-b", "codex/feedback-fixture", feature)
+            self.root = feature
+            self.runs = feature / ".agent/runs"
+            proposal_path = feature / "openspec/changes/example/proposal.md"
+            proposal_path.parent.mkdir(parents=True)
+            proposal_path.write_text("Accepted example: link the verified Explorer entry point.\n")
+            commit(feature)
+            self.create_run(changes=("openspec/changes/example/proposal.md",))
+            instructions = feature / "roles/explorer.md"
+            instructions.write_text(instructions.read_text() + "\nLink the verified entry point.\n")
+            commit(feature)
+            self.call("integrate")
+            self.report(session_id="00000000-0000-4000-8000-000000000002")
+            completed = self.call("complete")
+            self.assertEqual(completed["phase"], "complete")
+            landing = ("feedback", "outcome", "landing", "--run", self.run_id, "--handoff", token)
+            self.call(*landing, expected=2)
+            (target / "unrelated.md").write_text("Concurrent project note.\n")
+            commit(target)
+            expected_tip = git(target, "rev-parse", "HEAD")
+            candidate = self.area / "detached-landing"
+            git(target, "worktree", "add", "--detach", candidate, completed["candidate_commit"])
+            git(candidate, "rebase", "--onto", expected_tip, receipt["base"])
+            checked = git(candidate, "rev-parse", "HEAD")
+            self.assertNotEqual(checked, completed["candidate_commit"])
+            captures = self.directory / "artifacts/combined"
+            captures.mkdir()
+            check_definition = self.config["checks"][0] | {"cwd": ".", "timeout_seconds": 300}
+            before = {"head": checked, "status": git(candidate, "status", "--porcelain")}
+            started_at = fb.now()
+            with (captures / "stdout").open("wb") as stdout, (captures / "stderr").open("wb") as stderr:
+                result = subprocess.run(check_definition["argv"], cwd=candidate, stdout=stdout, stderr=stderr)
+            after = {"head": git(candidate, "rev-parse", "HEAD"),
+                     "status": git(candidate, "status", "--porcelain")}
+            self.assertEqual(before, after)
+            self.assertEqual(result.returncode, 0)
+            (captures / "result.json").write_text(json.dumps(check_definition | {
+                "before": before, "after": after, "exit_status": result.returncode, "outcome": "passed",
+                "started_at": started_at, "finished_at": fb.now()}))
+            receipt_path = self.directory / "artifacts/landing.json"
+            receipt_path.write_text(json.dumps({"target": "refs/heads/main", "expected_tip": expected_tip,
+                "verified": completed["candidate_commit"], "checked": checked, "integrated": checked,
+                "captures": ["combined/result.json"]}))
+            self.call(*landing, "--evidence", "landing.json", expected=2)
+            git(target, "merge", "--ff-only", checked)
+            self.call(*landing, expected=2)
+            recorded = self.call(*landing, "--evidence", "landing.json")
+            self.assertEqual(git(target, "rev-list", "--merges", f"{expected_tip}..{checked}"), "")
+        self.assertEqual(recorded["commit"], checked)
+        self.assertEqual(recorded["landing"]["verified"], completed["candidate_commit"])
+        self.assertIn("combined/result.json", recorded["landing"]["check_captures"])
+        git(target, "worktree", "remove", candidate)
+        git(target, "worktree", "remove", feature)
+        with patch.object(hosts, "FACTORY_ROOT", target):
+            hosts.reconcile(origin, inbox)
+            outcome = inbox.inspect("OBS-1")["proposal"]
+            self.assertEqual(outcome["delivery"], "landed")
+            self.assertEqual(outcome["landed_revision"], recorded["commit"])
+            batch = {"old": {"kind": "turn", "at": fb.now(), "revision": old},
+                     "updated": {"kind": "turn", "at": fb.now(), "revision": recorded["commit"]}}
+            eligible, _ = hosts.follow_up_brief({"OBS-1": outcome}, batch, set(batch))
+            self.assertEqual(eligible, {"OBS-1": ["updated"]})
+        self.assertEqual(self.config_path.read_bytes(), original_pin)
+        self.assertEqual({path.relative_to(origin_run): path.read_bytes()
+                          for path in origin_run.rglob("*") if path.is_file()}, original_evidence)
+
     def test_verifier_import_refuses_report_without_evidence_ids(self):
         self.start()
         self.assertTrue(self.state()["checks"][-1]["eligible"])

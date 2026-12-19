@@ -59,3 +59,7 @@ requires eligible passing evidence for each check and no blocking omissions.
 For a Factory dispatch, put the single JSON object in the final response.
 For a native session, return the original report and available session identity
 together so the Coordinator can record them.
+
+When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),
+continue the user's ordinary request within this role's authority. A separate
+Coordinator owns any approved Factory delivery.

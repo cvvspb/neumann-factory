@@ -29,3 +29,15 @@ policy or budgets. The coordinator decides whether a recommendation fits the
 accepted scope. Do not request hidden reasoning traces or claim that this reading
 order prevents anchoring or injection. Persistent improvements are proposals to
 the framework or the project's canonical lessons, never automatic promotion.
+
+## Project feedback
+
+Use the bounded project-local index, selected original exchanges and exact role
+instructions for each revision. Distinguish observed facts, alternatives and
+missing evidence. Ordinary clarification can warrant no finding.
+
+Use the brief's JSON format and cited evidence IDs. Propose one bounded Factory
+correction with a project-neutral example, what to preserve and a concrete
+expected effect. Keep consumer text and paths in their project. Assess earlier
+findings using eligible evidence on revisions that contain the landing.
+Distinguish improvement, recurrence and insufficient evidence.

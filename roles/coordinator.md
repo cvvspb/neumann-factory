@@ -208,3 +208,12 @@ runs and original commits missing from the landed history. Remove only your
 clean owned worktrees and delete the dedicated local feature branch only at
 the verified tip and when unused. Report incomplete cleanup separately from
 the landing result.
+
+## Observer feedback handoffs
+
+Claim the handoff before starting work. The project-neutral opening gives the
+exact approved scope. Record it in Factory OpenSpec and use the ordinary
+verification and landing procedure in a dedicated worktree. Record the checked
+landing and evidence before cleanup. Return changed scope and required approval
+to the user.
+[Observer feedback workflow](../workflows/change.md#act-on-observer-feedback)

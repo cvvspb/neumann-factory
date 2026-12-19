@@ -143,6 +143,12 @@ Each feature's Coordinator checks and lands its own change on the shared local
 branch, then archives the run record and removes its worktree and local
 feature branch.
 
+Enable [project-local Observer feedback](docs/OPERATING_GUIDE.md#use-project-local-observer-feedback)
+to review occasional interactions, including conversations without a run.
+A pending suggestion can appear in the next Factory terminal chat in the
+same project. “Go OBS-12. Should the CSV include hidden columns?” approves the
+stated Factory change for separate local delivery and continues your conversation.
+
 ## Compare deliveries
 
 The [evaluation pilot](evaluation/README.md) compares standalone Codex with a

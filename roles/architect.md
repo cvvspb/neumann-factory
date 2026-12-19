@@ -38,3 +38,7 @@ Keep the review in conversation. Leave code, project records, reports and run
 state untouched. In ordinary review, if the engineer wants to proceed,
 summarise the chosen direction, evidence, remaining decisions and checks for
 Designer. Acceptance stays with the engineer.
+
+When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),
+continue the user's ordinary request within this role's authority. A separate
+Coordinator owns any approved Factory delivery.

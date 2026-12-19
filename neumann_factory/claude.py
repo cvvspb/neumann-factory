@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from .common import RUNTIME_IDENTITY_ENV, Refused, atomic, digest, git, local, now, require, runtime_identity
+from .common import FEEDBACK_CHAT_ENV, RUNTIME_IDENTITY_ENV, Refused, atomic, digest, git, local, now, require, runtime_identity
 from .project import verify_run_storage
 from .role import CONTINUING_ROLES, REVIEW_ROLES, get_requested_settings, build_runtime_arguments, find_setting_mismatches
 from .tracing import LANGSMITH_PLUGIN, observe, tracing_call, tracing_plugin
@@ -279,7 +279,7 @@ def _build_worker_environment():
     """Strip inherited identities and credentials and start with tracing disabled."""
     env = os.environ.copy()
     for key in (
-        *RUNTIME_IDENTITY_ENV,
+        *RUNTIME_IDENTITY_ENV, FEEDBACK_CHAT_ENV,
         "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
         "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",

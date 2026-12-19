@@ -29,3 +29,7 @@ available native session identity in the handoff metadata and mark unavailable
 runtime, model or session details `unknown`.
 The Coordinator records the report as a claim and captures verification evidence
 during integration.
+
+When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),
+continue the user's ordinary request within this role's authority. A separate
+Coordinator owns any approved Factory delivery.
