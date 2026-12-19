@@ -1,0 +1,192 @@
+## MODIFIED Requirements
+
+### Requirement: Apply settings before a fresh session starts
+
+The Factory SHALL open fresh sessions in the selected runtime with the
+requested model and effort. The settings SHALL be available before opening
+a Designer or Coordinator chat. For manual launch, identify the role and
+settings in the opening instructions. An automated Coordinator launch SHALL
+apply the caller’s settings and carry the caller’s overrides into the run.
+
+#### Scenario: Open a Coordinator after design acceptance
+
+- **WHEN** the user opens a fresh Coordinator from an accepted design handoff with an explicit Coordinator selection
+- **THEN** the choice is applied at peer-chat launch or provided to the user for manual selection before the chat starts
+
+#### Scenario: The evaluation driver launches a Coordinator
+
+- **WHEN** an evaluation driver supplies a Coordinator runtime, model and effort and explicit worker selections for an automated run
+- **THEN** the driver opens the Coordinator in the requested runtime and applies the requested model and effort through its launch controls
+- **AND** the Coordinator saves the caller's choices when starting the run and uses the saved selections for its worker launches
+
+#### Scenario: Start a Designer directly or dispatch the advisory Observer
+
+- **WHEN** the operator opens a Designer directly or dispatches an advisory Observer with an explicit role selection
+- **THEN** the launch uses that role's choice, with manual selection instructions where required for the Designer chat
+
+#### Scenario: A Codex Coordinator launches the shipped Claude Verifier
+
+- **WHEN** the Coordinator invokes `neumann-factory --project PROJECT dispatch --role verifier`
+- **THEN** the Factory launches the pinned Claude Code Verifier with the saved model and effort from the run
+- **AND** it captures the session identity and outcome without holding the Coordinator write lock for the lifetime of the worker
+- **AND** the Factory records the finished invocation and validated return for the originating run and attempt automatically under the checkout lock
+
+#### Scenario: Reject a launch that contradicts the saved role
+
+- **WHEN** the selected role belongs to Codex
+- **THEN** `dispatch` refuses before starting Claude or creating a capture
+- **AND** the run remains unchanged
+
+### Requirement: Check the settings of an already-open Coordinator chat
+
+An interactive Coordinator SHALL be able to start or resume a run in an
+existing chat without a settings confirmation. The Factory SHALL retain
+available runtime observations separately from the saved choices. Unknown
+or differing Coordinator settings alone SHALL NOT block the run.
+
+#### Scenario: An open chat uses a different Coordinator model
+
+- **WHEN** an interactive Coordinator starts with a different model or unknown effort
+- **THEN** the run can start without confirmation or a replacement chat
+- **AND** reported observations are recorded and the chosen worker settings stay intact
+
+#### Scenario: The Coordinator chat cannot observe its effort
+
+- **WHEN** the chat reports its model and omits its reasoning effort
+- **THEN** the recorded effort stays unknown and delivery can continue
+
+#### Scenario: The user cannot confirm the open Coordinator's settings
+
+- **WHEN** the user assigns the Coordinator role without any available settings
+- **THEN** the Factory allows interactive startup without requesting confirmation
+
+#### Scenario: An open chat cannot honour a saved Coordinator selection
+
+- **WHEN** a returning Coordinator records a different model or effort
+- **THEN** the difference alone does not prevent reporting, integration or completion with otherwise valid evidence
+- **AND** a mismatch on a worker still blocks that worker's result
+
+#### Scenario: Compare controlled deliveries
+
+- **WHEN** a model-matched evaluation observes a different Coordinator model or effort
+- **THEN** the evaluation driver still reports the mismatch and rejects that comparison
+
+### Requirement: Make launch failures and observations visible
+
+The Factory SHALL record requested and automatically observed settings separately. Native workers need no manual settings or failure registration. Missing
+observations stay unknown. A runtime-reported mismatch for a worker SHALL block
+that worker's result. If a launch cannot apply a setting, report the role, setting
+and failure. Before a Designer chat opens, include its requested settings
+in the launch instructions and use host evidence for observations.
+
+#### Scenario: The runtime rejects an explicit Builder choice
+
+- **WHEN** the runtime refuses the Builder model or reasoning effort requested for a dispatch
+- **THEN** the launch record identifies the rejected selection and no substitute session starts automatically
+
+#### Scenario: A saved model becomes unavailable before a repair
+
+- **WHEN** the runtime refuses a saved Builder model on a repair attempt and the operator chooses a different model
+- **THEN** the Coordinator accounts for any surviving workers and cancels the old run, preserving its settings and evidence
+- **AND** the new run uses the replacement model and records the old run ID and reason for replacement in its saved assignment
+- **AND** the replacement uses the existing per-run repair rules, including the user scope decision if the old run's budget was exhausted
+
+#### Scenario: The runtime reports the selected settings
+
+- **WHEN** the runtime automatically supplies the saved model and effort to the Factory for a fresh role session
+- **THEN** the run records those observations separately from the launch request
+
+#### Scenario: The runtime reports a different model or effort
+
+- **WHEN** the Verifier is launched with `claude-opus-5-5` at `high` and runtime evidence identifies a different model or effort
+- **THEN** the session record shows the requested and observed values and the Verifier result is blocked
+
+#### Scenario: The runtime omits the effective effort
+
+- **WHEN** the runtime reports a model identity but no effort for a session with explicit settings
+- **THEN** the session record includes the selected runtime, requested model and effort, reported model and unknown observed effort
+
+### Requirement: Resolve Architect independently of delivery
+
+The Factory SHALL support `role-settings --role architect` with its own
+settings, existing precedence, validation, revision selection and launch
+arguments. Only an explicit direct lookup SHALL select Architect. Delivery
+preflight, snapshots, worker dispatch, report submission, resume and evaluation
+SHALL retain their existing role sets.
+
+#### Scenario: Review an unattached project
+
+- **WHEN** a caller resolves Architect without a project attachment
+- **THEN** only Architect's settings, sources and arguments are returned alongside the selected revision
+- **AND** the lookup leaves the project untouched
+
+#### Scenario: Override Architect alone
+
+- **WHEN** a caller overrides Architect's effort
+- **THEN** the applicable model and runtime are retained and Explorer and delivery selections are unchanged
+
+#### Scenario: Refuse a run-based review
+
+- **WHEN** a caller requests Architect with `--run`
+- **THEN** the helper refuses with direct launch guidance and leaves any saved run unchanged
+
+### Requirement: Capture initial Coordinator identity automatically
+
+At `start` the Factory SHALL record the available Coordinator runtime, session
+and thread IDs from unambiguous runtime environment data. Missing or ambiguous
+observations SHALL stay unknown without blocking delivery. The Factory SHALL
+preserve requested settings separately and reject `--session-id`, `--runtime`,
+`--model` and `--effort` on `start`.
+
+#### Scenario: Two Coordinators in one Codex session
+
+- **WHEN** two Coordinators have the same `CODEX_SESSION_ID` and different `CODEX_THREAD_ID` values
+- **THEN** each run records its own thread and the shared session separately with runtime codex
+- **AND** observing one thread does not attribute its failures to another thread
+
+#### Scenario: A Claude Code Coordinator
+
+- **WHEN** the Coordinator runs start with only a valid `CLAUDE_CODE_SESSION_ID` identifying its runtime
+- **THEN** the record identifies Claude Code and its session without inventing a Codex thread
+
+#### Scenario: Partial or conflicting runtime data
+
+- **WHEN** only one Codex identifier is available or the environment is missing, malformed or identifies conflicting runtimes
+- **THEN** the helper records only unambiguous valid identity data without asking the caller for missing information
+- **AND** it does not copy requested model or effort into the observed fields
+
+#### Scenario: Reject manual start observations
+
+- **WHEN** a caller passes any removed flag to start
+- **THEN** the helper refuses before creating a run
+- **AND** automatic capture, external report submission, worker enforcement and controlled evaluation continue to operate
+
+## ADDED Requirements
+
+### Requirement: Associate returns with their worker automatically
+
+The Factory SHALL keep native reports and Factory dispatches bound to their
+actual role and originating assignment attempt. It SHALL preserve the
+difference between observations, claims and captured checks. The public
+interface SHALL omit manual session registration, capture paths, settings,
+launch failures and duplicate producer or role options.
+
+#### Scenario: Import an external worker return
+
+- **WHEN** the Coordinator supplies `report ROLE FILE [--session-id ID]` for a builder, verifier or observer, or a native Builder report on integrate
+- **THEN** the Factory records the report together with available identity, without requiring advance registration or a separate report-producer flag
+- **AND** conflicting IDs, known stale sessions or wrong attempts cannot be accepted, and reports cannot bypass a failed or mismatched producer
+- **AND** the Coordinator must obtain a fresh native verdict for the current integration and checks, and the Factory still verifies its evidence and known provenance
+
+#### Scenario: Capture a successful dispatch
+
+- **WHEN** a Factory-dispatched reporting worker returns
+- **THEN** the helper preserves the invocation, raw output and available observations, associates the unambiguous final result with its exact session and registers it once without another command
+- **AND** Builder and Observer returns retain their own formats, and a Verifier must supply a single valid JSON verdict for the current pinned commit, agreement and required evidence
+- **AND** recording a Builder return alone does not integrate it and recording a Verifier verdict alone does not complete delivery
+
+#### Scenario: Protect against stale and ambiguous returns
+
+- **WHEN** a launch fails, output is ambiguous or malformed, the worker has a known settings mismatch, or the active run, assignment, attempt or applicable verification context changed during dispatch
+- **THEN** the failure or stale outcome and original evidence remain inspectable without granting approval or attaching the return to another run
+- **AND** the Coordinator can safely recover a completed capture after interruption using its identity without guessing the latest worker, duplicating the return or accepting inconsistent report bytes
