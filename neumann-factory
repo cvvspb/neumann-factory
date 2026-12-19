@@ -56,7 +56,6 @@ def parser():
     cp = sub.add_parser("checkpoint", allow_abbrev=False)
     cp.add_argument("--reason", required=True)
     cp.add_argument("--phase", choices=sorted(PHASES - {"complete"}))
-    cp.add_argument("--next")
     cp.add_argument("--blocker", action="append")
     cp.add_argument("--clear-blockers", action="store_true")
     cp.add_argument("--reconcile", action="store_true")

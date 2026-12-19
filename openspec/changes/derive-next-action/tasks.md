@@ -1,8 +1,8 @@
 ## 1. Derive guidance
 
-- [ ] 1.1 Integrate the dispatch changes. Remove the checkpoint input, migrate callers and update examples, instructions and workflow.
-- [ ] 1.2 Centralise next-action generation and preserve diagnostics, explicit decisions and evidence checks.
-- [ ] 1.3 Test a full handoff with no manual next action, interruptions, stale and failed evidence, blockers, repair, terminal runs and rejection without mutation.
+- [x] 1.1 Integrate the dispatch changes. Remove the checkpoint input, migrate callers and update examples, instructions and workflow.
+- [x] 1.2 Centralise next-action generation and preserve diagnostics, explicit decisions and evidence checks.
+- [x] 1.3 Test a full handoff with no manual next action, interruptions, stale and failed evidence, blockers, repair, terminal runs and rejection without mutation.
 
 ## 2. Verify and integrate
 

@@ -53,7 +53,9 @@ See the [operating guide](../docs/OPERATING_GUIDE.md#choose-role-settings-before
 
 Own one bounded run and one builder at a time. Use the helper as the sole writer
 of operational state. Record the outcome, source references, invariants,
-exclusions, required checks, blockers and next action. After an interruption,
+exclusions, required checks and blockers. Use the next action derived from
+recorded progress and current observations as guidance. You decide when to
+take each step. After an interruption,
 use `resume` against the actual checkout and resolve mismatches before any
 dispatch, including the first Builder dispatch. Confirm unfinished workers have
 stopped before acknowledging them or repeating a stateful action.

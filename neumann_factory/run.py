@@ -19,6 +19,7 @@ from .tracing import observe_run
 
 TERMINAL = {"complete", "cancelled"}
 PHASES = {"building", "verifying", "blocked", "complete", "cancelled"}
+REPAIR_LIMIT_BLOCKER = "Repair budget exhausted; a human scope decision is needed."
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -26,7 +27,6 @@ class Checkpoint:
     """Changes requested together in one Coordinator checkpoint."""
     reason: str
     phase: str | None = None
-    next: str | None = None
     blocker: list[str] | None = None
     clear_blockers: bool = False
     reconcile: bool = False
@@ -211,10 +211,6 @@ class Run:
         assignment = _read_assignment(args.assignment)
         current = read_candidate(root)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
-        builder = selections["builder"]
-        dispatch = ("Run `dispatch --role builder`."
-                    if builder["runtime"] == "claude-code"
-                    else "Use the Codex host or CLI with the saved Builder model and effort.")
         run = local(root, ".agent/runs/" + run_id)
         run.mkdir()
         state = {"run_id": run_id, "project_id": config["project_id"],
@@ -228,10 +224,6 @@ class Run:
                  "role_settings": selections,
                  "repair_limit": config.get("repair_limit", 2), "run_repairs": 0,
                  "blockers": [], "checks": [], "reports": [],
-                 "next_action": "Dispatch the Builder directly using the saved assignment and pinned Builder role. "
-                                f"{dispatch} "
-                                "After an interruption, run `resume` and resolve "
-                                "any mismatches before dispatch.",
                  "active_verifier": None, "history": []}
         session.record_coordinator(state)
         instance = cls(root, framework, run, state)
@@ -265,8 +257,8 @@ class Run:
         self._update_progress(args)
         imported, problem = session.record_launch(run, state, args)
         problem = self.evidence.record_return(args, imported, problem)
-        self._save("checkpoint", args.reason)
-        result = {"phase": state["phase"], "next_action": state["next_action"], "run_id": state["run_id"]}
+        next_action = self._save("checkpoint", args.reason)
+        result = {"phase": state["phase"], "next_action": next_action, "run_id": state["run_id"]}
         if problem:
             result.update(exit_code=2, session_problem=problem)
         return result
@@ -297,10 +289,8 @@ class Run:
 
     def _advance_assignment(self, args):
         run, state = self.directory, self._state
-        if state["run_repairs"] >= MAX_RUN_REPAIRS or (args.repair and
-                state["assignments"][-1]["repairs"] >= state["repair_limit"]):
-            state.update(phase="blocked", blockers=["Repair budget exhausted; a human scope decision is needed."],
-                         next_action="Stop repairs. Review evidence and decide whether to end or materially rescope the work.")
+        if self._repair_budget_exhausted(same_assignment=args.repair):
+            state.update(phase="blocked", blockers=[REPAIR_LIMIT_BLOCKER])
             self._save("repair-limit", args.reason)
             raise Refused("Repair budget exhausted; run is blocked.")
         if args.new_assignment:
@@ -317,6 +307,11 @@ class Run:
         self.evidence.invalidate(args.reason)
         state["phase"] = "building"
 
+    def _repair_budget_exhausted(self, *, same_assignment):
+        state = self._state
+        return (state["run_repairs"] >= MAX_RUN_REPAIRS
+                or (same_assignment and state["assignments"][-1]["repairs"] >= state["repair_limit"]))
+
     def _update_progress(self, args):
         state = self._state
         if args.phase:
@@ -329,8 +324,6 @@ class Run:
             state["blockers"] = args.blocker
         if args.clear_blockers:
             state["blockers"] = []
-        if args.next:
-            state["next_action"] = args.next
 
     def execute_check(self, check_id: str):
         """Check workflow preconditions before capturing a configured command."""
@@ -363,11 +356,10 @@ class Run:
         try:
             report_id = self._verify_completion()
         except Refused as error:
-            state.update(phase="blocked", blockers=[str(error)],
-                         next_action="Inspect the blocker; reconcile changes, capture required checks, and obtain a fresh verifier.")
+            state.update(phase="blocked", blockers=[str(error)])
             self._save("completion-blocked", str(error))
             raise
-        state.update(phase="complete", blockers=[], next_action="Accepted result verified. Stop this bounded run.")
+        state.update(phase="complete", blockers=[])
         self._save("complete", "Current candidate, accepted inputs, required checks and verifier hashes agree.")
         return {"run_id": state["run_id"], "phase": "complete", "candidate_commit": state["candidate"]["commit"],
                 "verifier_report": report_id}
@@ -375,15 +367,18 @@ class Run:
     def refresh_handoff(self):
         """Report current drift and rewrite only the generated handoff."""
         root, run, state = self.root, self.directory, self._state
-        problems = self._find_mismatches()
-        next_action = self._write_handoff(problems)
+        candidate = read_candidate(root)
+        problems = self._find_mismatches(candidate)
+        unfinished = self.evidence.list_unfinished_checks()
+        next_action = self._derive_next_action(problems, unfinished)
+        self._write_handoff(next_action, problems)
         return {"run_id": state["run_id"], "phase": state["phase"], "change": state["change"],
-                "candidate": read_candidate(root), "mismatches": problems,
+                "candidate": candidate, "mismatches": problems,
                 "role_settings": state.get("role_settings"),
-                "unfinished_check_ids": self.evidence.list_unfinished_checks(),
+                "unfinished_check_ids": unfinished,
                 "blockers": state["blockers"], "next_action": next_action, "handoff": str(run / "handoff.md")}
 
-    def _find_mismatches(self):
+    def _find_mismatches(self, candidate=None):
         root, framework, run, state = self.root, self.framework, self.directory, self._state
         problems = []
         try:
@@ -396,7 +391,7 @@ class Run:
                 problems.append("Required checks differ from current configuration.")
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
             problems.append("Cannot resolve current inputs: " + str(error))
-        if read_candidate(root) != state["candidate"]:
+        if (read_candidate(root) if candidate is None else candidate) != state["candidate"]:
             problems.append("Candidate HEAD or working-tree contents changed.")
         for artifact in state["inputs"] + state["assignments"]:
             if not intact(run, artifact):
@@ -407,20 +402,91 @@ class Run:
     def _save(self, event, reason):
         """Atomically replace the authoritative state before regenerating the handoff."""
         run, state = self.directory, self._state
+        unfinished = self.evidence.list_unfinished_checks()
+        problems = []
+        # Start and successful checkpoints just read or reconciled the inputs and candidate.
+        # A command can change either, and a refused completion may have detected drift.
+        if event in {"check-finished", "completion-blocked"}:
+            try:
+                problems = self._find_mismatches()
+            except (OSError, Refused) as error:
+                problems = ["Cannot inspect current progress: " + str(error)]
+        next_action = self._derive_next_action(problems, unfinished)
+        state["next_action"] = next_action
         state["updated_at"] = now()
         state["history"].append({"at": now(), "event": event, "reason": reason})
         atomic(local(run, "run.json"), json.dumps(state, indent=2).encode() + b"\n")
-        self._write_handoff()
+        self._write_handoff(next_action, problems)
+        return next_action
 
-    def _write_handoff(self, mismatches=()):
+    def _derive_next_action(self, mismatches, unfinished):
+        """Describe the next useful step without changing progress or granting approval."""
+        run, state = self.directory, self._state
+        if state["phase"] == "complete":
+            return "Accepted result verified. Stop this bounded run."
+        if state["phase"] == "cancelled":
+            return "Run cancelled. Stop delivery and retain the run record for inspection."
+        if unfinished:
+            return ("Inspect unfinished workers; confirm they stopped before checkpoint --reconcile --ack-stopped. "
+                    "Do not replay commands.")
+        if mismatches:
+            return ("Inspect mismatches and resolve them before continuing. Use checkpoint --reconcile with a reason "
+                    "to record approved changes, then obtain fresh checks and verification as needed.")
+        if state["phase"] == "blocked" and REPAIR_LIMIT_BLOCKER in state["blockers"]:
+            return "Stop repairs. Review evidence and decide whether to end or materially rescope the work."
+        if state["blockers"] or state["phase"] == "blocked":
+            return "Inspect the blockers and decide how to resolve them before continuing delivery."
+        try:
+            session.require_current_coordinator(state)
+            session.require_coordinator_session(run, state)
+        except Refused as error:
+            return str(error)
+        if state["phase"] == "building":
+            return self._building_action()
+        return self._verification_action()
+
+    def _building_action(self):
+        run, state = self.directory, self._state
+        problem = session.latest_session_problem(run, state, "builder")
+        if problem:
+            return problem + " Inspect the failure and decide how to recover using the saved Builder settings."
+        if self.evidence.has_current_builder_return():
+            return ("Review and integrate the current Builder return. Commit authorised work and record the "
+                    "candidate before moving to verifying.")
+        if session.find_latest_session(state, "builder"):
+            return "Inspect the recorded Builder session and collect its return before dispatching another Builder."
+        builder = (state.get("role_settings") or {}).get("builder", {})
+        dispatch = ("Run `dispatch --role builder`." if builder.get("runtime") == "claude-code"
+                    else "Use the Codex host or CLI with the saved Builder model and effort.")
+        return ("Dispatch the Builder directly using the saved assignment and pinned Builder role. "
+                f"{dispatch} After an interruption, run `resume` and resolve any mismatches before dispatch.")
+
+    def _verification_action(self):
+        run, state = self.directory, self._state
+        if state["candidate"]["status"]:
+            return ("Inspect the dirty candidate. Preserve unrelated paths and prepare and reconcile a clean "
+                    "committed candidate before capturing required evidence.")
+        outstanding = self.evidence.outstanding_required_checks()
+        if outstanding:
+            commands = ", ".join(f"`check --id {check_id}`" for check_id in outstanding)
+            return "Capture eligible passing results for the outstanding required checks: " + commands + "."
+        if state["active_verifier"]:
+            try:
+                self.evidence.validate_for_completion()
+            except (Refused, OSError, ValueError, KeyError, TypeError, IndexError) as error:
+                guidance = f"Inspect the current Verifier report: {error} "
+                if self._repair_budget_exhausted(same_assignment=True):
+                    return guidance + "If another repair is needed, review the evidence and seek a human scope decision."
+                return guidance + "Decide whether to repair, obtain fresh verification, or stop."
+            return "Required checks and the current Verifier report qualify. Run `complete` to validate and close the run."
+        problem = session.latest_session_problem(run, state, "verifier")
+        if problem:
+            return problem + " Inspect the failure before obtaining fresh verification using the saved settings."
+        return "Obtain a fresh Verifier review of the current candidate and checks, then record the report and session evidence."
+
+    def _write_handoff(self, next_action, mismatches):
         run, state = self.directory, self._state
         assignment = state["assignments"][-1]
-        next_action = state["next_action"]
-        unfinished = self.evidence.list_unfinished_checks()
-        if unfinished:
-            next_action = "Inspect unfinished workers; confirm they stopped before checkpoint --reconcile --ack-stopped. Do not replay commands."
-        elif mismatches:
-            next_action = "Inspect mismatches, then explicitly checkpoint --reconcile with a reason; obtain fresh checks and verification."
         try:
             assignment_text = _read_saved_assignment(run, assignment).decode()
         except (OSError, Refused):
@@ -446,7 +512,6 @@ class Run:
         rows += ["", "## Recent history / completed work", ""]
         rows += [f'- {h["at"]} {h["event"]}: {h["reason"]}' for h in state["history"][-12:]]
         atomic(local(run, "handoff.md"), ("\n".join(rows) + "\n").encode())
-        return next_action
 
     @contextmanager
     def observe_updates(self):

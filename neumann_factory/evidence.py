@@ -79,6 +79,9 @@ class Evidence:
         atomic(local(run, path), data)
         metadata = {"id": identity, "kind": kind, "path": path, "sha256": digest(data),
                     "at": now(), "classification": "agent report; not a tool-captured check"}
+        if kind == "builder":
+            assignment = state["assignments"][-1]
+            metadata.update(assignment_id=assignment["id"], attempt=assignment["attempt"])
         if index is not None:
             metadata["session_index"] = index
         state["reports"].append(metadata)
@@ -127,6 +130,39 @@ class Evidence:
                 problems.append("Verifier report altered or missing: " + report["path"])
         return problems
 
+    def _latest_required_checks(self, required):
+        return {c["check_id"]: c for c in self._state["checks"] if c["check_id"] in required}
+
+    def _validate_required_result(self, record, required):
+        run, state = self.directory, self._state
+        require(record["outcome"] == "passed" and record["exit_status"] == 0 and record["eligible"],
+                "Required evidence is failed, unfinished or ineligible: " + record["id"])
+        require(record["before"] == state["candidate"] == record["after"] and
+                record["accepted_input_fingerprint"] == state["accepted_input_fingerprint"] and
+                set(record["required_check_ids"]) == required, "Required evidence is stale: " + record["id"])
+        require(_all_outputs_recorded(record) and all(intact(run, x) for x in record["outputs"]),
+                "Check output hash mismatch: " + record["id"])
+
+    def outstanding_required_checks(self) -> list[str]:
+        """List configured checks whose latest result cannot support completion."""
+        required = set(self._state["required_check_ids"])
+        latest = self._latest_required_checks(required)
+        outstanding = list(required - latest.keys())
+        for check_id, record in latest.items():
+            try:
+                self._validate_required_result(record, required)
+            except Refused:
+                outstanding.append(check_id)
+        return sorted(outstanding)
+
+    def has_current_builder_return(self) -> bool:
+        """Recognise an intact Builder report for the current assignment attempt."""
+        run, state = self.directory, self._state
+        assignment = state["assignments"][-1]
+        return any(report["kind"] == "builder" and report.get("assignment_id") == assignment["id"]
+                   and report.get("attempt") == assignment["attempt"] and intact(run, report)
+                   and not session.find_producer_problem(run, state, report) for report in state["reports"])
+
     def validate_for_completion(self) -> str:
         """Require a valid pass citing the latest required results and return its report ID."""
         run, state = self.directory, self._state
@@ -147,18 +183,12 @@ class Evidence:
         for reference in report["requirement_references"]:
             require(reference in sources or any(reference.startswith(path + "#") for path in sources),
                     "Verifier requirement references must name accepted canonical inputs: " + reference)
-        latest = {c["check_id"]: c for c in state["checks"] if c["check_id"] in required}
+        latest = self._latest_required_checks(required)
         require(set(latest) == required, "Missing required checks: " + ", ".join(sorted(required - set(latest))))
         require(set(report["evidence_ids"]) == {c["id"] for c in latest.values()},
                 "Verifier evidence must identify the latest result for every required check.")
         for record in latest.values():
-            require(record["outcome"] == "passed" and record["exit_status"] == 0 and record["eligible"],
-                    "Required evidence is failed, unfinished or ineligible: " + record["id"])
-            require(record["before"] == state["candidate"] == record["after"] and
-                    record["accepted_input_fingerprint"] == state["accepted_input_fingerprint"] and
-                    set(record["required_check_ids"]) == required, "Required evidence is stale: " + record["id"])
-            require(_all_outputs_recorded(record) and all(intact(run, x) for x in record["outputs"]),
-                    "Check output hash mismatch: " + record["id"])
+            self._validate_required_result(record, required)
         return metadata["id"]
 
     def describe_results(self) -> list[str]:

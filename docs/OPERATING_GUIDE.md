@@ -795,8 +795,7 @@ After the builder returns, commit only the assignment files and record the retur
 python3 "$FACTORY/neumann-factory" resume
 python3 "$FACTORY/neumann-factory" checkpoint \
   --reconcile --reason 'Integrated and committed the accepted assignment' \
-  --report-kind builder --report /path/to/builder-return.txt --phase verifying \
-  --next 'Capture required checks, then obtain a fresh verifier'
+  --report-kind builder --report /path/to/builder-return.txt --phase verifying
 python3 "$FACTORY/neumann-factory" check --id unit
 ```
 
@@ -855,13 +854,17 @@ the run's Factory revision and role choices fixed.
 
 ### Resume a run
 
-Before pausing, checkpoint completed work in `--reason`, blockers via repeated
-`--blocker`, and a concrete `--next`. Record observable session information with
+Before pausing, checkpoint completed work in `--reason` and blockers via repeated
+`--blocker`. Record observable session information with
 `--session-role`, `--session-id`, `--runtime`, `--model` and `--effort`.
 Missing observations stay unknown.
 
-`resume` compares current facts for the active run and regenerates `handoff.md`
-without changing `run.json` or rerunning anything. Use `resume --run ID` to
+`checkpoint` and `resume` derive `next_action` from run progress and current
+observations. The handoff shows recovery steps, outstanding required checks,
+when to obtain a fresh review, or when the evidence qualifies for `complete`.
+The Coordinator decides and runs each step.
+`resume` regenerates `handoff.md` without changing `run.json` or rerunning
+anything. Use `resume --run ID` to
 inspect a specific run, including one that completed or was cancelled.
 If the helper identifies a different Coordinator, inspect the handoff and
 register the takeover with `checkpoint --session-role coordinator --reason ...`
@@ -895,7 +898,7 @@ Both paths count against the hard four-repair run ceiling. Reaching a limit save
 a blocked state. An observer does not reset limits. Import an advisory return via
 `--report-kind observer`; the helper never acts on its recommendations.
 
-Cancellation uses `checkpoint --phase cancelled --reason ... --next ...` and
+Cancellation uses `checkpoint --phase cancelled --reason ...` and
 preserves records. If checks are unfinished, cancellation requires `--ack-stopped`
 after confirming workers and descendants stopped. Replacement runs are refused
 while any earlier run still records a running check.

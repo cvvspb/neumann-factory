@@ -69,7 +69,7 @@ def _list_attempt_sessions(state, role):
              (assignment["id"], assignment["attempt"]))]
 
 
-def _find_latest_session(state, role):
+def find_latest_session(state, role):
     sessions = _list_attempt_sessions(state, role)
     return sessions[-1] if sessions else None
 
@@ -100,7 +100,7 @@ def _find_session_problem(run, state, session):
 
 def require_coordinator_session(run, state):
     """Refuse a state change if the latest Coordinator session has an unresolved problem."""
-    problem = _find_session_problem(run, state, _find_latest_session(state, "coordinator"))
+    problem = latest_session_problem(run, state, "coordinator")
     if problem:
         raise Refused(problem + " Record a fresh Coordinator using the saved settings.")
 
@@ -108,7 +108,7 @@ def require_coordinator_session(run, state):
 def require_current_coordinator(state):
     """Compare native threads first, falling back to independently known sessions."""
     runtime, session_id, thread_id = runtime_identity()
-    current = _find_latest_session(state, "coordinator")
+    current = find_latest_session(state, "coordinator")
     if runtime is None or current is None:
         return
     saved_thread = current.get("thread_id", "unknown")
@@ -255,6 +255,11 @@ def find_producer_problem(run, state, metadata):
     return None
 
 
+def latest_session_problem(run, state, role):
+    """Inspect the latest recorded session for this role and assignment attempt."""
+    return _find_session_problem(run, state, find_latest_session(state, role))
+
+
 def describe_settings(run, state):
     """Summarise the pinned roles and any current session problems for a handoff."""
     rows = []
@@ -263,7 +268,7 @@ def describe_settings(run, state):
         for role, settings in state["role_settings"].items():
             values = ", ".join(f"{field} {settings[field]} ({settings['sources'][field]})" for field in ROLE_FIELDS)
             rows.append(f"- {role}: {values}")
-            problem = _find_session_problem(run, state, _find_latest_session(state, role))
+            problem = latest_session_problem(run, state, role)
             if problem:
                 rows.append(f"  - {problem}")
     return rows

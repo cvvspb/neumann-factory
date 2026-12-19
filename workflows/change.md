@@ -113,8 +113,8 @@ mandatory, block the dependent step and continue independent work.
    assignment requires an explicit recorded reason to reset the budget. Observer
    advice never resets it. Repair, reconcile, recheck and obtain a new verifier.
 7. `complete` validates candidate, inputs, required checks, output/report hashes
-   and the verifier verdict. If blocked, save evidence,
-   blocker and next action. `checkpoint --phase cancelled` records cancellation;
+   and the verifier verdict. If blocked, preserve the evidence and inspect
+   the recorded blocker and derived guidance. `checkpoint --phase cancelled` records cancellation;
    reconcile any surviving worker before replacement work. Include the old run
    ID and reason for replacement in the new run's assignment. For changed
    role choices, resolve a new selection and pass it to `start --role-settings`.
@@ -134,9 +134,10 @@ mandatory, block the dependent step and continue independent work.
    [landing and cleanup recipe](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
    Stop after the applicable delivery steps.
 
-When pausing a run, checkpoint completed work and next action. A fresh
+When pausing a run, checkpoint completed work and blockers. A fresh
 Coordinator reads its pinned role, runs `resume` in the worktree, and reads the
-handoff, applicable instructions and canonical documents. Register a takeover
+handoff, applicable instructions and canonical documents. The helper derives
+the next action from recorded progress and observations. Register a takeover
 from another chat with `checkpoint --session-role coordinator` and a reason.
 The Coordinator must not automatically replay commands or trust stale
 completion. `run.json` is the sole operational authority. `handoff.md` is a
