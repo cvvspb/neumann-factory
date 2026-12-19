@@ -36,3 +36,31 @@ introduce no public CLI options or configuration settings.
 - **WHEN** another checkout or run starts verification or a worker of another role returns
 - **THEN** the Factory never continues another run's or another role's session as the Verifier
 - **AND** reusing a Verifier cannot revive expired approval, bypass mandatory checks or grant the Builder authority to review its own work
+
+### Requirement: Continue a Builder conversation within one run
+
+The Coordinator SHALL normally continue the Builder conversation across
+repairs within a run, including when revising an assignment. The Coordinator
+SHALL decide when to use a fresh Builder. The Factory SHALL keep the
+assignment, attempt and each distinct invocation and return identifiable
+independently of conversation reuse. No new CLI option or setting is required.
+
+#### Scenario: Repair in the same conversation
+
+- **WHEN** the Coordinator returns an integrated result to building and continues an available Builder conversation
+- **THEN** the Builder receives the current assignment and repair context and inspects the current checkout before editing
+- **AND** the new return belongs to this attempt, preserving prior reports, captures and any changes integrated since the last turn
+- **AND** a revised assignment may continue the same conversation without adopting work from an earlier attempt as its return
+
+#### Scenario: Choose a fresh Builder
+
+- **WHEN** continuation is unavailable or the Coordinator chooses to replace the Builder, for example after repeated failure or a change of direction
+- **THEN** a fresh Builder can take the current assignment with the saved role settings without starting another run or losing progress
+- **AND** the Coordinator accounts for outstanding workers before replacement to prevent overlapping edits
+
+#### Scenario: Keep the provenance of continued work
+
+- **WHEN** a native Builder supplies a return or a Factory dispatch completes
+- **THEN** continuation cannot credit an old report or capture as a new return, mix roles or runs, or bypass producer and attempt validation
+- **AND** distinct invocation records and their original evidence remain available with or without tracing
+- **AND** ambiguous or delayed returns cannot supersede the current attempt and repeat imports cannot duplicate credit
