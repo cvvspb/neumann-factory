@@ -2080,7 +2080,8 @@ class FactoryTests(unittest.TestCase):
         self.cp("--session-role", "verifier", "--session-id", "native-before-check")
         self.check()
         capture = str(Path(earlier["capture_directory"]) / "invocation.json")
-        for args in (("--session-capture", capture), ("--report-session-id", "native-before-check")):
+        for args in (("--session-capture", capture), ("--report-session-id", "native-before-check"),
+                     ("--session-role", "verifier", "--session-id", "native-before-check")):
             rejected = self.report(session_args=args, expected=2)
             self.assertIn("check results at verification launch", json.loads(rejected.stdout)["session_problem"])
         with patch.dict(os.environ, env):
@@ -3965,6 +3966,144 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.state()["checks"][0]["id"], original["id"])
         self.assertEqual(self.call("complete")["phase"], "complete")
 
+    def test_unavailable_check_cwd_allows_repair_and_other_development_checks(self):
+        cwd = self.root / "scratch"
+        cwd.mkdir()
+        ignore = self.root / ".gitignore"
+        ignore.write_text(ignore.read_text() + "/scratch\n")
+        check = {"id": "local", "cwd": cwd.name,
+                 "argv": [sys.executable, "-c", "from pathlib import Path; Path('ran').touch()"]}
+        self.config["checks"].append(check)
+        self.config_path.write_text(json.dumps(self.config))
+        commit(self.root)
+        self.start()
+        self.check(identity="local")
+        self.check()
+        self.report()
+        pinned = self.state()
+        (cwd / "ran").unlink()
+        cwd.rmdir()
+
+        problem = "Unavailable check working directory for local (scratch)."
+        resumed = self.call("resume")
+        self.assertEqual(resumed["checkout"], pinned["candidate"])
+        self.assertTrue(any(message.startswith(problem) for message in resumed["mismatches"]))
+        self.assertIn("`repair`", resumed["next_action"])
+        self.assertEqual(self.state(), pinned)
+        self.assertIn(problem, self.call("complete", expected=2).stderr)
+        repaired = self.call("repair")
+        self.assertIsNone(self.state()["candidate"])
+        self.assertEqual(self.state()["run_repairs"], 1)
+        self.assertEqual(self.state()["reports"], pinned["reports"])
+        self.assertIsNone(self.state()["active_verifier"])
+        self.assertFalse(any(c["eligible"] for c in self.state()["checks"]))
+        self.assert_next_action("Inspect the blockers", checkpoint=repaired)
+        cleared = self.cp("--clear-blockers")
+        self.assert_next_action("capture development checks", checkpoint=cleared)
+
+        before = (self.directory / "run.json").read_bytes()
+        self.assertIn(problem, self.check(identity="local", expected=2).stderr)
+        cwd.write_text("This is a file.")
+        self.assertIn(problem, self.check(identity="local", expected=2).stderr)
+        cwd.unlink()
+        cwd.symlink_to(self.area)
+        refusal = self.check(identity="local", expected=2)
+        self.assertIn("Symlink is not a managed path", refusal.stderr)
+        self.assertFalse((self.area / "ran").exists())
+        self.assertFalse((self.root / "ran").exists())
+        self.assertEqual((self.directory / "run.json").read_bytes(), before)
+        self.assertEqual(self.call("resume")["unfinished_check_ids"], [])
+        self.assertTrue(self.check()["eligible"])
+        self.assertIn(problem, self.call("integrate", expected=2).stderr)
+
+        cwd.unlink()
+        cwd.mkdir()
+        integrated = self.call("integrate")
+        self.assert_next_action("`check --id local`", checkpoint=integrated)
+        self.report()
+        self.assertIn("ineligible", self.call("complete", expected=2).stderr)
+        self.cp("--clear-blockers")
+        self.check(identity="local")
+        self.assertTrue((cwd / "ran").is_file())
+        self.report()
+        self.assertEqual(self.call("complete")["phase"], "complete")
+
+    def test_unavailable_check_cwd_allows_new_assignment_at_assignment_limit(self):
+        cwd = self.root / "src"
+        cwd.mkdir()
+        source = cwd / "code.py"
+        source.write_text("# implementation\n")
+        self.config["checks"][0]["cwd"] = cwd.name
+        self.config["repair_limit"] = 0
+        original = json.dumps(self.config)
+        self.config_path.write_text(original)
+        commit(self.root)
+        self.start()
+        self.check()
+        self.assert_next_action("`checkpoint --new-assignment FILE`", checkpoint=self.report(verdict="fail"))
+        pinned = self.state()
+        source.unlink()
+        cwd.rmdir()
+
+        resumed = self.call("resume")
+        guidance = resumed["next_action"]
+        self.assertIn("Restore the pinned candidate", guidance)
+        self.assertIn(guidance, Path(resumed["handoff"]).read_text())
+        self.assertIn("assignment has exhausted its repair budget", guidance)
+        self.assertIn("`checkpoint --new-assignment FILE`", guidance)
+        self.assertNotIn("`repair`", guidance)
+        self.assignment.write_text("Restore src as part of a materially revised assignment.")
+        recovery = ("--new-assignment", str(self.assignment))
+        self.config["checks"][0]["cwd"] = "different-missing-directory"
+        self.config_path.write_text(json.dumps(self.config))
+        self.assertIn("Required checks differ", self.cp(*recovery, expected=2).stderr)
+        self.config_path.write_text(original)
+        self.assertEqual(self.state(), pinned)
+
+        refusal = self.call("repair", expected=2)
+        self.assertIn("assignment has exhausted its repair budget", refusal.stderr)
+        revised = self.cp(*recovery, "--clear-blockers")
+        state = self.state()
+        self.assertEqual(revised["phase"], "building")
+        self.assertIsNone(state["candidate"])
+        self.assertEqual(state["inputs"], pinned["inputs"])
+        self.assertEqual(state["reports"], pinned["reports"])
+        self.assertEqual(state["run_repairs"], 1)
+        self.assertEqual(state["assignments"][-1]["attempt"], 1)
+        self.assert_next_action("original configured check paths", checkpoint=revised)
+
+    def test_check_cwd_replaced_before_spawn_finishes_as_unavailable(self):
+        from neumann_factory.evidence import Evidence
+        from neumann_factory.project import read_candidate
+
+        cwd = self.root / "scratch"
+        cwd.mkdir()
+        self.config["checks"][0].update(cwd=cwd.name, argv=[
+            sys.executable, "-c", "from pathlib import Path; Path('ran').touch()",
+        ])
+        self.config_path.write_text(json.dumps(self.config))
+        commit(self.root)
+        self.create_run()
+        state = self.state()
+        evidence = Evidence(self.directory, state)
+        events = []
+
+        def save(event, _reason):
+            events.append(event)
+            if event == "check-running":
+                cwd.rmdir()
+                cwd.symlink_to(self.area)
+
+        fingerprint = state["accepted_input_fingerprint"]
+        result = evidence.execute_check(self.root, "unit", save, read_candidate(self.root), fingerprint,
+                                        lambda _checkout: ([], fingerprint))
+        self.assertEqual(events, ["check-running", "check-finished"])
+        self.assertEqual(result["outcome"], "unavailable")
+        self.assertFalse(result["eligible"])
+        self.assertIsNotNone(state["checks"][0]["finished_at"])
+        self.assertEqual(evidence.list_unfinished_checks(), [])
+        self.assertFalse((self.area / "ran").exists())
+
     def test_same_agreement_bytes_at_a_new_revision_cannot_release_the_pin(self):
         self.start("--accepted-revision", "HEAD")
         self.check()
@@ -4213,7 +4352,8 @@ class FactoryTests(unittest.TestCase):
         self.call("repair", expected=2)
         self.assertEqual(self.state()["phase"], "verifying")
         self.assertIn("Repair refused", self.state()["history"][-1]["reason"])
-        self.assert_next_action("Stop repairs")
+        guidance = self.assert_next_action("Stop repairs")
+        self.assertIn("`checkpoint --new-assignment FILE`", guidance)
         self.cp("--new-assignment", str(self.assignment), expected=2)
         (self.root / "code.py").write_text("# Checkout drift after verification\n")
         self.assignment.write_text("Materially revised R1 assignment; different boundary, same source.\n")
@@ -4227,7 +4367,20 @@ class FactoryTests(unittest.TestCase):
         self.call("integrate")
         self.call("repair", expected=2)
         self.assertEqual(self.state()["run_repairs"], 4)
-        self.assert_next_action("Stop repairs")
+        guidance = self.assert_next_action("Stop repairs")
+        self.assertIn("run-wide repair limit is exhausted", guidance)
+        self.assertNotIn("`checkpoint --new-assignment FILE`", guidance)
+        source = self.root / "code.py"
+        original = source.read_bytes()
+        source.write_text("# Drift at the run ceiling with one assignment repair remaining.\n")
+        drift = self.call("resume")["next_action"]
+        self.assertIn("Restore the pinned candidate", drift)
+        self.assertIn("run-wide repair limit is exhausted", drift)
+        self.assertNotIn("assignment has exhausted", drift)
+        self.assertNotIn("`checkpoint --new-assignment FILE`", drift)
+        self.assertNotIn("`repair`", drift)
+        self.assertIn(drift, (self.directory / "handoff.md").read_text())
+        source.write_bytes(original)
         self.cp("--clear-blockers")
         self.call("repair", expected=2)
         self.assertEqual(self.state()["run_repairs"], 4)

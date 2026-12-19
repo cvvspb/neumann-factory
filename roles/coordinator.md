@@ -55,10 +55,11 @@ Own one bounded run and one builder at a time. Use the helper as the sole writer
 of operational state. Record the outcome, source references, invariants,
 exclusions, required checks and blockers. Use the next action derived from
 recorded progress and current observations as guidance. You decide when to
-take each step. After an interruption,
-use `resume` against the actual checkout and resolve mismatches before any
-dispatch, including the first Builder dispatch. Confirm unfinished workers have
-stopped before acknowledging them or repeating a stateful action.
+take each step. After an interruption, use `resume` against the actual checkout
+and resolve protected input and evidence mismatches before dispatch. A Builder
+can restore unavailable check directories within its assignment. Confirm
+unfinished workers have stopped before acknowledging them or repeating a
+stateful action.
 
 Read each role's saved runtime, model and effort from `run.json` before dispatch.
 For Codex, apply the selection using the host's per-session controls or the
@@ -110,24 +111,31 @@ Keep the saved configuration and check definitions throughout the run.
 Valid project role-default edits apply to future runs.
 Capture any required check without eligible evidence. A development check
 can count if its observed inputs and clean checkout before and after execution
-match the integration and current attempt. Once the candidate is integrated
-and the current required results are ready, launch a fresh Verifier with
-requirements and evidence before Builder explanations. All checks and the
-Verifier report must refer to this candidate and accepted inputs.
+match the integration and current attempt. Obtain a fresh Verifier after
+integration and after the current required check results are ready. Give it
+the integrated commit, requirements and current evidence before Builder
+explanations. For a native Verifier, you are responsible for ensuring the
+session reviewed that commit and evidence, including when you record its
+observed identity together with its completed report. After a new integration
+or required check result, obtain a new review in a fresh session.
 
 Use `repair` to start another attempt of the current assignment. Allow at most
 the configured repair cycles (default two) for this assignment and
 four repairs total per run, including re-entry through revised assignments.
-Record a materially revised assignment before resetting its budget.
-Renaming the same work leaves its budget in place. Invoke the advisory observer
+At either limit, continue verification if possible. If further implementation
+is needed, stop and obtain the user's scope decision. With run budget remaining,
+use `checkpoint --new-assignment FILE` for approved, materially revised work.
+Renaming the same work leaves its budget in place. At the run-wide limit,
+further implementation requires a replacement run. Invoke the advisory observer
 when evidence conflicts, a failure repeats or progress is inconsistent. Its
-advice grants no authority and resets no budget. Stop usefully blocked when the
-limit is reached.
+advice grants no authority and resets no budget.
 
 If verification drifts, restore the pinned candidate and guide inputs or
 return to building through `repair` or `checkpoint --new-assignment FILE`.
-Both paths release the pin, including when an ordinary guide becomes
-unavailable. Restore valid guides before integrating again.
+Both paths release the pin, including when an ordinary guide or configured
+check directory becomes unavailable. Restore valid guides and safe directories
+at the saved paths before integrating again. In building, you can capture
+development checks whose own directories are available.
 Confirm unfinished check processes and descendants
 have stopped before running `checkpoint --ack-stopped`.
 

@@ -72,7 +72,8 @@ mandatory, block the dependent step and continue independent work.
    the saved assignment and dispatch instructions.
 3. Dispatch a fresh Builder directly using the pinned role snapshot, assignment
    and saved role settings. After an interruption, run `resume` and
-   resolve mismatches before dispatch, even if the Builder has yet to start.
+   resolve protected input and evidence mismatches before dispatch. In building,
+   restoring an unavailable check directory can be part of the assignment.
    For Codex, use the host or native CLI.
    For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
    use `dispatch` to select the Builder in building
@@ -113,20 +114,27 @@ mandatory, block the dependent step and continue independent work.
    Only checks captured by the Coordinator count towards completion.
    Save the Verifier's JSON through
    `checkpoint --report-kind verifier --report ...` with its session evidence.
+   For a native Verifier, the Coordinator is responsible for obtaining that
+   fresh review against the integrated commit and current evidence, including
+   when recording its observed identity with the completed report.
 6. On failure or inconclusive evidence, `repair` starts the next attempt of
    the current assignment. If the checkout drifts during verification, restore
    the pin and guides or release the pin through a bounded repair or materially
-   new assignment. Restore any unavailable guides before integrating again.
-   Default budget: two per assignment and four per run including revised
-   assignments. The run ceiling cannot be reset; reaching it needs a human scope
-   decision. Repeated failure/conflicting evidence can
+   new assignment. An unavailable guide or check directory permits the same
+   bounded recovery. Restore guides and safe directories at the original check
+   paths before integrating again. Available development checks can still run
+   in building.
+   By default, each assignment allows two repairs. Each run allows four,
+   including revised assignments. Repeated failure/conflicting evidence can
    trigger the advisory observer. Give it its own pinned role and bounded
    question. Use `dispatch --role observer` if the saved Observer
    runtime is Claude Code. A fresh Claude dispatch from a blocked run requires
-   an explicit delivery role. At the limit, stop blocked. A materially changed
-   assignment can reset its own budget within the run ceiling. Observer advice
-   never resets it. Repair, integrate the reviewed commit, recheck and obtain a
-   new Verifier.
+   an explicit delivery role. At either limit, continue verification if possible.
+   If further implementation is needed, stop and obtain the user's scope decision.
+   A materially revised assignment can use any remaining run budget. At the
+   run-wide limit, further implementation requires a replacement run.
+   Observer advice leaves both limits in force. After returning to building,
+   integrate the reviewed commit, recheck and obtain a new Verifier.
 7. `complete` validates candidate, inputs, required checks, output/report hashes
    and the verifier verdict. Outstanding blockers prevent completion. Preserve
    the evidence, inspect the recorded blockers and guidance, and clear the list

@@ -9,10 +9,11 @@ import re
 import uuid
 
 from . import role, session
-from .common import TERMINAL, Refused, atomic, digest, encoded, intact, is_blocked, local, now, read_json, require, slug
+from .common import TERMINAL, Refused, atomic, digest, intact, is_blocked, local, now, read_json, require, slug
 from .evidence import Evidence, has_unfinished_checks, valid_check_status
 from .project import (
-    MAX_RUN_REPAIRS, _read_commit_file, fingerprint_inputs, read_candidate, read_inputs, read_pinned_helper,
+    CHECK_DIRECTORY_PROBLEM, MAX_RUN_REPAIRS, _read_commit_file, check_directory_problems, fingerprint_inputs,
+    read_candidate, read_inputs, read_pinned_helper,
     read_project_configuration, read_project_inputs, read_run_configuration, require_committed_document_changes,
     resolve_commit, save_snapshot, select_framework_revision, validate_config, verify_dispatch_sources, verify_run_storage,
 )
@@ -151,7 +152,7 @@ def _validate_saved_agreement(root, state, invalid):
     expected = [("change", state["change"])] + [("binding", path) for path in bindings]
     require([(role, source) for role, source, _ in agreement] == sorted(expected),
             f"{invalid} (change and binding_files differ from saved inputs)")
-    fingerprint = digest(encoded({"framework_revision": state["framework_revision"], "files": manifest}))
+    fingerprint = fingerprint_inputs(state["framework_revision"], manifest)
     require(fingerprint == state["accepted_input_fingerprint"], f"{invalid} (saved input fingerprint)")
 
     if "accepted_revision" in state or "binding_files" in state:
@@ -412,9 +413,11 @@ class Run:
         candidate = read_candidate(self.root)
         require(not candidate["status"], "Integration needs a clean committed candidate:\n" + candidate["status"])
         entries, fingerprint = self._read_checked_inputs(candidate)
+        directory_problems = check_directory_problems(self.root, state["config"]["checks"])
+        require(not directory_problems, " ".join(directory_problems))
         if state.get("accepted_revision"):
             for role_name, path, data in entries:
-                if role_name in {"change", "binding"}:
+                if role_name in AGREEMENT_ROLES:
                     require(_read_commit_file(self.root, path, candidate["commit"], allow_missing=True) == data,
                             "Candidate differs from accepted agreement: " + path)
         documents_changed = fingerprint != state["accepted_input_fingerprint"]
@@ -516,7 +519,7 @@ class Run:
                 state["blockers"].append(REPAIR_LIMIT_BLOCKER)
             action = "Repair refused" if same_assignment else "New assignment refused"
             self._save("repair-limit", _with_context(f"{action}. {REPAIR_LIMIT_BLOCKER}", reason))
-            raise Refused("Repair budget exhausted; run is blocked.")
+            raise Refused("Repair budget exhausted; run is blocked. " + self._repair_options())
 
     def _advance_assignment(self, *, new_assignment=None):
         run, state = self.directory, self._state
@@ -540,6 +543,17 @@ class Run:
         state = self._state
         return (state["run_repairs"] >= MAX_RUN_REPAIRS
                 or (same_assignment and state["assignments"][-1]["repairs"] >= state["repair_limit"]))
+
+    def _repair_options(self):
+        if self._repair_budget_exhausted(same_assignment=False):
+            return ("The run-wide repair limit is exhausted. If further implementation work is needed, "
+                    "seek a human scope decision before starting a replacement run.")
+        if self._repair_budget_exhausted(same_assignment=True):
+            return ("The current assignment has exhausted its repair budget. If further work is needed, "
+                    "seek a human scope decision. Use `checkpoint --new-assignment FILE` for a materially "
+                    "revised assignment approved within the remaining run budget.")
+        return ("Use `repair` to return to building on the current assignment, or "
+                "`checkpoint --new-assignment FILE` for a materially revised assignment.")
 
     def _update_blockers(self, args, activities):
         state = self._state
@@ -605,6 +619,9 @@ class Run:
     def _read_checked_inputs(self, checkout=None, *, agreement=None, allow_drift=False, dispatch=False):
         entries, fingerprint, problems = self._inspect_inputs(
             checkout, agreement=agreement, allow_drift=allow_drift, dispatch=dispatch)
+        if dispatch and checkout is not None:
+            # A captured review protects the same inputs before launch and on return.
+            problems += check_directory_problems(self.root, self._state["config"]["checks"])
         require(not problems, "; ".join(problems) + " Inspect with resume.")
         return entries, fingerprint
 
@@ -654,7 +671,7 @@ class Run:
     def _find_mismatches(self, checkout=None):
         try:
             _, _, problems = self._inspect_inputs(checkout)
-            return problems
+            return problems + check_directory_problems(self.root, self._state["config"]["checks"])
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
             if self._state["candidate"] is not None and checkout is not None and checkout != self._state["candidate"]:
                 return ["Cannot resolve current inputs: " + str(error), CANDIDATE_DRIFT]
@@ -701,33 +718,45 @@ class Run:
         if unfinished:
             return ("Inspect unfinished workers; confirm they stopped before checkpoint --ack-stopped. "
                     "To end the run instead, use cancel --ack-stopped after the same confirmation. Do not replay commands.")
-        if mismatches:
+        input_problems = [problem for problem in mismatches if not problem.startswith(CHECK_DIRECTORY_PROBLEM)]
+        directory_problems = len(input_problems) != len(mismatches)
+        restore_directories = (" Restore safe directories at the original configured check paths."
+                               if directory_problems else "")
+        if input_problems or (directory_problems and state["phase"] == "verifying"):
             try:
                 session.require_current_coordinator(state)
             except Refused as error:
                 return str(error)
             if all(problem in {CANDIDATE_DRIFT, DOCUMENT_DRIFT} or problem.startswith(GUIDE_PROBLEMS)
-                   for problem in mismatches):
+                   for problem in input_problems):
                 if state["phase"] == "building":
-                    return "Restore regular files at the configured project guide paths before continuing delivery."
-                if self._repair_budget_exhausted(same_assignment=True):
-                    return ("Restore the pinned candidate and guide inputs to continue verification. "
-                            "The current assignment has exhausted its repair budget. Review the evidence "
-                            "before deciding to end or materially rescope the work.")
-                return ("Restore the pinned candidate and guide inputs, or use `repair` or "
-                        "`checkpoint --new-assignment FILE` to return to building within the repair limits.")
+                    return ("Restore regular files at the configured project guide paths before continuing delivery."
+                            + restore_directories)
+                recovery = []
+                if input_problems:
+                    recovery.append("Restore the pinned candidate and guide inputs to continue verification.")
+                if directory_problems:
+                    recovery.append(restore_directories.strip())
+                if is_blocked(state):
+                    recovery.append("Resolve and clear blockers before continuing verification.")
+                return " ".join([*recovery, self._repair_options()])
             return ("Inspect mismatches before continuing. Restore protected inputs or evidence, or "
                     "use `checkpoint --accepted-revision COMMIT` for an approved agreement revision.")
         if REPAIR_LIMIT_BLOCKER in state["blockers"] and self._repair_budget_exhausted(same_assignment=True):
-            return "Stop repairs. Review evidence and decide whether to end or materially rescope the work."
+            return ("Stop repairs of the current assignment. " + self._repair_options()
+                    + " If the blockers can be resolved, clear them before continuing delivery."
+                    + restore_directories)
         if is_blocked(state):
-            return "Inspect the blockers and decide how to resolve them before continuing delivery."
+            return "Inspect the blockers and decide how to resolve them before continuing delivery." + restore_directories
         try:
             session.require_current_coordinator(state)
             session.require_coordinator_session(run, state)
         except Refused as error:
             return str(error)
         if state["phase"] == "building":
+            if directory_problems:
+                return ("Restore safe directories at the original configured check paths before integrating. "
+                        "Continue building and capture development checks whose working directories are available.")
             return self._building_action()
         return self._verification_action()
 
@@ -758,9 +787,7 @@ class Run:
                 self.evidence.validate_for_completion()
             except (Refused, OSError, ValueError, KeyError, TypeError, IndexError) as error:
                 guidance = f"Inspect the current Verifier report: {error} "
-                if self._repair_budget_exhausted(same_assignment=True):
-                    return guidance + "If another repair is needed, review the evidence and seek a human scope decision."
-                return guidance + "Decide whether to repair, obtain fresh verification, or stop."
+                return guidance + "Obtain fresh verification if appropriate, or stop. " + self._repair_options()
             return "Required checks and the current Verifier report qualify. Run `complete` to validate and close the run."
         problem = session.latest_session_problem(run, state, "verifier")
         if problem:

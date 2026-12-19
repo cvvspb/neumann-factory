@@ -7,7 +7,7 @@ import uuid
 
 from . import session
 from .common import Refused, atomic, digest, intact, local, now, read_json, require, stop_group
-from .project import effective_check, read_candidate
+from .project import effective_check, read_candidate, require_check_directory
 
 OUTPUT_SUFFIXES = (".stdout", ".stderr")
 
@@ -122,6 +122,7 @@ class Evidence:
         definitions = {c["id"]: c for c in state["config"]["checks"]}
         require(check_id in definitions, "Unknown configured check: " + check_id)
         definition = effective_check(definitions[check_id])
+        require_check_directory(root, definition)
         assignment = state["assignments"][-1]
         identity = "check-" + uuid.uuid4().hex[:12]
         paths = ["artifacts/" + identity + suffix for suffix in OUTPUT_SUFFIXES]
@@ -136,7 +137,7 @@ class Evidence:
         self._clear_approval()
         save("check-running", identity + ": " + check_id)
         _run_command(root, run, record, definition, save)
-        _record_result(root, run, record, read_checked_inputs)
+        _record_result(root, run, record, definition, read_checked_inputs)
         save("check-finished", identity + ": " + record["outcome"])
         return {"id": identity, "outcome": record["outcome"], "eligible": record["eligible"],
                 "outputs": record["outputs"], "exit_code": 0 if record["outcome"] == "passed" else 1}
@@ -254,7 +255,7 @@ def _run_command(root, run, record, definition, save):
         outpath, errpath = [local(run, p) for p in record["output_paths"]]
         outpath.parent.mkdir(parents=True, exist_ok=True)
         with outpath.open("xb") as out, errpath.open("xb") as err:
-            process = subprocess.Popen(definition["argv"], cwd=local(root, definition["cwd"]),
+            process = subprocess.Popen(definition["argv"], cwd=require_check_directory(root, definition),
                                        stdout=out, stderr=err, start_new_session=True)
             record["pid"] = process.pid
             save("check-started", record["id"] + ": process " + str(process.pid))
@@ -267,14 +268,14 @@ def _run_command(root, run, record, definition, save):
             except KeyboardInterrupt:
                 stop_group(process)
                 record.update(outcome="interrupted", exit_status=process.returncode)
-    except OSError as error:
+    except (OSError, Refused) as error:
         if process is not None and process.poll() is None:
             stop_group(process)
         record.update(outcome="unavailable", error=str(error))
     record["finished_at"] = now()
 
 
-def _record_result(root, run, record, read_checked_inputs):
+def _record_result(root, run, record, definition, read_checked_inputs):
     for path in record["output_paths"]:
         try:
             record["outputs"].append({"path": path, "sha256": digest(local(run, path).read_bytes())})
@@ -283,6 +284,7 @@ def _record_result(root, run, record, read_checked_inputs):
     try:
         record["after"] = read_candidate(root)
         _, fingerprint = read_checked_inputs(record["after"])
+        require_check_directory(root, definition)
         record["eligible"] = (record["outcome"] == "passed" and _all_outputs_recorded(record)
                               and not record["before"]["status"] and not record["after"]["status"]
                               and record["before"] == record["after"]

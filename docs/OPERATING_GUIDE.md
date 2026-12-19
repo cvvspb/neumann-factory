@@ -776,8 +776,9 @@ when returning to a run.
 
 Use the [host runtime](#fresh-sessions-in-the-installed-runtime) for Codex or
 [`dispatch --role builder`](#dispatch-a-claude-code-worker) for Claude
-Code. After an interruption, run `resume` and resolve any
-mismatches before dispatching through either runtime. The Factory's `dispatch`
+Code. After an interruption, run `resume` and resolve protected input and
+evidence mismatches before dispatch. In building, the assignment can include
+restoring an unavailable check directory. The Factory's `dispatch`
 also rechecks the saved agreement, configuration, assignment and current
 verification inputs before starting a new worker.
 
@@ -821,6 +822,10 @@ and its output is intact. Superseded results stay available for inspection.
 
 Repeat `check` for each remaining configured ID. Commands execute as argument
 arrays in the configured project-relative directory with a finite timeout.
+Each check needs a safe, accessible directory at its saved path.
+During development a check can run when its own directory is available,
+even if a different check directory is unavailable. Restore all configured
+check directories before integrating or completing.
 Results include timestamps, exit status, checkout status before and after the
 check, input fingerprint, assignment attempt, output paths and SHA-256 hashes. Failed, unavailable,
 interrupted and timed-out results never qualify.
@@ -830,8 +835,10 @@ can leave a worker alive; inspect it before acknowledging it stopped.
 
 A fresh Verifier launches after integration and after the required results
 are ready. A Verifier dispatch during building can help diagnose the work.
-Approval requires a review launched against the pinned candidate, accepted
-inputs and current check results. The Verifier returns the JSON shape in
+The Coordinator must obtain an approval review in a fresh session against the
+pinned candidate, accepted inputs and current check results. This responsibility
+also applies when recording the observed native identity with the completed
+report. The Verifier returns the JSON shape in
 [roles/verifier.md](../roles/verifier.md).
 It must list the latest captured evidence ID for every required check. Import the
 original report bytes, then complete:
@@ -845,9 +852,10 @@ python3 "$FACTORY/neumann-factory" complete
 Any subsequent check clears the active verifier. If the feature checkout drifts
 while verifying, restore the pinned commit and inputs, or return to building
 through `repair` or `checkpoint --new-assignment FILE`. These recovery commands
-remain available if an ordinary configured guide is missing, has become a
-directory or symlink, or is otherwise unavailable. Restore valid guide files
-before integrating again. The shared target tip can move independently. Report
+remain available within the applicable repair limits if a configured guide
+or check directory becomes unavailable. Restore valid guide files and safe
+check directories at their saved paths before integrating again.
+The shared target tip can move independently. Report
 references name accepted document paths (optional `#anchor`).
 Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
 
@@ -907,8 +915,10 @@ pin in place, even after checkout drift. If a check is unfinished, first confirm
 its process and descendants have stopped, then include `--ack-stopped` with
 the registration. Delivery can proceed with unknown runtime identity.
 Read the handoff, current canonical documents and actual checkout.
-Resolve reported mismatches before dispatching a worker, including when returning before the first Builder dispatch. Use
-`integrate` for reviewed, committed implementation work ready for verification.
+Resolve reported protected input and evidence mismatches before dispatching
+a worker. In building, the Builder can restore an unavailable check directory
+within its assignment. Use `integrate` for reviewed, committed implementation
+work ready for verification.
 If a command is unfinished, confirm its process and descendants stopped before acknowledging
 it with `checkpoint --ack-stopped`, even if the checkout has drifted.
 The acknowledgment is a coordinator assertion, not a process-liveness detector.
@@ -939,9 +949,13 @@ budget (default two), releases the pin and withdraws earlier evidence.
 Resolve and clear any remaining blockers before integrating. Use `checkpoint --new-assignment FILE`
 for a materially revised assignment. Both paths release the pin even if the
 checkout has already drifted. Identical briefs cannot reset the budget.
-Both paths count against the hard four-repair run ceiling. Reaching a limit saves
-a blocker while retaining the current phase. Clearing it leaves the repair
-limits in force. An observer does not reset limits. Import an advisory return via
+Both paths count against the hard four-repair run ceiling. A request that
+exceeds a limit saves a blocker while retaining the current phase. Clearing
+it leaves the limits in force. Restore the pinned inputs and resolve blockers
+if verification can continue. If further implementation is needed at either
+limit, obtain the user's scope decision. A materially revised assignment can
+use any remaining run budget. At the run-wide limit, further work needs a
+replacement run. An observer does not reset limits. Import an advisory return via
 `--report-kind observer`; the helper never acts on its recommendations.
 
 Use `cancel` to end an active run and preserve its records, including while
@@ -1005,9 +1019,11 @@ capture or specify `--session-id ID`. For a separate report, use
 separate import can use a matching retry's recorded ID. A delayed report from
 the mismatched session remains blocked. A concrete Builder session ID is bound
 to its recorded assignment attempt. Use the new Builder's ID for each repair
-attempt or revised assignment. Record a native Verifier session against the
-integration and check results it reviewed. Use a fresh session ID after a new
-integration or another required check.
+attempt or revised assignment. For a native Verifier, the Coordinator must
+obtain a fresh review of the integrated commit and current evidence. The
+Coordinator confirms what the session reviewed and when it ran, including
+when submitting its observed identity with the completed report. Obtain a
+fresh review after a new integration or another required check.
 
 If the runtime rejects a requested setting, preserve its reason and report
 the role and saved settings. A native rejection can be recorded using

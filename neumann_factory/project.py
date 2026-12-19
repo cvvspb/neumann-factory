@@ -14,6 +14,7 @@ from .role import RUN_ROLES, validate_entries
 
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
 MAX_RUN_REPAIRS = 4
+CHECK_DIRECTORY_PROBLEM = "Unavailable check working directory for "
 PACKAGE_SOURCES = tuple(
     f"neumann_factory/{module}.py"
     for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "claude")
@@ -25,6 +26,35 @@ DEFINITIONS = ["AGENTS.md", "workflows/change.md"] + ["roles/" + role + ".md" fo
 def effective_check(check):
     """Use the same defaults for validation, execution and captured evidence."""
     return {"cwd": ".", "timeout_seconds": 300, **check}
+
+
+def _validate_check_cwd(cwd):
+    require(isinstance(cwd, str) and cwd and "\0" not in cwd
+            and not Path(cwd).is_absolute() and ".." not in Path(cwd).parts,
+            "Each check needs a valid project-relative cwd.")
+
+
+def require_check_directory(root, definition):
+    """Resolve the configured cwd without accepting symlinks or a fallback."""
+    cwd = definition["cwd"]
+    _validate_check_cwd(cwd)
+    try:
+        directory = local(root, cwd)
+        require(directory.is_dir() and os.access(directory, os.X_OK),
+                "Expected an accessible directory.")
+    except (OSError, Refused) as error:
+        raise Refused(f"{CHECK_DIRECTORY_PROBLEM}{definition['id']} ({cwd}). {error}") from error
+    return directory
+
+
+def check_directory_problems(root, checks):
+    problems = []
+    for check in checks:
+        try:
+            require_check_directory(root, effective_check(check))
+        except Refused as error:
+            problems.append(str(error))
+    return problems
 
 
 def _document_paths(root, documents):
@@ -42,7 +72,7 @@ def _document_paths(root, documents):
     return paths
 
 
-def validate_config(root, config, *, require_documents=True):
+def validate_config(root, config, *, require_documents=True, require_check_directories=True):
     require(isinstance(config, dict), "Project configuration must be an object.")
     slug(config.get("project_id"))
     require(isinstance(config.get("framework_ref"), str)
@@ -62,8 +92,10 @@ def validate_config(root, config, *, require_documents=True):
         argv = check.get("argv")
         require(isinstance(argv, list) and argv and all(isinstance(x, str) and x and "\0" not in x for x in argv),
                 "Checks need nonempty argument arrays; shell strings are unsupported.")
-        require(isinstance(check["cwd"], str) and local(root, check["cwd"]).is_dir(),
-                "Each check needs an existing project-relative cwd.")
+        if require_check_directories:
+            require_check_directory(root, check)
+        else:
+            _validate_check_cwd(check["cwd"])
         timeout = check["timeout_seconds"]
         require(type(timeout) in (float, int) and math.isfinite(timeout) and timeout > 0,
                 "Each check needs a positive finite timeout_seconds.")
@@ -222,14 +254,15 @@ def verify_dispatch_sources(state):
                 "Use the matching Factory checkout to launch this worker.")
 
 
-def read_project_configuration(root, *, require_documents=True):
+def read_project_configuration(root, *, require_documents=True, require_check_directories=True):
     raw = local(root, ".agent/project.json").read_bytes()
-    return validate_config(root, json.loads(raw), require_documents=require_documents), raw
+    return validate_config(root, json.loads(raw), require_documents=require_documents,
+                           require_check_directories=require_check_directories), raw
 
 
 def read_run_configuration(root, run, state):
-    """Validate current settings, retaining the saved config input for a roles-only edit."""
-    config, raw = read_project_configuration(root, require_documents=False)
+    """Validate current definitions separately from directory availability."""
+    config, raw = read_project_configuration(root, require_documents=False, require_check_directories=False)
     saved = state["config"]
     if config.get("roles", {}) != saved.get("roles", {}):
         current_fields = {key: value for key, value in config.items() if key != "roles"}
