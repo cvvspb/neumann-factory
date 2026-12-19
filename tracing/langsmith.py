@@ -454,7 +454,7 @@ def publish_saved_capture(directory, record, args):
 def prepare_dispatch(project, request):
     args = argparse.Namespace(local_only=False, **request["options"])
     load_langsmith_defaults(project, args)
-    settings = {"argv": ["--safe-mode"], "remove_env": [], "worker_env": {}, "capture": {}, "identity": {},
+    settings = {"argv": [], "remove_env": [], "worker_env": {}, "capture": {}, "identity": {},
                 "plugin_env": {"NEUMANN_LANGSMITH_EU_PROJECT": args.langsmith_eu_project or "",
                                "NEUMANN_LANGSMITH_PROFILE": args.langsmith_profile or ""}}
     if not args.langsmith_native_plugin:

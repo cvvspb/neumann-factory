@@ -60,7 +60,9 @@ stopped before acknowledging them or repeating a stateful action.
 
 Read each role's saved runtime, model and effort from `run.json` before dispatch.
 For Codex, apply the selection using the host's per-session controls or the
-native CLI. For Claude Code, run
+native CLI. Use [Claude Code dispatch](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker)
+only in trusted projects. Unattended startup can run project and user hooks
+without a trust prompt, even with Factory tracing off. Run
 `python3 "$FACTORY/neumann-factory" dispatch --role ROLE` in the
 feature worktree. From elsewhere, put `--project "$PROJECT"` before `dispatch`.
 The command uses the pinned role and applies its saved model and effort.

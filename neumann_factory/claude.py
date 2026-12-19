@@ -251,7 +251,7 @@ def prepare_langsmith(project, args, directory, record, env, originator):
                          request, 3, reply=True)
     argv, remove, worker_env, plugin_env, capture, identity = (
         reply[key] for key in ("argv", "remove_env", "worker_env", "plugin_env", "capture", "identity"))
-    require(isinstance(argv, list) and argv and all(isinstance(arg, str) and "\x00" not in arg for arg in argv),
+    require(isinstance(argv, list) and all(isinstance(arg, str) and "\x00" not in arg for arg in argv),
             "Invalid tracing plugin worker arguments.")
     require(isinstance(remove, list) and isinstance(worker_env, dict) and isinstance(plugin_env, dict)
             and all(isinstance(k, str) and k and "=" not in k and "\x00" not in k
@@ -397,18 +397,17 @@ def capture(project, run, args, *, role_name, role_settings, prompt, identity, s
         prompt = f"Git changes captured at dispatch: {review_path}\n\n".encode() + prompt
     atomic(directory / record["prompt"], prompt)
     trace_env = None
-    native_options = ["--safe-mode"]
     if plugin == "langsmith":
         try:
             native_options, trace_env, env, native_capture, native_identity = prepare_langsmith(
                 project, args, directory, record, env, originator)
+            command.extend(native_options)
             identity.update(native_identity)
             record.update(native_capture)
             record.update(native_identity)
         except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired, Refused) as error:
             print(f"LangSmith tracing unavailable for this dispatch: {error}", file=sys.stderr)
             plugin = None
-    command.extend(native_options)
     atomic(manifest, json.dumps(record, indent=2).encode() + b"\n")
     with (directory / record["events"]).open("x", encoding="utf-8") as events:
         write_event(events, identity, "worker_dispatched", record["started_at"],

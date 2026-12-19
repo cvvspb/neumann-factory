@@ -27,6 +27,7 @@ def option(field):
 flags = {argument.partition("=")[0] for argument in sys.argv[1:] if argument.startswith("--")}
 assert sys.argv.count("--permission-prompts") == 1 and option("--permission-prompts") == "none"
 assert flags.isdisjoint({
+    "--safe-mode",
     "--tools", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools",
     "--permission-mode", "--chrome", "--no-chrome", "--add-dir",
     "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions",
@@ -34,14 +35,15 @@ assert flags.isdisjoint({
 native_plugin = os.environ.get("FACTORY_NATIVE_PLUGIN")
 if native_plugin:
     assert option("--plugin-dir") == native_plugin and option("--setting-sources") == ""
-    assert "--safe-mode" not in flags and sys.argv.count("--strict-mcp-config") == 1
+    assert "CLAUDE_CODE_SAFE_MODE" not in os.environ
+    assert sys.argv.count("--strict-mcp-config") == 1
     assert sys.argv.count("--mcp-config") == 1 and json.loads(option("--mcp-config")) == {"mcpServers": {}}
     assert os.environ["TRACE_TO_LANGSMITH"] == "true" and os.environ["CC_LANGSMITH_PROJECT"] == "fixture"
     assert os.environ["LANGSMITH_ENDPOINT"] == "https://eu.api.smith.langchain.com"
     assert os.environ["LANGSMITH_PROFILE"] == "eu" and "LANGSMITH_API_KEY" not in os.environ
 else:
-    assert sys.argv.count("--safe-mode") == 1
-    assert flags.isdisjoint({"--plugin-dir", "--setting-sources", "--strict-mcp-config", "--mcp-config"})
+    assert flags <= {"--verbose", "--output-format", "--session-id", "--permission-prompts", "--model", "--effort"}
+    assert os.environ.get("CLAUDE_CODE_SAFE_MODE") == os.environ.get("FACTORY_EXPECTED_SAFE_MODE")
     assert os.environ.get("TRACE_TO_LANGSMITH") == "false"
 
 review_path = capture / "review.diff"

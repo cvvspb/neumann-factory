@@ -972,6 +972,11 @@ A fresh dispatch requires an active run and subscription sign-in. It applies
 the selected role's saved model and effort automatically. For roles assigned
 to Codex, use the host or native CLI as described above.
 
+**Dispatch only in projects you trust.** Unattended Claude Code can read
+project instructions, load skills and plugins, and run project or user hooks
+without an interactive trust prompt. Review those settings before dispatch.
+Role duties and evidence requirements still apply.
+
 This example explicitly selects the Verifier and supplies a focused brief.
 
 ```sh
@@ -994,10 +999,16 @@ in this dispatch with the review brief. The run retains its assignment and
 attempt.
 
 Claude Code controls tool availability, permission modes and sandbox policy.
-Dispatch uses `--permission-prompts none` for unattended handling. The
-default `--safe-mode` startup and the explicit tracing integration startup
-apply regardless of role. Report unavailable access and its effect on the
-assignment to the Coordinator, then continue independent work.
+Dispatch uses `--permission-prompts none` for every role. Report unavailable
+access and its effect on the assignment to the Coordinator, then continue
+independent work.
+
+Ordinary dispatch leaves startup to Claude Code. The Factory omits
+`--safe-mode` and preserves an inherited `CLAUDE_CODE_SAFE_MODE`. This applies
+with Factory tracing off, with `--local-only`, in metadata mode and when
+tracing preparation fails. Only the explicitly selected
+[native LangSmith plugin](#link-a-dispatch-to-eu-langsmith) uses the
+dedicated plugin startup described below.
 
 The Verifier and Observer prompts point to a local `review.diff` with
 committed changes from the run's starting commit to dispatch HEAD and tracked
@@ -1039,10 +1050,20 @@ Run and dispatch commands use one consumer selected in the target checkout's loc
 | --- | --- |
 | Installed executable | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin /absolute/path/to/plugin` |
 | LangSmith with the opt-ins below | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin langsmith` |
-| Off, including existing runs and native Claude hooks | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin off` |
+| Off, including existing runs and Factory-selected native hooks | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin off` |
 | Restore the checkout's previous defaults | `git -C "$PROJECT" config --local --unset neumannFactory.tracingPlugin` |
 
-An explicit selection takes precedence over saved LangSmith options. With the setting unset, existing LangSmith settings, receipts and command-line publication options work as before. An unconfigured checkout runs locally. Use `--local-only` to skip all factory tracing for one dispatch. The selection also applies to subsequent saved-capture publication and nesting commands. A host plugin enabled independently of the factory has its own controls.
+An explicit selection takes precedence over saved LangSmith options and
+applies to subsequent saved-capture publication and nesting commands. With
+the setting unset, existing LangSmith settings, receipts and command-line
+publication options still apply. Without any configuration the Factory
+exports no traces.
+
+Use `--local-only` to skip Factory tracing for one dispatch and keep its
+capture local. Both `off` and `--local-only` control only Factory tracing.
+Claude Code still communicates with its model provider. Independently
+configured hooks and plugins can still run and send data under their own
+settings.
 
 ### Write a tracing plugin
 
@@ -1065,9 +1086,9 @@ This applies to Desktop, CLI and Work Mode threads. When no thread is
 available, the dispatch still carries its run and worker identities.
 The worker starts with its own Claude session ID. Inherited native identity
 variables are cleared from its environment even when tracing is off. The
-common protocol contains metadata only. Prompt text, responses, tool arguments
-and raw results stay in the local capture. An integration must own any separate
-opt-in for exporting conversation content.
+common protocol contains metadata only. The local capture can include
+prompt text, responses, tool arguments and raw results. An integration must
+own any separate opt-in for exporting conversation content.
 
 ### Trace the Factory run from the desktop coordinator
 
@@ -1108,7 +1129,7 @@ git -C "$PROJECT" config --local neumannFactory.langsmithEuProject "$TRACING_PRO
 git -C "$PROJECT" config --local neumannFactory.langsmithProfile "$EU_PROFILE"
 ```
 
-Use `--local-only` to keep an individual dispatch local. To select a destination
+Use `--local-only` to skip Factory tracing for one dispatch. To select a destination
 explicitly, pass both publication options. An explicit destination uses
 metadata tracing unless it also specifies the native plugin.
 
@@ -1127,8 +1148,8 @@ stream. Tool spans show outcome and timing between the call and result events.
 Model spans show the time between observed response blocks, which excludes
 unobserved request time. Span metadata includes the corresponding JSONL line
 numbers. Default EU submission includes correlation IDs and available usage
-counts. Prompts, response text, tool arguments and raw results stay in the local
-capture. Claude uses subscription sign-in and safe mode.
+counts. The Factory excludes prompts, response text, tool arguments and raw
+results from metadata submissions.
 
 For a checkout approved for cloud content tracing, set the installed LangSmith
 plugin directory in its local Git configuration:
@@ -1146,9 +1167,11 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
   --role verifier --langsmith-native-plugin "$LANGSMITH_PLUGIN_DIR"
 ```
 
-Native tracing uses the EU project and CLI profile and nests Claude Code turns
-under the Factory session. Expand
-a turn to inspect visible model inputs and responses, tool arguments and results
+For this opt-in, the Factory clears `CLAUDE_CODE_SAFE_MODE` for the worker,
+passes the selected plugin directory, disables other settings sources and
+supplies an empty, strict MCP configuration. Native tracing uses the EU
+project and CLI profile and nests Claude Code turns under the Factory session.
+Expand a turn to inspect visible model inputs and responses, tool arguments and results
 in LangSmith. The plugin uploads conversation content, which can include file
 contents; its built-in redaction covers known secret patterns. Local capture and
 Claude subscription sign-in still apply. Use the installed plugin from a trusted

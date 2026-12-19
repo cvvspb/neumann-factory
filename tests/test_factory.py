@@ -158,6 +158,7 @@ class FactoryTests(unittest.TestCase):
         home = self.area / "home"
         home.mkdir()
         env = {key: value for key, value in os.environ.items() if key not in RUNTIME_IDENTITY_ENV}
+        env.pop("CLAUDE_CODE_SAFE_MODE", None)
         isolated = patch.dict(os.environ, {**env, "HOME": str(home)}, clear=True)
         isolated.start()
         self.addCleanup(isolated.stop)
@@ -1962,6 +1963,7 @@ class FactoryTests(unittest.TestCase):
             with self.subTest(exit_status=exit_status):
                 env = dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"],
                            FACTORY_FIXTURE_EXIT=str(exit_status), CODEX_THREAD_ID=chat, CODEX_HOME=str(home),
+                           CLAUDE_CODE_SAFE_MODE="1", FACTORY_EXPECTED_SAFE_MODE="1",
                            LANGSMITH_API_KEY="fixture-key", LANGSMITH_ENDPOINT="https://api.smith.langchain.com")
                 with patch.dict(os.environ, env):
                     self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
@@ -2459,10 +2461,11 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(receipt.read_text(), "old receipt")
         self.assertFalse((self.area / "sent").exists())
 
-    def test_missing_native_plugin_falls_back_to_safe_dispatch(self):
+    def test_missing_native_plugin_falls_back_to_ordinary_dispatch(self):
         self.start()
         self.fixture_executable("claude")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "CLAUDE_CODE_SAFE_MODE": "1", "FACTORY_EXPECTED_SAFE_MODE": "1",
                                      "FACTORY_FIXTURE_EXIT": "17"}):
             result = self.dispatch("--langsmith-native-plugin", str(self.area / "missing-native"),
                                    "--langsmith-eu-project", "fixture", "--langsmith-profile", "eu", expected=17)
@@ -2474,14 +2477,22 @@ class FactoryTests(unittest.TestCase):
         self.fixture_executable("claude")
         broken = self.area / "broken"
         (broken / "tracing").mkdir(parents=True)
-        (broken / "tracing/langsmith.py").write_text("print('{\"argv\":null}')\n")
         helper = self.copy_helper(broken)
         git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
+        settings = {"argv": [], "remove_env": [], "worker_env": {}, "plugin_env": {}, "capture": {}, "identity": {}}
+        malformed = [
+            {"argv": None},  # Incomplete response.
+            *({**settings, "argv": argv} for argv in (None, "--bare", [1], ["bad\x00argument"])),
+            {**settings, "worker_env": {"bad=name": "value"}},
+        ]
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_FIXTURE_EXIT": "17"}):
-            result = self.dispatch(expected=17, helper=helper)
-        self.assertIn("LangSmith tracing unavailable", result.stderr)
-        self.assertEqual(json.loads(result.stdout)["exit_status"], 17)
+            for reply in malformed:
+                with self.subTest(reply=reply):
+                    (broken / "tracing/langsmith.py").write_text(f"print({json.dumps(reply)!r})\n")
+                    result = self.dispatch(expected=17, helper=helper)
+                    self.assertIn("LangSmith tracing unavailable", result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["exit_status"], 17)
 
     def test_native_dispatch_uses_existing_checkout_opt_in(self):
         self.start()
@@ -2498,7 +2509,7 @@ class FactoryTests(unittest.TestCase):
         eu.chmod(0o700)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_NATIVE_PLUGIN": plugin, "FACTORY_FIXTURE_EXIT": "17",
-                                     "LANGSMITH_API_KEY": "unused"}):
+                                     "CLAUDE_CODE_SAFE_MODE": "1", "LANGSMITH_API_KEY": "unused"}):
             result = self.dispatch(expected=17)
         summary = json.loads(result.stdout)
         self.assertTrue(summary["langsmith_native_plugin"])
