@@ -7,4 +7,4 @@
 ## 2. Verification
 
 - [x] 2.1 Test implicit and explicit roles, practical permissions, denied access, removed inputs, no side effects, tracing and recorded evidence.
-- [ ] 2.2 Run all unit tests, strict OpenSpec validation, whitespace checks and fresh verification. Distinguish actual sessions from fixtures.
+- [x] 2.2 Run all unit tests, strict OpenSpec validation, whitespace checks and fresh verification. Distinguish actual sessions from fixtures.

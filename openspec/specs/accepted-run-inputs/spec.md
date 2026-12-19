@@ -205,7 +205,7 @@ generated start history and preserve `checkpoint --reason`.
 ### Requirement: Select the active run in the checkout
 
 The Factory SHALL use the selected checkout's sole active run for fresh
-`launch`, `checkpoint`, `check`, `complete` and unqualified `resume`. The first
+`dispatch`, `checkpoint`, `check`, `complete` and unqualified `resume`. The first
 four commands SHALL reject `--run`. The Factory SHALL retain generated run
 IDs, checkout ownership checks, evidence identity and explicit lookups via
 `resume --run ID` and `role-settings --run ID`.
