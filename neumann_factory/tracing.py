@@ -1,4 +1,5 @@
 """Deliver optional tracing observations independently of run evidence."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,18 @@ import sys
 from .common import FACTORY_ROOT, Refused, encoded, git, require, stop_group
 
 LANGSMITH_PLUGIN = FACTORY_ROOT / "tracing/langsmith.py"
+
+
+def retry_trace(project, run, args):
+    """Load the optional bundled adapter only for an explicit retry."""
+    require(tracing_plugin(project, run, legacy_request=True) == "langsmith",
+            "This retry needs the LangSmith tracing plugin selected in this checkout.")
+    spec = importlib.util.spec_from_file_location("langsmith_adapter", LANGSMITH_PLUGIN)
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    if args.nest_dispatch:
+        return adapter.nest_dispatch(project, run, args.nest_dispatch)
+    return adapter.publish_saved_capture(args)
 
 
 def select_worker_plugin(project, run, args):

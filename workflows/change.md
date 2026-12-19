@@ -55,11 +55,14 @@ mandatory, block the dependent step and continue independent work.
    selection and same overrides to `start`. Compare an already-open Coordinator with the resolved
    choice first. See [role settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
 3. Immediately before a host dispatch, run `checkpoint --phase building` for the
-   current assignment. On success, launch a fresh builder using the pinned role
-   snapshot, assignment and saved role settings. Record its return as a claim.
-   Only the coordinator writes run state. Record available runtime observations
-   separately from the launch settings. A runtime-reported mismatch blocks
-   that session's result.
+   current assignment. On success, launch a fresh Builder using the pinned role
+   snapshot, assignment and saved role settings. For Codex, use the host or
+   native CLI. For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
+   use `launch --run RUN --role builder`
+   and import the capture separately with `checkpoint --session-capture FILE`.
+   Record the return as a claim. Only the Coordinator writes run state. Record
+   available runtime observations separately from the launch settings. A
+   runtime-reported mismatch blocks that session's result.
 4. Follow [the Coordinator role](../roles/coordinator.md) for delivery decisions.
    Raise non-urgent alternatives at handoff. If acceptance falls outside scope or
    waiting would cause substantial avoidable rework, pause the dependent work,
@@ -72,7 +75,8 @@ mandatory, block the dependent step and continue independent work.
    unfinished check and confirm its process has stopped before acknowledging it.
 5. `checkpoint --phase verifying`, run all required `check` commands, and give a
    fresh verifier its pinned role, saved launch settings, review task, candidate
-   and authoritative inputs. Save the Verifier's JSON through
+   and authoritative inputs. For Claude Code, use `launch --run RUN --role verifier`.
+   Save the Verifier's JSON through
    `checkpoint --report-kind verifier --report ...` with its session evidence.
 6. On failure/inconclusive evidence, `checkpoint --repair` starts a repair cycle.
    Default budget: two per assignment and four per run including revised

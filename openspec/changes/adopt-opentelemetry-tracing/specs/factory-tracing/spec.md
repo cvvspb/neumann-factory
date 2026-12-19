@@ -5,7 +5,7 @@ When the operator selects OpenTelemetry, the factory SHALL export its run, assig
 
 #### Scenario: A native tool call joins its dispatch trace
 - **GIVEN** a checkout configured for a local OTLP receiver with conversation content disabled and LangSmith absent
-- **WHEN** the Coordinator starts a run and dispatches a Builder through `capture-claude`, and the headless Claude worker makes a model request and executes a tool
+- **WHEN** the Coordinator starts a run and dispatches a Builder through `neumann-factory launch`, and the headless Claude worker makes a model request and executes a tool
 - **THEN** the receiver sees the same trace ID on the factory dispatch and the native Claude interaction, and the interaction's parent span ID equals that dispatch span's ID
 - **AND** the native model and tool spans descend from the interaction, each observed operation appears once, and the dispatch identifies the factory run, assignment, attempt, role and runtime
 - **AND** known test strings from the prompt, response, tool arguments and raw result are absent from the exported payloads

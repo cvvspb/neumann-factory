@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Neumann Factory v0.2: local records and evidence, no agent runtime dependencies."""
+"""Neumann Factory v0.2: coordinate runs, launch Claude Code workers and record evidence."""
 import argparse
 from dataclasses import fields
 import json
 import os
 from pathlib import Path
 import sys
+import uuid
 
 if __name__ == "__main__":
     # -B prevents writes only. A same-size checkout within a second can leave stale .pyc files.
@@ -17,9 +18,44 @@ if __name__ == "__main__":
 from neumann_factory.common import Refused, checkout
 from neumann_factory.project import initialize
 from neumann_factory.role import ROLE_DEFAULTS, ROLE_FIELDS, RUN_ROLES
-from neumann_factory.run import PHASES, Checkpoint, Run, lock_checkout, lookup_role_settings
+from neumann_factory.run import PHASES, Checkpoint, Run, launch_session, lock_checkout, lookup_role_settings
 
 VERSION = "0.2"
+
+
+def add_launch_arguments(parser):
+    parser.add_argument("--run", required=True, help="Existing Factory run ID")
+    parser.add_argument("--coordinator-chat-id", help="Chat ID of the dispatching coordinator")
+    parser.add_argument("--tools", default="", help="Claude built-in tools to expose (default: none)")
+    parser.add_argument("--allowed-tools", action="append", help="Claude tool permission rule (repeatable)")
+    parser.add_argument("--role", choices=(*RUN_ROLES, "worker"),
+                        help="Select the pinned Factory role, or worker for a generic assignment")
+    parser.add_argument("--brief", type=Path, help="Use this role-specific task in place of the saved assignment")
+    parser.add_argument("--model", help="Check the saved model or set it for a generic worker")
+    parser.add_argument("--effort", help="Check the saved effort or set it for a generic worker")
+    parser.add_argument("--langsmith-eu-project", help="Publish trace metadata to this EU LangSmith project")
+    parser.add_argument("--langsmith-profile", help="LangSmith CLI OAuth profile to use for EU publication")
+    parser.add_argument("--langsmith-native-plugin", type=Path,
+                        help="For this run, load an explicit trusted LangSmith plugin and export conversation content")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--publish-session", type=uuid.UUID, help="Publish an existing Claude capture")
+    mode.add_argument("--nest-dispatch", type=uuid.UUID, help="Retry nesting a published capture under Codex")
+    mode.add_argument("--local-only", action="store_true", help="Capture this dispatch with factory tracing off")
+
+
+def validate_launch(parser, args):
+    if args.local_only and (args.langsmith_eu_project or args.langsmith_profile):
+        parser.error("--local-only cannot be combined with EU publication options.")
+    if args.langsmith_native_plugin and (args.local_only or args.publish_session or args.nest_dispatch):
+        parser.error("Native tracing requires a fresh dispatch with EU publication.")
+    if bool(args.langsmith_eu_project) != bool(args.langsmith_profile) or (
+        args.publish_session and not args.langsmith_eu_project
+    ):
+        parser.error("EU publication requires both --langsmith-eu-project and --langsmith-profile.")
+    if args.brief and (args.publish_session or args.nest_dispatch):
+        parser.error("--brief applies only to a fresh dispatch.")
+    if args.nest_dispatch and (args.langsmith_eu_project or args.role):
+        parser.error("--nest-dispatch reuses the recorded destination and role.")
 
 
 def parser():
@@ -55,6 +91,7 @@ def parser():
     open_mode.add_argument("--coordinator-open", action="store_true", help="Validate an already-open Coordinator.")
     begin.add_argument("--coordinator-confirmed", type=Path, metavar="FILE",
                        help="User-confirmed settings JSON for the already-open Coordinator alone.")
+    add_launch_arguments(sub.add_parser("launch", help="Launch a Claude Code worker or retry tracing a capture."))
     cp = sub.add_parser("checkpoint")
     cp.add_argument("--run", required=True)
     cp.add_argument("--reason", required=True)
@@ -112,14 +149,22 @@ def execute(args):
 
 
 def main():
-    args = parser().parse_args()
+    cli = parser()
+    args = cli.parse_args()
     try:
+        if args.command == "launch":
+            validate_launch(cli, args)
+            os.umask(0o077)
+            # Launch emits its own capture summary, including on interrupted workers.
+            return launch_session(checkout(args.project), args)
         result = execute(args)
         print(json.dumps(result, indent=2))
         return result.get("exit_code", 0)
-    except (Refused, OSError, ValueError, KeyError, TypeError) as error:
+    except (Refused, OSError, ValueError, KeyError, TypeError, IndexError) as error:
         print("Refused: " + str(error), file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

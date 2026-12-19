@@ -645,8 +645,8 @@ the session ID at `start` or later through `checkpoint`.
 
 Immediately before dispatching a Builder through the host runtime, run the
 building checkpoint for the current assignment. Resolve any reported drift
-before launch. The Claude launcher also rechecks revision-bound files before
-starting a new worker.
+before launch. For Claude Code, `launch` also rechecks revision-bound files
+before starting a new worker.
 
 ```sh
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run change-001 \
@@ -701,12 +701,11 @@ Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
 
 ### Use a matching Factory helper
 
-Keep both commands alongside the `neumann_factory/` package in their Factory
-checkout. New runs snapshot the helper and its Python modules. A local edit
-to one of those modules can therefore cause the same revision mismatch as
-an edit to the executable. A Claude launch also checks the shared package
-against the saved run. Runs created with older versions retain their original
-snapshots and can still use the checkout that created them.
+Keep `neumann-factory` alongside the `neumann_factory/` package in the Factory
+checkout. New runs snapshot the executable and its Python modules. A local edit
+to either can cause a revision mismatch, including during `launch`. Runs created
+with older versions retain their original snapshots and can still use the
+checkout that created them.
 
 If the installed helper has changed, use an existing Factory checkout at the
 required commit or create a detached worktree. Use `framework_revision` from
@@ -828,25 +827,29 @@ repair rules and obtain the scope decision if the old run hit its limit.
 
 ## Dispatch a Claude Code worker
 
-For Claude assignments, dispatch through the Factory launcher from the
-coordinator. Use an existing run and subscription sign-in. Pass the target
-checkout, run ID and saved role settings from any working directory. For the
-shipped Verifier the command includes these model and effort arguments.
+The Coordinator uses `launch` for roles assigned to Claude Code. It requires
+an existing run and subscription sign-in. Select the role with `--role` and
+the command applies its saved model and effort automatically. Explicit
+`--model` and `--effort` values must match any saved selection. For Codex,
+use the host or native CLI as described above.
+
+This example launches the default Verifier from any working directory.
 
 ```sh
-python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" \
-  --role verifier --model claude-opus-5-5 --effort high \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
+  --role verifier \
   --coordinator-chat-id "$COORDINATOR_CHAT_ID" --brief /path/to/review.md \
   --tools Read --allowed-tools Read
 ```
 
 Omit `--coordinator-chat-id` when the coordinator chat ID is unavailable.
-The launcher sends the selected role's checked snapshot text, checkout and
-run pointers, and the task to a fresh Claude session. Building selects Builder
-and verifying selects Verifier. Both receive the Coordinator's saved assignment
-in full. Shared requirements apply to both. Each worker follows the procedures
-assigned to its role, so a mandatory Verifier release check reaches the Verifier
-and a Builder-only trace-analysis skill applies only to the Builder.
+`launch` sends the selected role's checked snapshot text, checkout and
+run pointers, and the task to a fresh Claude session. If you omit `--role`,
+building selects Builder and verifying selects Verifier. By default, both
+receive the Coordinator's saved assignment in full. Shared requirements apply
+to both. Each worker follows the procedures assigned to its role, so a mandatory
+Verifier release check reaches the Verifier and a Builder-only trace-analysis
+skill applies only to the Builder.
 
 Use `--brief FILE` for an independent task. For example,
 `--role verifier --brief /path/to/review.md` replaces the saved assignment text
@@ -859,24 +862,29 @@ even in that mode. For a read-only review, use `--tools Read --allowed-tools Rea
 to let the worker open its project files and evidence. For skills or sources in
 another checkout, permit the specific Git read it needs with `--tools Bash`
 and a matching `--allowed-tools` rule. A worker with insufficient access applies
-its role's missing-skill rule and reports any missing evidence. For an older
-run with no saved role settings, the launcher still accepts manual `--model`
-and `--effort` choices.
+its role's missing-skill rule and reports any missing evidence.
 
-Each invocation prints its capture path under
+Each fresh launch prints its `capture_directory` under
 `.agent/runs/<run-id>/artifacts/claude-<session-id>/`. It writes raw stdout and
 stderr along with the exact supplied `prompt.md`, `invocation.json` and
 `events.jsonl`. To check what entered context, inspect that prompt and the file
 reads observed in the local stream. A runtime inventory can list skill names.
-The launcher records `worker_dispatched` before starting Claude and
-`worker_outcome` when the process returns or the launcher catches a failure. The events and invocation
-record share the dispatch, project, run, assignment, attempt and Claude session
-IDs. A dispatch without an outcome event indicates an incomplete event record.
-The invocation retains the requested selection, the runtime's observations and
-any disagreement. The capture's exit status preserves the runtime's own
-outcome. Import the finished invocation with
-`checkpoint --session-capture /path/to/invocation.json`, optionally alongside
-the report flags. The Coordinator owns this run-state update.
+`launch` records `worker_dispatched` before starting Claude and `worker_outcome`
+when the process returns or the command catches a failure. The events and
+invocation record share the dispatch, project, run, assignment, attempt and
+Claude session IDs. A dispatch without an outcome event indicates an incomplete
+event record. The invocation retains the requested selection, the runtime's
+observations and any disagreement. The capture's exit status preserves the
+runtime's own outcome.
+
+The Coordinator updates run state in a separate checkpoint. Set `CAPTURE` to
+the returned `capture_directory` and import the finished invocation from that
+directory. You can include the report flags in the same checkpoint.
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run "$RUN" \
+  --reason 'Record the Verifier session' --session-capture "$CAPTURE/invocation.json"
+```
 
 ### Select factory tracing for a checkout
 
@@ -905,7 +913,7 @@ Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with time
 
 Building and verifying phases supply the default Builder and Verifier roles. The `--role` option selects the role and its trace label. The optional `model` comes from session initialisation, or the first observed assistant model if initialisation omits it. The `models` array identifies the model reported by each observed response and includes timing, block types and input usage where available. The `tools` array carries an observation ID, a built-in tool name (or `Tool call`), and an outcome of `returned`, `error` or `result_unobserved`. A tool's optional `model_response_id` matches the corresponding entry in `models`. Absent model identity stays unknown even when the operator requested a model with `--model`.
 
-The launcher carries `coordinator_chat_id` when supplied or available from the runtime. It adds `coordinator_turn_id` when the chat matches the current Codex thread and its rollout identifies an active turn at dispatch. This applies to Desktop, CLI and Work Mode threads. A chat-only dispatch still carries its run and worker identities. The common protocol contains metadata only. Prompt text, responses, tool arguments and raw results stay in the local capture. An integration must own any separate opt-in for exporting conversation content.
+`launch` carries `coordinator_chat_id` when supplied or available from the runtime. It adds `coordinator_turn_id` when the chat matches the current Codex thread and its rollout identifies an active turn at dispatch. This applies to Desktop, CLI and Work Mode threads. A chat-only dispatch still carries its run and worker identities. The common protocol contains metadata only. Prompt text, responses, tool arguments and raw results stay in the local capture. An integration must own any separate opt-in for exporting conversation content.
 
 ### Trace the Factory run from the desktop coordinator
 
@@ -951,8 +959,8 @@ explicitly, pass both publication options. An explicit destination uses
 metadata tracing unless it also specifies the native plugin.
 
 ```sh
-python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" \
-  --coordinator-chat-id "$COORDINATOR_CHAT_ID" \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
+  --role verifier --coordinator-chat-id "$COORDINATOR_CHAT_ID" \
   --langsmith-profile "$EU_PROFILE" --langsmith-eu-project "$TRACING_PROJECT"
 ```
 
@@ -979,8 +987,8 @@ To select native tracing for one dispatch or override the configured plugin
 path, pass the path explicitly:
 
 ```sh
-python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" \
-  --langsmith-native-plugin "$LANGSMITH_PLUGIN_DIR"
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
+  --role verifier --langsmith-native-plugin "$LANGSMITH_PLUGIN_DIR"
 ```
 
 Native tracing uses the EU project and CLI profile and nests Claude Code turns
@@ -1001,7 +1009,7 @@ git -C "$PROJECT" config --local neumannFactory.langsmithCodexNesting true
 ```
 
 A dispatch from an active, full-tracing Codex desktop turn records that turn
-alongside the Claude session. The launcher retries for up to an hour while the
+alongside the Claude session. The Factory retries for up to an hour while the
 native traces become visible. It copies the published Claude spans into the
 Codex trace and links back to the original Claude Threads entry. The copied
 spans carry their source IDs and omit usage accounting fields. Building and
@@ -1009,18 +1017,29 @@ verifying phases give the branches their default names. Use `--role` to select
 a different Factory role or a generic worker.
 
 The local `codex-nesting.json` receipt records the submission separately from
-Factory progress. To retry an eligible capture after the job stops, run
-`capture-claude --project "$PROJECT" --run "$RUN" --nest-dispatch "$CLAUDE_SESSION_ID"`.
-This uses the previously recorded turn and the same span IDs.
+Factory progress. To retry nesting an eligible capture after the job stops,
+reuse the recorded turn and span IDs.
 
-To submit a saved capture or retry a failed submission, add
-`--publish-session "$CLAUDE_SESSION_ID"` with the same publication options.
-This reads the existing capture and reuses its trace and session IDs. The
-capture's `langsmith.json` records the submission status separately from the
-worker's exit status. For a previously submitted summary trace, this can add
-observed activity spans under the existing session without rewriting the
-original capture or receipt. Native plugin content is recorded during the
-original dispatch.
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
+  --nest-dispatch "$CLAUDE_SESSION_ID"
+```
+
+To submit a saved capture or retry a failed submission, supply the destination
+and the captured session ID.
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
+  --publish-session "$CLAUDE_SESSION_ID" \
+  --langsmith-profile "$EU_PROFILE" --langsmith-eu-project "$TRACING_PROJECT"
+```
+
+Both commands read the existing capture without starting another worker.
+Publication reuses its trace and session IDs. The capture's `langsmith.json`
+records the submission status separately from the worker's exit status.
+For a previously submitted summary trace, this can add observed activity spans
+under the existing session without rewriting the original capture or receipt.
+Native plugin content is recorded during the original dispatch.
 
 ## Verify the helper
 

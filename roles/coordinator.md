@@ -54,12 +54,12 @@ that an unfinished worker died or repeat a stateful action automatically.
 
 Read each role's saved runtime, model and effort from `run.json` before dispatch.
 For Codex, apply the selection using the host's per-session controls or the
-native CLI. For Claude Code, read the saved role selection and pass it to
-`python3 "$FACTORY/capture-claude" --project "$PROJECT" --run "$RUN" --role ROLE --model MODEL --effort EFFORT`.
-Use the pinned role and its current task. For a shipped Verifier this is
-`--role verifier --model claude-opus-5-5 --effort high`; attach a focused review
-brief and the needed read permissions. Import the completed `invocation.json`
-with `checkpoint --session-capture FILE`. For other host launches, record
+native CLI. For Claude Code, select the role with
+`python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" --role ROLE`.
+The command uses the pinned role and applies its saved model and effort.
+For the Verifier, use `--role verifier` with a focused review brief and the
+needed read permissions. Import the completed `invocation.json` in a separate
+`checkpoint --session-capture FILE`. For host launches, record
 runtime evidence with `checkpoint --session-role ROLE` and available observation
 flags. Missing observations stay unknown. A reported mismatch blocks that
 session's result. Preserve its evidence and record a suitable fresh session

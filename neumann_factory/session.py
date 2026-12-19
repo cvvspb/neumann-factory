@@ -1,9 +1,49 @@
-"""Record session observations and link reports to launches in the right attempt."""
+"""Launch and capture workers, record observations and link reports to the producing session."""
 import json
 from pathlib import Path
 
-from .common import Refused, digest, intact, local, now, require, slug
+from . import claude, role
+from .common import FACTORY_ROOT, Refused, digest, intact, local, now, require, slug
 from .role import ROLE_FIELDS, get_observed_settings, get_requested_settings, find_setting_mismatches
+
+
+def _capture_identity(state):
+    """Bind both launch and import to the same checkout, run and assignment attempt."""
+    assignment = state["assignments"][-1]
+    return {
+        "project_id": state["project_id"],
+        "project_root": state["checkout_root"],
+        "run_id": state["run_id"],
+        "assignment_id": assignment["id"],
+        "attempt": assignment["attempt"],
+        "assignment_sha256": assignment["sha256"],
+    }
+
+
+def launch(project, run, state, assignment, args):
+    """Launch the selected worker and leave its finished capture for explicit import."""
+    worker, selection = role.select_worker(state, args)
+    instructions = role.read_instructions(run, state, worker)
+    brief = _build_worker_prompt(project, run, state, worker, instructions, assignment, args.brief)
+    return claude.capture(project, run, args, role=worker, selection=selection,
+                          brief=brief, identity=_capture_identity(state))
+
+
+def _build_worker_prompt(project, run, state, role, instructions, assignment, task_file):
+    context = (
+        f"Target checkout: {project}\nFactory checkout: {FACTORY_ROOT}\n"
+        f"Pinned Factory revision: {state['framework_revision']}\n"
+        f"Run and evidence: {run / 'run.json'}\n"
+        f"Accepted project inputs: {', '.join([state['change'], *state.get('binding_files', [])])}\n"
+    ).encode()
+    if task_file:
+        task = task_file.read_bytes()
+        require(task.strip(), "An explicit worker brief must contain a task.")
+    else:
+        scope = (f"Apply the shared requirements and the duties assigned to your role ({role}). "
+                 "Treat other roles' duties and skill references as context only.").encode()
+        task = scope + b"\n\nCoordinator's saved assignment\n\n" + assignment
+    return instructions + b"\n\n" + context + b"\nCurrent task\n\n" + task
 
 
 def _describe_launch(state, role, session_id, observations, **evidence):
@@ -66,10 +106,8 @@ def _import_session(run, state, args):
         session_id = slug(capture["claude_session_id"])
         require(relative == f"artifacts/claude-{session_id}/invocation.json",
                 "Use a Claude invocation.json from this run's artifacts.")
-        assignment = state["assignments"][-1]
-        require(capture["run_id"] == state["run_id"] and capture["project_root"] == state["checkout_root"]
-                and capture["assignment_id"] == assignment["id"] and capture["attempt"] == assignment["attempt"]
-                and capture["assignment_sha256"] == assignment["sha256"] and capture.get("finished_at"),
+        require(capture.get("finished_at") and
+                all(capture.get(key) == value for key, value in _capture_identity(state).items()),
                 "Capture must be finished and belong to the current run, assignment and attempt.")
         role = capture["worker_role"]
         selection = state.get("role_settings", {}).get(role)

@@ -424,7 +424,7 @@ def queue_nesting(directory, record, receipt):
         return
     try:
         subprocess.Popen(
-            [sys.executable, str(FACTORY / "capture-claude"), "--project", record["project_root"],
+            [sys.executable, str(FACTORY / "neumann-factory"), "--project", record["project_root"], "launch",
              "--run", record["run_id"], "--nest-dispatch", record["claude_session_id"]],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, cwd=directory,

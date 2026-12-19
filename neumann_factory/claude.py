@@ -343,10 +343,9 @@ def _record_role_observations(directory, record, description):
               file=sys.stderr)
 
 
-def capture(project, dispatch, args):
+def capture(project, run, args, *, role, selection, brief, identity):
     """Execute a prepared dispatch, save its capture and return the CLI exit code."""
-    run, role, selection = dispatch.directory, dispatch.role, dispatch.selection
-    plugin = dispatch.plugin
+    plugin = select_worker_plugin(project, run, args)
     session_id = str(uuid.uuid4())
     directory = local(run, "artifacts/claude-" + session_id)
     verify_run_storage(project)
@@ -368,7 +367,7 @@ def capture(project, dispatch, args):
     manifest = directory / "invocation.json"
     identity = {
         "dispatch_id": str(uuid.uuid4()),
-        **dispatch.identity,
+        **identity,
         "claude_session_id": session_id,
         "worker_role": role,
     }
@@ -387,7 +386,7 @@ def capture(project, dispatch, args):
     }
     if selection:
         record["requested"] = get_requested_settings(selection)
-    atomic(directory / record["prompt"], dispatch.brief)
+    atomic(directory / record["prompt"], brief)
     trace_env = None
     native_options = ["--safe-mode"]
     if plugin == "langsmith":
@@ -408,7 +407,7 @@ def capture(project, dispatch, args):
         if plugin:
             notify_worker(project, plugin, directory, record, "worker_dispatched", trace_env)
         try:
-            _run_worker(project, command, env, dispatch.brief, directory, record)
+            _run_worker(project, command, env, brief, directory, record)
         finally:
             if selection:
                 _record_role_observations(directory, record, description)

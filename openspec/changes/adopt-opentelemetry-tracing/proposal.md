@@ -20,4 +20,4 @@ Claude Code documents a simpler way to nest its work. A headless worker can inhe
 
 ## Impact
 
-The change affects `neumann-factory`, `capture-claude`, tracing integrations, contributor tests and operator documentation. Per-role model selection, additional worker runtimes and migration of historical traces are deferred. The [design decisions](design.md) define the boundary.
+The change affects the `neumann-factory` CLI (including `launch`), tracing integrations, contributor tests and operator documentation. Per-role model selection, additional worker runtimes and migration of historical traces are deferred. The [design decisions](design.md) define the boundary.

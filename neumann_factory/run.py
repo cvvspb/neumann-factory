@@ -8,14 +8,14 @@ from pathlib import Path
 import uuid
 
 from . import role, session
-from .common import FACTORY_ROOT, Refused, atomic, digest, intact, local, now, read_json, require, slug
+from .common import Refused, atomic, digest, intact, local, now, read_json, require, slug
 from .evidence import Evidence, has_unfinished_checks
 from .project import (
     MAX_RUN_REPAIRS, read_candidate, read_change_inputs, read_inputs, read_pinned_helper,
     read_project_configuration, resolve_commit, save_snapshot, select_framework_revision,
     validate_config, verify_dispatch_sources, verify_run_storage,
 )
-from .tracing import observe_run, select_worker_plugin
+from .tracing import observe_run, retry_trace
 
 TERMINAL = {"complete", "cancelled"}
 PHASES = {"ready", "building", "verifying", "blocked", "complete", "cancelled"}
@@ -45,17 +45,6 @@ class Checkpoint:
     report_kind: str | None = None
     report: str | None = None
     report_session_id: str | None = None
-
-
-@dataclass(frozen=True)
-class Dispatch:
-    """The worker's validated launch inputs, independent of the stored run layout."""
-    directory: Path
-    role: str
-    selection: dict | None
-    brief: bytes
-    identity: dict
-    plugin: str | None
 
 
 @contextmanager
@@ -113,46 +102,19 @@ def lookup_role_settings(args, root, framework):
     return result
 
 
-def prepare_dispatch(project: Path, args) -> Dispatch:
-    """Validate a worker request and assemble its pinned instructions without modifying the run."""
+def launch_session(project, args):
+    """Read one run snapshot without taking the Coordinator's write lock."""
     run, state = load_run(project, args.run)
+    if args.nest_dispatch or args.publish_session:
+        return retry_trace(project, run, args)
     require(state["phase"] not in TERMINAL, "Run has already ended.")
     if state.get("accepted_revision"):
         read_change_inputs(project, state)
     verify_dispatch_sources(state)
-    plugin = select_worker_plugin(project, run, args)
     assignment = state["assignments"][-1]
     saved = local(run, assignment["path"]).read_bytes()
     require(digest(saved) == assignment["sha256"], "Saved assignment has changed.")
-    worker, selection = role.select_worker(state, args)
-    instructions = role.read_instructions(run, state, worker)
-    brief = _build_worker_prompt(project, run, state, worker, instructions, saved, args.brief)
-    identity = {
-        "project_id": state["project_id"],
-        "project_root": str(project),
-        "run_id": state["run_id"],
-        "assignment_id": assignment["id"],
-        "attempt": assignment["attempt"],
-        "assignment_sha256": assignment["sha256"],
-    }
-    return Dispatch(run, worker, selection, brief, identity, plugin)
-
-
-def _build_worker_prompt(project, run, state, role, instructions, assignment, task_file):
-    context = (
-        f"Target checkout: {project}\nFactory checkout: {FACTORY_ROOT}\n"
-        f"Pinned Factory revision: {state['framework_revision']}\n"
-        f"Run and evidence: {run / 'run.json'}\n"
-        f"Accepted project inputs: {', '.join([state['change'], *state.get('binding_files', [])])}\n"
-    ).encode()
-    if task_file:
-        task = task_file.read_bytes()
-        require(task.strip(), "An explicit worker brief must contain a task.")
-    else:
-        scope = (f"Apply the shared requirements and the duties assigned to your role ({role}). "
-                 "Treat other roles' duties and skill references as context only.").encode()
-        task = scope + b"\n\nCoordinator's saved assignment\n\n" + assignment
-    return instructions + b"\n\n" + context + b"\nCurrent task\n\n" + task
+    return session.launch(project, run, state, saved, args)
 
 
 def _select_checks(config, selected, reason):

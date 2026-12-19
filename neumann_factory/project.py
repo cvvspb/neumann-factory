@@ -171,12 +171,10 @@ def read_pinned_helper(framework, revision):
 
 
 def verify_dispatch_sources(state):
-    """Check the shared modules against the run, even from a standalone launcher copy."""
+    """Check the running CLI and package against the run, even outside a Factory checkout."""
     recorded = {entry["source"]: entry["sha256"] for entry in state["inputs"]
-                if entry["role"] == "framework" and entry["source"].startswith("neumann_factory/")}
-    if not recorded:
-        return  # Runs created by the single-file helper have no package snapshot.
-    for path in PACKAGE_SOURCES:
+                if entry["role"] == "framework"}
+    for path in HELPER_SOURCES:
         require(digest(local(FACTORY_ROOT, path).read_bytes()) == recorded.get(path),
                 f"Helper differs from selected Factory revision {state['framework_revision']} ({path}). "
                 "Use the matching Factory checkout to launch this worker.")

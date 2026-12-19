@@ -1,5 +1,6 @@
 """Risk tests against real temporary Git checkouts and subprocesses; no model mocks."""
 from argparse import Namespace
+import fcntl
 import hashlib
 import json
 import os
@@ -239,13 +240,14 @@ class FactoryTests(unittest.TestCase):
             self.assertIn(f"Helper differs from selected Factory revision {self.config['framework_ref']}",
                           self.call("role-settings", "--role", role, expected=2).stderr)
 
-    def test_entry_points_import_the_adjacent_package_under_isolated_python(self):
-        for entry in ("neumann-factory", "capture-claude"):
-            with self.subTest(entry=entry):
-                result = subprocess.run([sys.executable, "-I", str(SOURCE / entry), "--help"],
+    def test_factory_exposes_launch_under_isolated_python(self):
+        for args in ((), ("--project", str(self.root), "launch")):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, "-I", str(SOURCE / "neumann-factory"), *args, "--help"],
                                         cwd=self.root, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("usage: " + entry, result.stdout)
+                self.assertIn("usage: neumann-factory", result.stdout)
+                self.assertIn("launch", result.stdout)
 
     def test_pinned_role_comes_from_source_even_with_same_size_stale_bytecode(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
@@ -294,8 +296,6 @@ class FactoryTests(unittest.TestCase):
 
     def test_module_drift_is_visible_before_launch_and_during_a_pinned_run(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
-        launcher = self.framework / "capture-claude"
-        shutil.copyfile(SOURCE / "capture-claude", launcher)
         self.start()
         original = self.state()
         modules = {item["source"] for item in original["inputs"]
@@ -311,7 +311,7 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("neumann_factory/role.py", self.check(expected=2).stderr)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
             self.fixture_executable("claude")
-            dispatch = self.dispatch("--local-only", expected=2, launcher=launcher)
+            dispatch = self.dispatch("--local-only", expected=2)
         self.assertIn("neumann_factory/role.py", dispatch.stderr)
         self.assertFalse((self.directory / "artifacts").exists())
         self.assertEqual(self.state(), original)
@@ -641,6 +641,45 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.state()["run_repairs"], 1)
         self.assertEqual(self.state()["role_settings"], saved)
 
+    def test_launch_uses_saved_settings_while_the_coordinator_holds_the_checkout_lock(self):
+        settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
+        self.start("--role-overrides", self.role_file({"verifier": settings}))
+        before = (self.directory / "run.json").read_bytes()
+        self.fixture_executable("claude")
+        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0",
+               "FACTORY_EXPECTED_MODEL": settings["model"], "FACTORY_EXPECTED_EFFORT": settings["effort"]}
+        with (self.directory.parent / ".coordinator.lock").open("a") as lock, patch.dict(os.environ, env):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            record = json.loads(self.dispatch("--local-only", expected=0).stdout)
+        self.assertEqual(record["worker_role"], "verifier")
+        self.assertEqual(record["requested"], settings)
+        self.assertEqual((self.directory / "run.json").read_bytes(), before)
+
+    def test_launch_refuses_a_changed_executable_before_creating_a_capture(self):
+        self.start()
+        helper = Path(self.copy_helper(self.area / "standalone"))
+        with helper.open("a") as file:
+            file.write("\n# local edit\n")
+        self.fixture_executable("claude")
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
+            result = self.dispatch("--role", "verifier", "--local-only", helper=helper, expected=2)
+        self.assertIn("Helper differs from selected Factory revision", result.stderr)
+        self.assertIn("(neumann-factory)", result.stderr)
+        self.assertFalse((self.directory / "artifacts").exists())
+
+    def test_checkpoint_rejects_a_capture_from_before_a_repair(self):
+        self.start()
+        self.fixture_executable("claude")
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_FIXTURE_EXIT": "0"}):
+            result = self.dispatch("--role", "verifier", "--local-only", expected=0)
+        capture = Path(json.loads(result.stdout)["capture_directory"]) / "invocation.json"
+        self.cp("--repair")
+        before = (self.directory / "run.json").read_bytes()
+        refused = self.cp("--session-capture", str(capture), expected=2)
+        self.assertIn("current run, assignment and attempt", refused.stderr)
+        self.assertEqual((self.directory / "run.json").read_bytes(), before)
+
     def test_claude_saved_arguments_and_observations_block_the_same_result_until_fresh_dispatch(self):
         self.start()
         self.fixture_executable("claude")
@@ -650,6 +689,8 @@ class FactoryTests(unittest.TestCase):
         with patch.dict(os.environ, env):
             wrong_runtime = self.dispatch("--role", "builder", "--local-only", expected=2)
             self.assertIn("builder: saved runtime is codex", wrong_runtime.stderr)
+            wrong_model = self.dispatch("--model", "claude-sonnet-5", "--local-only", expected=2)
+            self.assertIn("verifier: saved model is claude-opus-5-5", wrong_model.stderr)
             wrong_effort = self.dispatch("--effort", "low", "--local-only", expected=2)
             self.assertIn("verifier: saved effort is high", wrong_effort.stderr)
             self.assertFalse((self.directory / "artifacts").exists())
@@ -873,11 +914,9 @@ class FactoryTests(unittest.TestCase):
         marker = self.area / "called"
         claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
         claude.chmod(0o700)
-        launcher = subprocess.run([sys.executable, str(SOURCE / "capture-claude"), "--project", str(self.root),
-                                   "--run", "risk", "--local-only"], capture_output=True, text=True,
-                                  env=dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"]))
-        self.assertEqual(launcher.returncode, 2)
-        self.assertIn(delta.name, launcher.stderr)
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
+            refused = self.dispatch("--local-only", expected=2)
+        self.assertIn(delta.name, refused.stderr)
         self.assertFalse(marker.exists())
         self.assertFalse((self.directory / "artifacts").exists())
 
@@ -887,10 +926,15 @@ class FactoryTests(unittest.TestCase):
         executable.chmod(0o700)
         return executable
 
-    def dispatch(self, *args, expected, launcher=None):
-        process = subprocess.run([sys.executable, str(launcher or SOURCE / "capture-claude"),
-                                  "--project", str(self.root), "--run", "risk", *args],
-                                 capture_output=True, text=True, timeout=20)
+    def copy_helper(self, directory):
+        directory.mkdir(exist_ok=True)
+        shutil.copytree(SOURCE / "neumann_factory", directory / "neumann_factory")
+        return shutil.copyfile(SOURCE / "neumann-factory", directory / "neumann-factory")
+
+    def dispatch(self, *args, expected, helper=None, cwd=None, env=None):
+        process = subprocess.run([sys.executable, str(helper or self.framework / "neumann-factory"),
+                                  "--project", str(self.root), "launch", "--run", "risk", *args],
+                                 cwd=cwd, env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(process.returncode, expected, process.stdout + process.stderr)
         return process
 
@@ -907,18 +951,14 @@ class FactoryTests(unittest.TestCase):
                   "--role-overrides", self.role_file(roles))
         self.cp("--phase", "building")
         self.fixture_executable("claude")
-        launcher = self.area / "launcher/capture-claude"
-        launcher.parent.mkdir()
-        for name in ("neumann-factory", "capture-claude"):
-            shutil.copyfile(SOURCE / name, launcher.with_name(name))
-        shutil.copytree(SOURCE / "neumann_factory", launcher.parent / "neumann_factory")
-        # No working-tree role is available beside this launcher.
+        # Launch from just the CLI and package, without a Factory checkout or live roles.
+        helper = self.copy_helper(self.area / "standalone")
         snapshots = {Path(item["source"]).stem: (self.directory / item["path"]).read_bytes()
                      for item in self.state()["inputs"]
                      if item["role"] == "framework" and item["source"].startswith("roles/")}
 
         def prompt(role, *args):
-            record = json.loads(self.dispatch("--local-only", *args, expected=0, launcher=launcher).stdout)
+            record = json.loads(self.dispatch("--local-only", *args, expected=0, helper=helper).stdout)
             self.assertEqual(record["worker_role"], role)
             supplied = (Path(record["capture_directory"]) / record["prompt"]).read_bytes()
             for name, instructions in snapshots.items():
@@ -988,7 +1028,6 @@ class FactoryTests(unittest.TestCase):
                 output.write(sys.stdin.read())
             """))
         langsmith.chmod(0o700)
-        command = [sys.executable, str(SOURCE / "capture-claude"), "--project", str(self.root), "--run", "risk"]
         export_args = ["--langsmith-eu-project", "fixture-project", "--langsmith-profile", "fixture-eu"]
         git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
         git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
@@ -999,9 +1038,7 @@ class FactoryTests(unittest.TestCase):
                            FACTORY_FIXTURE_EXIT=str(exit_status), CODEX_THREAD_ID="", LANGSMITH_API_KEY="fixture-key",
                            LANGSMITH_ENDPOINT="https://api.smith.langchain.com")
                 capture_args = [] if exit_status == 0 else ["--local-only"]
-                result = subprocess.run(command + chat_args + capture_args, cwd=self.framework,
-                                        env=env, capture_output=True)
-                self.assertEqual(result.returncode, exit_status, result.stderr.decode())
+                result = self.dispatch(*chat_args, *capture_args, expected=exit_status, cwd=self.framework, env=env)
                 summary = json.loads(result.stdout)
                 directory = Path(summary["capture_directory"])
                 self.assertEqual(directory.parent, self.directory.resolve() / "artifacts")
@@ -1051,9 +1088,8 @@ class FactoryTests(unittest.TestCase):
                     self.assertEqual(tool["extra"]["metadata"]["result_capture_line"], 4)
                     self.assertEqual(worker["outputs"]["usage"], {"input_tokens": 42})
                     self.assertEqual(summary["langsmith"]["status"], "submitted")
-                    retry = subprocess.run(command + export_args + ["--publish-session", worker["id"]],
-                                           cwd=self.framework, env=env, capture_output=True)
-                    self.assertEqual(retry.returncode, 0, retry.stderr.decode())
+                    publish = [*export_args, "--publish-session", worker["id"]]
+                    retry = self.dispatch(*publish, expected=0, cwd=self.framework, env=env)
                     self.assertEqual(json.loads(retry.stdout)["langsmith"], summary["langsmith"])
                     receipt_path = directory / "langsmith.json"
                     legacy = dict(summary["langsmith"])
@@ -1061,9 +1097,7 @@ class FactoryTests(unittest.TestCase):
                     receipt_path.write_text(json.dumps(legacy))
                     legacy_bytes = receipt_path.read_bytes()
                     uploaded_path.unlink()
-                    enrichment = subprocess.run(command + export_args + ["--publish-session", worker["id"]],
-                                                cwd=self.framework, env=env, capture_output=True)
-                    self.assertEqual(enrichment.returncode, 0, enrichment.stderr.decode())
+                    self.dispatch(*publish, expected=0, cwd=self.framework, env=env)
                     self.assertEqual(json.loads(uploaded_path.read_bytes())["post"], [model, tool])
                     self.assertEqual(receipt_path.read_bytes(), legacy_bytes)
                 else:
@@ -1071,6 +1105,17 @@ class FactoryTests(unittest.TestCase):
                     self.assertFalse((directory / "langsmith.json").exists())
         self.assertEqual(len(dispatch_ids), 2)
         self.assertEqual(state_file.read_bytes(), before)
+
+    def test_background_nesting_retries_through_the_factory_launch_command(self):
+        adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
+        session = "00000000-0000-4000-8000-000000000010"
+        record = {"project_root": str(self.root), "run_id": "risk",
+                  "claude_session_id": session, "coordinator_trace_id": "parent"}
+        with patch("subprocess.Popen") as spawn:
+            adapter["queue_nesting"](self.area, record, {"status": "submitted"})
+        command, = spawn.call_args.args
+        self.assertEqual(command, [sys.executable, str(SOURCE / "neumann-factory"), "--project", str(self.root),
+                                   "launch", "--run", "risk", "--nest-dispatch", session])
 
     def test_nesting_binds_the_active_full_desktop_turn(self):
         from neumann_factory.claude import coordinator_context
@@ -1252,11 +1297,9 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(link["outputs"]["worker_trace_url"], "https://eu.smith.langchain.com/trace/" + worker_id)
 
     def test_installed_plugin_observes_work_with_langsmith_absent(self):
-        # Run both entry points from a stand-alone framework with no bundled adapter or EU CLI.
+        # Exercise run updates and launches without the bundled adapter or EU CLI.
         self.framework = shutil.copytree(self.framework, self.area / "standalone")
         shutil.rmtree(self.framework / "tracing")
-        launcher = self.framework / "capture-claude"
-        shutil.copyfile(SOURCE / "capture-claude", launcher)
         self.fixture_executable("claude")
         recorder = self.fixture_executable("record_trace")
         os.symlink(shutil.which("git"), self.area / "git")
@@ -1287,11 +1330,11 @@ class FactoryTests(unittest.TestCase):
                     append("event_msg", type="task_complete", turn_id=turn)
                 with patch.dict(os.environ, {"FACTORY_OBSERVED_MODEL": model,
                                             "FACTORY_RESPONSE_MODEL": "claude-fallback" if model else ""}):
-                    result = self.dispatch("--model", "requested-alias", expected=17, launcher=launcher)
+                    result = self.dispatch("--model", "requested-alias", expected=17)
                     summary = json.loads(result.stdout)
                     self.assertEqual(summary["exit_status"], 17)
                     self.assertIn("PRIVATE_FIXTURE_RESULT", (Path(summary["capture_directory"]) / "stdout.jsonl").read_text())
-            self.dispatch("--local-only", expected=17, launcher=launcher)
+            self.dispatch("--local-only", expected=17)
             self.cp("--phase", "cancelled")
         raw = (self.area / "observations.jsonl").read_text()
         for private in ("PRIVATE_FIXTURE", self.assignment.read_text().strip(), "requested-alias",
@@ -1398,13 +1441,11 @@ class FactoryTests(unittest.TestCase):
         broken = self.area / "broken"
         (broken / "tracing").mkdir(parents=True)
         (broken / "tracing/langsmith.py").write_text("print('{\"argv\":null}')\n")
-        for name in ("capture-claude", "neumann-factory"):
-            shutil.copyfile(SOURCE / name, broken / name)
-        shutil.copytree(SOURCE / "neumann_factory", broken / "neumann_factory")
+        helper = self.copy_helper(broken)
         git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_REQUIRE_SAFE_MODE": "1", "FACTORY_FIXTURE_EXIT": "17"}):
-            result = self.dispatch(expected=17, launcher=broken / "capture-claude")
+            result = self.dispatch(expected=17, helper=helper)
         self.assertIn("LangSmith tracing unavailable", result.stderr)
         self.assertEqual(json.loads(result.stdout)["exit_status"], 17)
 
