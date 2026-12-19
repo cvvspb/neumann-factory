@@ -108,12 +108,20 @@ def read_json(path):
     return json.loads(path.read_bytes())
 
 
-def intact(run, artifact):
+def read_intact(run, artifact):
+    """Return the verified bytes of a managed regular file, or None."""
     try:
         path = local(run, artifact["path"])
-        return path.is_file() and digest(path.read_bytes()) == artifact["sha256"]
+        if not path.is_file():
+            return None
+        data = path.read_bytes()
+        return data if digest(data) == artifact["sha256"] else None
     except (OSError, Refused, ValueError):
-        return False
+        return None
+
+
+def intact(run, artifact):
+    return read_intact(run, artifact) is not None
 
 
 def stop_group(process):

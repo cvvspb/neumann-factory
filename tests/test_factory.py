@@ -3992,6 +3992,33 @@ sys.exit(int(os.environ"""))
             path.write_bytes(data)
         self.call("complete")
 
+    def test_completion_gate_uses_the_same_verifier_bytes_for_hash_and_verdict(self):
+        from neumann_factory.common import Refused
+        from neumann_factory.evidence import Evidence
+
+        self.start()
+        self.report(verdict="fail")
+        state = self.state()
+        report, = state["reports"]
+        active = self.directory / report["path"]
+        failing = active.read_bytes()
+        passing = self.verifier_file().read_bytes()
+        read_bytes = Path.read_bytes
+
+        def replace_after_read(path):
+            data = read_bytes(path)
+            if path == active and data == failing:
+                path.write_bytes(passing)
+            return data
+
+        evidence = Evidence(self.directory, state)
+        with patch.object(Path, "read_bytes", replace_after_read):
+            with self.assertRaisesRegex(Refused, "Verifier is fail, not pass"):
+                evidence.validate_for_completion()
+        self.assertEqual(active.read_bytes(), passing)
+        with self.assertRaisesRegex(Refused, "Verifier report hash mismatch"):
+            evidence.validate_for_completion()
+
     def test_completion_revalidates_candidate_inputs_and_evidence_after_preparing_save(self):
         from neumann_factory import run as delivery
 

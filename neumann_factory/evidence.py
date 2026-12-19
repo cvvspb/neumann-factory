@@ -6,7 +6,7 @@ import subprocess
 import uuid
 
 from . import session
-from .common import Refused, atomic, digest, intact, local, now, require, stop_group
+from .common import Refused, atomic, digest, intact, local, now, read_intact, require, stop_group
 from .project import effective_check, read_candidate, require_check_directory
 
 OUTPUT_SUFFIXES = (".stdout", ".stderr")
@@ -226,8 +226,9 @@ class Evidence:
         metadata = self._find_active_report()
         problem = session.find_producer_problem(run, state, metadata)
         require(not problem, problem)
-        require(intact(run, metadata), "Verifier report hash mismatch.")
-        report = json.loads(local(run, metadata["path"]).read_bytes(), object_pairs_hook=_unique_report_fields)
+        data = read_intact(run, metadata)
+        require(data is not None, "Verifier report hash mismatch.")
+        report = json.loads(data, object_pairs_hook=_unique_report_fields)
         _validate_verifier_report(report)
         require(report["verdict"] == "pass", "Verifier is " + report["verdict"] + ", not pass.")
         require(not any(o["blocking"] for o in report["omissions"]), "Verifier lists an acceptance-blocking omission.")
