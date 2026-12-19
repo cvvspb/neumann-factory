@@ -83,6 +83,17 @@ tool availability and permissions for every session. Use available tools for
 the agreed lifecycle and integration steps. If required access is unavailable,
 record the limitation and continue independent work.
 Dispatch records its invocation, observations and validated return automatically.
+
+Plain `resume` is read-only for saved run state and regenerates the handoff. With
+unchanged request context it returns the same native Builder or Verifier ID.
+Before replacing an outstanding native request whose report has yet to be
+registered, account for outstanding workers, confirm the displaced turn has
+ended, inspect any work it left and preserve the original request and evidence.
+Run `resume --takeover` before launching the replacement, even in the same
+Coordinator session. Give the replacement the fresh `builder_return_id` or
+`verifier_review_id` and the current assignment or review context. Reject any
+delayed response bearing the retired ID.
+
 For native workers, submit the original return with `report ROLE FILE` and
 include `--session-id ID` when available. Use the producing worker's identity.
 If the native host reports a mismatch, preserve its evidence and obtain a

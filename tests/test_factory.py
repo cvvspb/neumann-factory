@@ -1464,6 +1464,59 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(self.state(), before)
             self.assertEqual(self.call("complete")["verifier_report"], inherited)
 
+    def test_same_coordinator_can_replace_unregistered_native_requests(self):
+        identity = {"CODEX_SESSION_ID": str(uuid.uuid4()), "CODEX_THREAD_ID": str(uuid.uuid4())}
+        with patch.dict(os.environ, identity):
+            self.create_run()
+            record = self.directory / "run.json"
+            initial_state = self.state()
+            before = record.read_bytes()
+            builder_id = self.call("resume")["builder_return_id"]
+            delayed_builder = self.builder_file("Original work.", return_id=builder_id).rename(
+                self.area / "delayed-builder.md")
+            self.assertEqual(self.call("resume")["builder_return_id"], builder_id)
+            self.assertEqual(record.read_bytes(), before)
+
+            replacement_builder_id = self.call("resume", "--takeover")["builder_return_id"]
+            self.assertNotEqual(replacement_builder_id, builder_id)
+            before = record.read_bytes()
+            refused = self.call("report", "builder", str(delayed_builder),
+                                "--session-id", "original-builder", expected=2)
+            self.assertIn("Builder return ID is stale", refused.stderr)
+            self.assertEqual(record.read_bytes(), before)
+
+            builder = self.builder_file("Replacement work.", return_id=replacement_builder_id)
+            integrated = self.call("integrate", "--report", str(builder), "--session-id", "replacement-builder")
+            integrated_state = self.state()
+            builder_report, = integrated_state["reports"]
+            self.assertEqual((self.directory / builder_report["path"]).read_bytes(), builder.read_bytes())
+            self.assertEqual(integrated_state["assignments"], initial_state["assignments"])
+
+            before = record.read_bytes()
+            review_id = self.call("resume")["verifier_review_id"]
+            delayed_review = self.verifier_file(review_id=review_id).rename(self.area / "delayed-verifier.json")
+            self.assertEqual(self.call("resume")["verifier_review_id"], review_id)
+            self.assertEqual(record.read_bytes(), before)
+
+            replacement_review_id = self.call("resume", "--takeover")["verifier_review_id"]
+            self.assertNotEqual(replacement_review_id, review_id)
+            before = record.read_bytes()
+            refused = self.call("report", "verifier", str(delayed_review),
+                                "--session-id", "original-verifier", expected=2)
+            self.assertIn("Verifier review ID is stale", refused.stderr)
+            self.assertIn("Missing current verifier report", self.call("complete", expected=2).stderr)
+            self.assertEqual(record.read_bytes(), before)
+
+            replacement = self.report(review_id=replacement_review_id, session_id="replacement-verifier")
+            completed = self.call("complete")
+            self.assertEqual(completed["verifier_report"], replacement["report_id"])
+            self.assertEqual(completed["candidate_commit"], integrated["candidate_commit"])
+            final_state = self.state()
+            self.assertEqual(final_state["checks"], integrated_state["checks"])
+            self.assertEqual(final_state["required_check_ids"], integrated_state["required_check_ids"])
+            self.assertEqual(final_state["assignments"], initial_state["assignments"])
+            self.assertEqual(final_state["run_repairs"], initial_state["run_repairs"])
+
     def test_unregistered_verifier_return_cannot_recover_across_intervening_decisions(self):
         self.start()
         self.hold_checkout_lock_on_return(self.fixture_executable("claude"))

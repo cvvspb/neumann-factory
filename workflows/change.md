@@ -82,6 +82,14 @@ mandatory, block the dependent step and continue independent work.
    `report ROLE FILE [--session-id ID]` with the original return and available
    identity. A runtime-reported mismatch blocks that worker's result. Only the
    Coordinator writes run state.
+
+   For either native role, plain `resume` is read-only for run state and
+   returns the same request ID while the context is unchanged. To replace an
+   outstanding request before its report is registered, account for workers
+   and prior work, confirm the displaced turn has ended and preserve the
+   original evidence. Run `resume --takeover` even in the same Coordinator
+   session. Send the replacement the fresh ID and current context. Reject
+   delayed responses bearing the retired ID.
 4. Follow [the Coordinator role](../roles/coordinator.md) for delivery decisions.
    Review and commit authorised work. During building, run independent
    diagnostics directly and update implementation and ordinary guides as
@@ -104,7 +112,8 @@ mandatory, block the dependent step and continue independent work.
    For a native Verifier, submit the original verdict and available producer
    identity with `report verifier FILE [--session-id ID]`. The Coordinator
    sends the current review ID from `resume` with the review request after
-   integration and check capture. The verdict echoes that ID.
+   integration and check capture. The verdict echoes that ID. Follow step 3's
+   native replacement procedure when replacing an outstanding request.
 6. Use `repair` to release the pin and start another attempt. This also lets
    the Coordinator recover from checkout drift. Restore unavailable ordinary
    guides and configured check directories before integrating. Use

@@ -767,7 +767,9 @@ and give it to the Builder before the turn. The original report starts with
 `Builder return ID: ID` on its own line. Keep that ID, the return bytes and any
 host-observed producer ID together. A repeat import of the same current return
 keeps its report identity. Before another turn in the same attempt, collect
-the previous return and give the Builder the new ID from `resume`.
+the previous return and give the Builder the new ID from `resume`. If you need
+to replace a Builder before registering its return, follow the
+[native replacement procedure](#replace-an-outstanding-native-request).
 Integration persists the pin before launching checks and reports their outcomes.
 Each result includes the command, before and after checkout, inputs, attempt,
 output paths and hashes. An ineligible or failed check leaves the run verifying.
@@ -790,7 +792,29 @@ After integration and checks, take the native `verifier_review_id` from
 Use the original report with that review ID. A retry with identical bytes and
 producer identity retains the original report and leaves the current verdict
 in place. The helper checks the cited evidence and known provenance. A passing
-verdict cannot contain blocking omissions.
+verdict cannot contain blocking omissions. If you need to replace a Verifier
+before registering its verdict, follow the
+[native replacement procedure](#replace-an-outstanding-native-request).
+
+### Replace an outstanding native request
+
+Plain `resume` is read-only for saved run state. It regenerates the handoff
+and returns the same native request ID while the request context is unchanged.
+Submit native Builder and Verifier reports when the original returns arrive.
+
+If you need to replace an outstanding request before its report is registered,
+account for the outstanding workers and confirm the displaced turn has ended.
+Inspect the actual checkout for work the Builder left and preserve the original
+request, available results and evidence. Run `resume --takeover` with the
+matching Factory helper before starting the replacement, even in the same
+Coordinator session. This retires the outstanding native request IDs while
+preserving the current attempt, repair budget and captured checks.
+
+Give the replacement Builder the fresh `builder_return_id`, current assignment,
+checkout context and repair findings. Give the replacement Verifier the fresh
+`verifier_review_id`, current candidate, requirements, captured checks and
+outstanding findings. Reject any delayed response bearing a retired ID, even if
+it arrives first. Preserve it with its original request evidence.
 
 ## Pause, resume and repair
 
@@ -837,7 +861,9 @@ Historical inspection leaves those files intact.
 The active handoff explains outstanding checks, input and evidence drift,
 repairs used and review eligibility. Use `resume --takeover` to record
 replacement ownership of the active run before issuing delivery commands.
-The existing pin, settings and evidence carry through takeover.
+The existing pin, settings and evidence carry through takeover. The same
+command retires an [outstanding native request](#replace-an-outstanding-native-request)
+before you replace it.
 
 An unfinished check shows its evidence ID and available process details.
 Investigate side effects and ensure the process and descendants have stopped.
