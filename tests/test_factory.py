@@ -852,6 +852,65 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.call("integrate")["checks"], [])
         self.assertEqual(self.state(), before)
 
+    def test_initial_integration_reobserves_checkout_and_inputs_after_preparation(self):
+        from neumann_factory import run as delivery
+
+        guide = self.root / "local-guide.md"
+        guide.write_text("Original local guide.\n")
+        with (self.root / ".gitignore").open("a") as ignore:
+            ignore.write(guide.name + "\n")
+        self.config_path.write_text(json.dumps(self.config | {
+            "documents": ["requirements.md", guide.name],
+        }))
+        commit(self.root)
+        builder = self.area / "builder.md"
+        builder.write_text("Reviewed the fixture changes.")
+        code = self.root / "code.py"
+        original_code = code.read_bytes()
+        self.create_run()
+        # A committed guide change makes integration prepare a fresh snapshot.
+        (self.root / "AGENTS.md").write_text("Updated committed guide.\n")
+        commit(self.root)
+        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+        before = record.read_bytes(), handoff.read_bytes()
+        original_snapshot = delivery.save_snapshot
+        for drift, diagnostic in (
+            ("working tree", "Checkout changed during integration"),
+            ("HEAD", "Checkout changed during integration"),
+            ("ignored guide", delivery.DOCUMENT_DRIFT),
+        ):
+            with self.subTest(drift=drift):
+                instance = delivery.Run.open(self.root.resolve(), self.framework)
+                original_record = instance._record_external
+
+                def record_return(*args):
+                    result = original_record(*args)
+                    if drift == "working tree":
+                        code.write_text("# Changed during report import.\n")
+                    return result
+
+                def prepare_snapshot(*args):
+                    manifest = original_snapshot(*args)
+                    if drift == "HEAD":
+                        git(self.root, "commit", "--allow-empty", "-qm", "moved HEAD during snapshot")
+                    elif drift == "ignored guide":
+                        guide.write_text("Changed during snapshot preparation.\n")
+                    return manifest
+
+                with (patch.object(instance, "_record_external", side_effect=record_return),
+                      patch.object(delivery, "save_snapshot", side_effect=prepare_snapshot)):
+                    with self.assertRaises(delivery.Refused) as refused:
+                        instance.integrate(builder, "build-drift")
+                self.assertIn(diagnostic, str(refused.exception))
+                self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
+                code.write_bytes(original_code)
+                guide.write_text("Original local guide.\n")
+        self.call("integrate", "--report", str(builder), "--session-id", "build-drift")
+        accepted = self.state()
+        self.assertEqual(accepted["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
+        self.assertEqual(len(accepted["reports"]), 1)
+        self.assertTrue(accepted["checks"][0]["eligible"])
+
     def test_integrate_requires_guide_changes_in_the_candidate_commit(self):
         guide = self.root / "local-guide.md"
         guide.write_text("Initial guide.\n")
@@ -1014,6 +1073,102 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(state["active_verifier"], newest["id"])
         self.assertEqual(state["sessions"][newest["session_index"]]["session_id"], "newer-verifier")
         self.call("complete", expected=2)
+
+    def test_unregistered_verifier_return_cannot_recover_across_intervening_decisions(self):
+        self.start()
+        self.hold_checkout_lock_on_return(self.fixture_executable("claude"))
+        original = json.loads(self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2).stdout)
+        self.assertTrue(original["recoverable_capture"])
+        self.wait_for_fixture_lock()
+        self.assertIsNone(self.state()["active_verifier"])
+        self.report(verdict="fail", session_id="intervening-verifier")
+        self.assertIsNotNone(self.state()["active_verifier"])
+        self.dispatch(env=self.worker_env(FACTORY_FIXTURE_EXIT="17"), expected=17)
+        before = self.state()
+        self.assertIsNone(before["active_verifier"])
+        stream = Path(original["capture_directory"]) / "stdout.jsonl"
+        report = self.area / "captured-verdict.json"
+        report.write_text(json.loads(stream.read_bytes().splitlines()[-1])["result"])
+        refused = self.call("report", "verifier", str(report), "--session-id",
+                            original["claude_session_id"], expected=2)
+        self.assertIn("Capture is stale", refused.stderr)
+        self.assertEqual(self.state(), before)
+        self.assertIn("Missing current verifier report", self.call("complete", expected=2).stderr)
+
+    def test_delayed_dispatch_stays_stale_after_a_failed_review_clears_the_verdict(self):
+        self.start()
+        checks = self.state()["checks"]
+        executable = self.fixture_executable("claude")
+        command = [sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root),
+                   "dispatch"]
+        hook = dedent(f"""\
+            if os.environ.pop("FACTORY_INTERVENE", None):
+                import subprocess
+                subprocess.run({command!r}, check=True, capture_output=True)
+                failed = subprocess.run({command!r}, capture_output=True,
+                                        env=dict(os.environ, FACTORY_FIXTURE_EXIT="17"))
+                assert failed.returncode == 17, failed.stderr
+            """)
+        executable.write_text(executable.read_text().replace("sys.exit(int(os.environ", hook + "sys.exit(int(os.environ"))
+        result = json.loads(self.dispatch(env=self.worker_env(FACTORY_INTERVENE="1"), expected=2).stdout)
+        self.assertIn("Capture is stale for the current assignment or verification context", result["return_problem"])
+        state = self.state()
+        self.assertEqual(state["checks"], checks)
+        self.assertIsNone(state["active_verifier"])
+        accepted, = state["reports"]
+        current = state["sessions"][accepted["session_index"]]
+        failed = state["sessions"][accepted["session_index"] + 1]
+        self.assertIn("exit status 17", failed["launch_failure"])
+        earlier = self.area / "earlier-verdict.json"
+        earlier.write_text(json.loads((Path(result["capture_directory"]) / "stdout.jsonl")
+                                      .read_bytes().splitlines()[-1])["result"])
+        refused = self.call("report", "verifier", str(earlier), "--session-id",
+                            result["claude_session_id"], expected=2)
+        self.assertIn("Capture is stale", refused.stderr)
+        recorded = self.call("report", "verifier", str(self.directory / accepted["path"]),
+                             "--session-id", current["session_id"])
+        self.assertEqual(recorded["report_id"], accepted["id"])
+        self.assertEqual(self.state(), state)
+        self.assertIn("Missing current verifier report", self.call("complete", expected=2).stderr)
+
+    def test_helper_mismatch_at_dispatch_return_keeps_capture_and_saved_verdict(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        self.start()
+        self.report()
+        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+        before = record.read_bytes(), handoff.read_bytes()
+        executable = self.fixture_executable("claude")
+        module = self.framework / "neumann_factory/role.py"
+        hook = f"with Path({str(module)!r}).open('a') as helper: helper.write('\\n# Changed during dispatch.\\n')\n"
+        executable.write_text(executable.read_text().replace("sys.exit(int(os.environ", hook + "sys.exit(int(os.environ"))
+
+        result = json.loads(self.dispatch(env=self.worker_env(), expected=2).stdout)
+        self.assertIn("Helper differs from selected Factory revision", result["return_problem"])
+        self.assertTrue(result["recoverable_capture"])
+        self.assertTrue((Path(result["capture_directory"]) / "invocation.json").is_file())
+        self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
+
+    def test_current_dispatch_report_write_failure_clears_prior_verdict(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from types import SimpleNamespace
+
+        from neumann_factory import evidence, run as delivery
+
+        self.start()
+        previous = self.report()["report_id"]
+        self.fixture_executable("claude")
+        stdout = StringIO()
+        with (patch.dict(os.environ, self.worker_env()),
+              patch.object(evidence, "atomic", side_effect=OSError("Fixture report write failed.")),
+              redirect_stdout(stdout), redirect_stderr(StringIO())):
+            status = delivery.dispatch_session(self.root.resolve(), SimpleNamespace(role=None, brief_path=None))
+        self.assertEqual(status, 2)
+        self.assertIn("Fixture report write failed", json.loads(stdout.getvalue())["return_problem"])
+        state = self.state()
+        self.assertIsNone(state["active_verifier"])
+        self.assertEqual([report["id"] for report in state["reports"]], [previous])
+        self.assertEqual(state["sessions"][-1]["return_problem"], "Fixture report write failed.")
 
     def hold_checkout_lock_on_return(self, executable):
         text = executable.read_text()
@@ -1486,6 +1641,30 @@ sys.exit(int(os.environ"""))
             self.assertIsNone(self.state()["candidate"])
             self.assertIsNone(self.state()["active_verifier"])
             self.assertEqual(self.state()["run_repairs"], 1)
+
+    def test_mismatched_helper_cannot_take_over_the_active_run(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        original, replacement = (str(uuid.uuid4()) for _ in range(2))
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": original}):
+            self.start()
+        state = self.state()
+        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+        before = record.read_bytes(), handoff.read_bytes()
+        module = self.framework / "neumann_factory/role.py"
+        module.write_bytes(module.read_bytes() + b"\n# Mismatched helper.\n")
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": replacement}):
+            refused = self.call("resume", "--takeover", expected=2)
+            self.assertIn("Helper differs from selected Factory revision " + state["framework_revision"], refused.stderr)
+            self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
+            inspected = self.call("resume")
+            self.assertEqual(inspected["run_id"], self.run_id)
+            self.assertEqual(inspected["framework_revision"], state["framework_revision"])
+            self.assertEqual(inspected["role_settings"], state["role_settings"])
+            self.assertIn("Helper differs", inspected["mismatches"][0])
+            self.assertEqual(record.read_bytes(), before[0])
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": original}):
+            self.call("cancel")
+        self.assertIn("No active run", self.call("resume", expected=2).stderr)
 
     def test_deleted_configured_guide_allows_repair_and_new_assignment_then_reintegration(self):
         guide = self.root / "readme.md"

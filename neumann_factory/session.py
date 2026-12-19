@@ -40,8 +40,9 @@ def dispatch_context(state, role, checkout):
     if role in {"verifier", "observer"}:
         context.update(verification=_verification_context(state), checkout=checkout)
     if role == "verifier":
-        # A delayed dispatch cannot supersede a more recent verdict on the same checks.
+        # The active verdict can be cleared. Recorded sessions keep the launch guard monotonic.
         context["active_verifier"] = state["active_verifier"]
+        context["verifier_sessions"] = sum(item["role"] == "verifier" for item in state["sessions"])
     return context
 
 

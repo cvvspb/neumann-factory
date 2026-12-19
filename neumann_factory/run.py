@@ -342,6 +342,8 @@ class Run:
                 session.claimed_identity(claims, session_id)
                 self.evidence.record_report(worker, data, producer)
         except (OSError, ValueError, TypeError, KeyError, Refused) as error:
+            # Even recording a refused return can change approval and run history.
+            verify_dispatch_sources(state)
             producer["return_problem"] = str(error)
             if (worker == "verifier" and state["phase"] == "verifying"
                     and capture["launch_context"] == self._launch_context(worker)):
@@ -492,6 +494,7 @@ class Run:
 
     def takeover(self):
         """Record the new Coordinator without transferring or repeating work."""
+        read_pinned_helper(self.framework, self._state["framework_revision"])
         session.record_coordinator(self._state)
         return self._save("takeover", "Recorded explicit Coordinator takeover.")
 
@@ -643,12 +646,16 @@ class Run:
         """Atomically replace the authoritative state before regenerating the handoff."""
         run, state = self.directory, self._state
         unfinished = self.evidence.list_unfinished_checks()
-        checkout = None
-        try:
-            checkout = read_candidate(self.root)
-            problems = self._find_mismatches(checkout) if not unfinished else []
-        except (OSError, Refused) as error:
-            problems = ["Cannot inspect current progress: " + str(error)]
+        if event == "integrate":
+            # The tentative pin must still match when the prepared state is ready to publish.
+            checkout, problems = state["candidate"], []
+        else:
+            checkout = None
+            try:
+                checkout = read_candidate(self.root)
+                problems = self._find_mismatches(checkout) if not unfinished else []
+            except (OSError, Refused) as error:
+                problems = ["Cannot inspect current progress: " + str(error)]
         status = self._status(checkout, problems, unfinished)
         handoff = local(run, "handoff.md")
         require(not handoff.exists() or handoff.is_file(), "Invalid handoff path: " + str(handoff))
@@ -656,7 +663,14 @@ class Run:
         state["next_action"] = status["next_action"]
         state["history"].append({"at": timestamp, "event": event, "reason": reason})
         handoff_data = self._render_handoff(status)
-        atomic(local(run, "run.json"), json.dumps(dict(state, updated_at=timestamp), indent=2).encode() + b"\n")
+        record = local(run, "run.json")
+        record_data = json.dumps(dict(state, updated_at=timestamp), indent=2).encode() + b"\n"
+        if event == "integrate":
+            self._read_checked_inputs(checkout)
+            directory_problems = check_directory_problems(self.root, state["config"]["checks"])
+            require(not directory_problems, " ".join(directory_problems))
+            require(read_candidate(self.root) == checkout, "Checkout changed during integration. Inspect and retry.")
+        atomic(record, record_data)
         state["updated_at"] = timestamp
         self._saved_blocker_count = len(problems) + len(unfinished)
         atomic(handoff, handoff_data)

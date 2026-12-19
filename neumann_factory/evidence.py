@@ -115,13 +115,13 @@ class Evidence:
                 require(metadata["sha256"] == sha and intact(run, metadata),
                         "Report bytes differ from the producer's recorded return.")
                 return metadata["id"], False
-        if not any(item is producer for item in state["sessions"]):
-            state["sessions"].append(producer)
-        index = next(i for i, item in enumerate(state["sessions"]) if item is producer)
         identity = kind + "-" + uuid.uuid4().hex[:12]
         folder = "artifacts" if kind == "builder" else "reviews"
         path = folder + "/" + identity + (".json" if kind == "verifier" else ".txt")
         atomic(local(run, path), data)
+        if not any(item is producer for item in state["sessions"]):
+            state["sessions"].append(producer)
+        index = next(i for i, item in enumerate(state["sessions"]) if item is producer)
         state["reports"].append({
             "id": identity, "kind": kind, "path": path, "sha256": sha, "at": now(),
             "classification": "agent report; not a tool-captured check", "session_index": index,
