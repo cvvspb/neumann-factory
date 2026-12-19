@@ -16,6 +16,10 @@ integrated behaviour and actual captured check results. When the change has a
 complete or outstanding and flag any discrepancy between the checklist and the
 evidence.
 
+In a Claude Code dispatch, use the supplied `review.diff` and read project
+files and ignored evidence at their recorded paths. Use equivalent read-only
+access in a native session.
+
 Ask the coordinator to capture any additional check through the helper; do not
 invoke state-changing helper commands yourself. Uncaptured checks are diagnostic
 claims and cannot satisfy the completion gate.

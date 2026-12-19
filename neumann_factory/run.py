@@ -163,8 +163,8 @@ def lookup_role_settings(args, root, framework):
     return role.selection_output(revision, selections, args.role)
 
 
-def launch_session(project, args):
-    """Select under the checkout lock and launch or retry after releasing it."""
+def dispatch_session(project, args):
+    """Select under the checkout lock and dispatch or retry after releasing it."""
     if args.nest_dispatch or args.publish_session:
         with lock_checkout(project):
             run, directory, record = find_trace_capture(project, str(args.nest_dispatch or args.publish_session))
@@ -175,8 +175,8 @@ def launch_session(project, args):
         if state.get("accepted_revision"):
             read_change_inputs(project, state)
         verify_dispatch_sources(state)
-        saved = _read_saved_assignment(run, state["assignments"][-1])
-    return session.launch(project, run, state, saved, args)
+        assignment = _read_saved_assignment(run, state["assignments"][-1])
+    return session.dispatch_worker(project, run, state, assignment, args)
 
 
 def _configured_check_ids(config):
@@ -242,7 +242,7 @@ class Run:
         current = read_candidate(root)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
         builder = selections["builder"]
-        dispatch = ("Run `launch --role builder`."
+        dispatch = ("Run `dispatch --role builder`."
                     if builder["runtime"] == "claude-code"
                     else "Use the Codex host or CLI with the saved Builder model and effort.")
         run = local(root, ".agent/runs/" + run_id)

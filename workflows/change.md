@@ -74,7 +74,7 @@ mandatory, block the dependent step and continue independent work.
    resolve mismatches before dispatch, even if the Builder has yet to start.
    For Codex, use the host or native CLI.
    For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
-   use `launch` to select the Builder in building
+   use `dispatch` to select the Builder in building
    and import the capture separately with `checkpoint --session-capture FILE`.
    Record the return as a claim. Only the Coordinator writes run state. Record
    available runtime observations separately from the launch settings. A
@@ -92,8 +92,9 @@ mandatory, block the dependent step and continue independent work.
    unfinished check and confirm its process has stopped before acknowledging it.
 5. `checkpoint --phase verifying`, run all required `check` commands, and give a
    fresh verifier its pinned role, saved launch settings, review task, candidate
-   and authoritative inputs. In verifying, `launch` selects the
-   Claude Code Verifier when that is the saved runtime.
+   and authoritative inputs. In verifying, `dispatch` selects the
+   Claude Code Verifier when that is the saved runtime, with read-only tools and
+   the local review diff. For native sessions use equivalent host access.
    Save the Verifier's JSON through
    `checkpoint --report-kind verifier --report ...` with its session evidence.
 6. On failure/inconclusive evidence, `checkpoint --repair` starts a repair cycle.
@@ -101,7 +102,7 @@ mandatory, block the dependent step and continue independent work.
    assignments. The run ceiling cannot be reset; reaching it needs a human scope
    decision. Repeated failure/conflicting evidence can
    trigger the advisory observer. Give it its own pinned role and bounded
-   question. Use `launch --role observer` if the saved Observer
+   question. Use `dispatch --role observer` if the saved Observer
    runtime is Claude Code. A fresh Claude dispatch from a blocked run requires
    an explicit delivery role. At the limit, stop blocked. A materially changed
    assignment requires an explicit recorded reason to reset the budget. Observer

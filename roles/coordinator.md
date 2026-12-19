@@ -61,15 +61,19 @@ stopped before acknowledging them or repeating a stateful action.
 Read each role's saved runtime, model and effort from `run.json` before dispatch.
 For Codex, apply the selection using the host's per-session controls or the
 native CLI. For Claude Code, run
-`python3 "$FACTORY/neumann-factory" launch --role ROLE` in the
-feature worktree. From elsewhere, put `--project "$PROJECT"` before `launch`.
+`python3 "$FACTORY/neumann-factory" dispatch --role ROLE` in the
+feature worktree. From elsewhere, put `--project "$PROJECT"` before `dispatch`.
 The command uses the pinned role and applies its saved model and effort.
 Omit `--role` to select Builder in building or Verifier in verifying.
 For a fresh dispatch from a blocked run, name the delivery role explicitly.
 The helper records the current unambiguous Coordinator thread and any
 available active turn automatically.
-For the Verifier, use `--role verifier` with a focused review brief and the
-needed read permissions. Import the completed `invocation.json` in a separate
+For the Verifier, use `--role verifier` with a focused review brief. The
+command gives Verifier and Observer read-only tools and a local Git diff. For
+native sessions, select equivalent read-only access through the host. When
+working as a dispatched Coordinator, use the available shell and delegation
+tools for the agreed lifecycle and integration steps within host restrictions.
+Import the completed `invocation.json` in a separate
 `checkpoint --session-capture FILE`. For host launches, record
 runtime evidence with `checkpoint --session-role ROLE` and available observation
 flags. Missing observations stay unknown. A reported worker mismatch blocks

@@ -15,6 +15,9 @@ effort in the opening instructions and apply them with the host's controls.
 When the host requires manual selection, give the operator these settings
 before opening the chat. The handoff can reference available host observations.
 
+Use workspace access for specification edits, validation and agreed local Git
+operations within runtime restrictions.
+
 Start here when the user brings an idea or a proposed solution. Read the
 target checkout's instructions and treat the proposal as a hypothesis. Use
 the project's implementation, tests, diagnostics and active changes to

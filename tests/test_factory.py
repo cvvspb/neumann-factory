@@ -443,7 +443,7 @@ class FactoryTests(unittest.TestCase):
 
     def test_active_commands_reject_removed_run_flags(self):
         self.create_run()
-        for command, args in (("launch", ("--local-only",)), ("checkpoint", ("--reason", "fixture")),
+        for command, args in (("dispatch", ("--local-only",)), ("checkpoint", ("--reason", "fixture")),
                               ("check", ("--id", "unit")), ("complete", ())):
             with self.subTest(command=command):
                 refused = self.call(command, *args, "--run", self.run_id, expected=2)
@@ -454,7 +454,7 @@ class FactoryTests(unittest.TestCase):
                 self.assertIn("unrecognized arguments: " + flag, refused.stderr)
 
     def test_active_commands_refuse_zero_or_multiple_runs(self):
-        commands = (("resume",), ("check", "--id", "unit"), ("launch", "--local-only"),
+        commands = (("resume",), ("check", "--id", "unit"), ("dispatch", "--local-only"),
                     ("checkpoint", "--reason", "fixture"), ("complete",))
         for args in commands:
             self.assertIn("No active run", self.call(*args, expected=2).stderr)
@@ -508,7 +508,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.call("resume", "--run", self.run_id)["run_id"], self.run_id)
         git(self.root, "add", "--force", str(record))
         for args in (("resume", "--run", self.run_id), ("role-settings", "--run", self.run_id),
-                     ("launch", "--local-only")):
+                     ("dispatch", "--local-only")):
             self.assertIn("Execution files are already tracked", self.call(*args, expected=2).stderr)
 
     def test_project_refuses_missing_checkout_and_explicit_subdirectory(self):
@@ -654,14 +654,14 @@ class FactoryTests(unittest.TestCase):
                 self.assertEqual(json.loads((self.runs / run_id / "run.json").read_bytes())["change"],
                                  "requirements.md")
 
-    def test_factory_exposes_launch_under_isolated_python(self):
-        for args in ((), ("--project", str(self.root), "launch")):
+    def test_factory_exposes_dispatch_under_isolated_python(self):
+        for args in ((), ("--project", str(self.root), "dispatch")):
             with self.subTest(args=args):
                 result = subprocess.run([sys.executable, "-I", str(SOURCE / "neumann-factory"), *args, "--help"],
                                         cwd=self.root, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("usage: neumann-factory", result.stdout)
-                self.assertIn("launch", result.stdout)
+                self.assertIn("dispatch", result.stdout)
 
     def test_pinned_role_comes_from_source_even_with_same_size_stale_bytecode(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
@@ -1126,7 +1126,7 @@ class FactoryTests(unittest.TestCase):
                 state_file = self.directory / "run.json"
                 before = state_file.read_bytes()
                 with patch.dict(os.environ, common | {identity: first}):
-                    for command in (("launch", "--local-only"), ("checkpoint", "--reason", "Delayed"),
+                    for command in (("dispatch", "--local-only"), ("checkpoint", "--reason", "Delayed"),
                                     ("checkpoint", "--reason", "Delayed cancellation", "--phase", "cancelled"),
                                     ("check", "--id", "unit"), ("complete",)):
                         refused = self.call(*command, expected=2)
@@ -1259,7 +1259,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.state()["run_repairs"], 1)
         self.assertEqual(self.state()["role_settings"], saved)
 
-    def test_launch_from_subdirectory_uses_relative_brief_and_dispatches_at_project_root(self):
+    def test_dispatch_from_subdirectory_uses_relative_brief_and_dispatches_at_project_root(self):
         self.start()
         nested = self.root / "src"
         nested.mkdir()
@@ -1267,9 +1267,8 @@ class FactoryTests(unittest.TestCase):
         brief.write_text("Review R1 against the accepted change.\n")
         self.fixture_executable("claude")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
-                                     "FACTORY_FIXTURE_EXIT": "0", "FACTORY_EXPECT_READ_PERMISSIONS": "1"}):
-            record = self.invoke("launch", "--local-only", "--brief", brief.name,
-                                 "--tools", "Read", "--allowed-tools", "Read", cwd=nested)
+                                     "FACTORY_FIXTURE_EXIT": "0"}):
+            record = self.invoke("dispatch", "--local-only", "--brief", brief.name, cwd=nested)
         capture = Path(record["capture_directory"])
         self.assertEqual(capture.parent, self.directory.resolve() / "artifacts")
         self.assertEqual(record["project_root"], str(self.root.resolve()))
@@ -1277,7 +1276,7 @@ class FactoryTests(unittest.TestCase):
         dispatch = json.loads((capture / record["events"]).read_text().splitlines()[0])
         self.assertEqual(dispatch["launcher_cwd"], str(nested.resolve()))
 
-    def test_launch_uses_saved_settings_without_changing_run_state(self):
+    def test_dispatch_uses_saved_settings_without_changing_run_state(self):
         settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
         self.start(*self.start_settings({"verifier": settings}))
         before = (self.directory / "run.json").read_bytes()
@@ -1290,7 +1289,40 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(record["requested"], settings)
         self.assertEqual((self.directory / "run.json").read_bytes(), before)
 
-    def test_launch_refuses_a_changed_executable_before_creating_a_capture(self):
+    def test_review_dispatch_captures_git_changes_without_diff_helpers(self):
+        self.start()
+        base = git(self.root, "rev-parse", "HEAD")
+        (self.root / ".gitattributes").write_text("code.py diff=fixture\n")
+        source = self.root / "code.py"
+        source.write_text("print('committed')\n")
+        commit(self.root)
+        head = git(self.root, "rev-parse", "HEAD")
+        source.write_text("print('staged')\n")
+        git(self.root, "add", "code.py")
+        source.write_text("print('working tree')\n")
+        ignored = self.directory / "local-evidence.txt"
+        ignored.write_text("Ignored evidence remains directly readable.\n")
+        helper = self.area / "fixture-diff"
+        helper.write_text("#!/bin/sh\ntouch " + str(self.area / "diff-called") + "\nexit 77\n")
+        helper.chmod(0o700)
+        git(self.root, "config", "diff.external", str(helper))
+        git(self.root, "config", "diff.fixture.textconv", str(helper))
+        before = (self.directory / "run.json").read_bytes()
+        self.fixture_executable("claude")
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_FIXTURE_EXIT": "0"}):
+            record = self.call("dispatch", "--local-only")
+        diff = (Path(record["capture_directory"]) / "review.diff").read_text()
+        committed, working_tree = diff.split("Tracked working-tree changes relative to dispatch HEAD")
+        self.assertIn(f"from run start {base} to dispatch HEAD {head}", committed)
+        self.assertIn("+print('committed')", committed)
+        self.assertIn("-print('committed')", working_tree)
+        self.assertIn("+print('working tree')", working_tree)
+        self.assertNotIn(ignored.read_text(), diff)
+        self.assertFalse((self.area / "diff-called").exists())
+        self.assertEqual((self.directory / "run.json").read_bytes(), before)
+
+    def test_dispatch_refuses_a_changed_executable_before_creating_a_capture(self):
         self.start()
         helper = Path(self.copy_helper(self.area / "standalone"))
         with helper.open("a") as file:
@@ -1315,7 +1347,7 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("current run, assignment and attempt", refused.stderr)
         self.assertEqual((self.directory / "run.json").read_bytes(), before)
 
-    def test_launch_refuses_removed_inputs_and_a_missing_blocked_role_before_calling_claude(self):
+    def test_dispatch_refuses_removed_inputs_and_a_missing_blocked_role_before_calling_claude(self):
         chat = "00000000-0000-4000-8000-000000000001"
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "CODEX_THREAD_ID": chat}
         claude = self.area / "claude"
@@ -1329,11 +1361,14 @@ class FactoryTests(unittest.TestCase):
             settings = self.state()["role_settings"]["verifier"]
             for flag, value in (("--model", settings["model"]), ("--effort", settings["effort"]),
                                 ("--model", "claude-sonnet-5"), ("--effort", "low"),
-                                ("--coordinator-chat-id", chat)):
+                                ("--coordinator-chat-id", chat), ("--tools", "Read"),
+                                ("--allowed-tools", "Read")):
                 with self.subTest(flag=flag, value=value):
                     refused = self.dispatch("--local-only", flag, value, expected=2)
                     self.assertIn("unrecognized arguments: " + flag, refused.stderr)
                     self.assertEqual(refused.stdout, "")
+            obsolete = self.call("launch", "--local-only", expected=2)
+            self.assertIn("invalid choice: 'launch'", obsolete.stderr)
             worker = self.dispatch("--role", "worker", "--local-only", expected=2)
             self.assertIn("invalid choice: 'worker'", worker.stderr)
             wrong_runtime = self.dispatch("--role", "builder", "--local-only", expected=2)
@@ -1777,7 +1812,7 @@ class FactoryTests(unittest.TestCase):
 
     def dispatch(self, *args, expected, helper=None, cwd=None, env=None):
         process = subprocess.run([sys.executable, str(helper or self.framework / "neumann-factory"),
-                                  "--project", str(self.root), "launch", *args],
+                                  "--project", str(self.root), "dispatch", *args],
                                  cwd=cwd, env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(process.returncode, expected, process.stdout + process.stderr)
         return process
@@ -1793,7 +1828,7 @@ class FactoryTests(unittest.TestCase):
         started = self.create_run(*self.start_settings(roles), "--accepted-revision", "HEAD",
                                   changes=("requirements.md", "AGENTS.md"))
         handoff = Path(started["handoff"]).read_text()
-        self.assertIn("launch --role builder", handoff)
+        self.assertIn("dispatch --role builder", handoff)
         self.assertNotIn("checkpoint --phase building", handoff)
         self.fixture_executable("claude")
         # Launch from just the CLI and package, without a Factory checkout or live roles.
@@ -1988,7 +2023,7 @@ class FactoryTests(unittest.TestCase):
                     capture_bytes = manifest.read_bytes()
                     event_bytes = events_path.read_bytes()
                     with patch.dict(os.environ, retry_env):
-                        retry = self.invoke("launch", *publish, cwd=directory)
+                        retry = self.invoke("dispatch", *publish, cwd=directory)
                     self.assertEqual(retry["langsmith"], summary["langsmith"])
                     manifest.write_text(json.dumps({**json.loads(capture_bytes), "worker_role": "builder"}))
                     self.assertIn("dispatch events", self.dispatch(*publish, env=retry_env, expected=2).stderr)
@@ -1999,6 +2034,12 @@ class FactoryTests(unittest.TestCase):
                     receipt_path.write_text(json.dumps(legacy))
                     legacy_bytes = receipt_path.read_bytes()
                     uploaded_path.unlink()
+                    for obsolete in (("launch", *publish), ("dispatch", *publish, "--tools", "Read"),
+                                     ("dispatch", *publish, "--allowed-tools", "Read")):
+                        with patch.dict(os.environ, retry_env):
+                            refused = self.call(*obsolete, expected=2)
+                        self.assertEqual(refused.stdout, "")
+                        self.assertFalse(uploaded_path.exists())
                     self.dispatch(*publish, expected=0, cwd=self.framework, env=retry_env)
                     self.assertEqual(json.loads(uploaded_path.read_bytes())["post"], [model, tool])
                     self.assertEqual(receipt_path.read_bytes(), legacy_bytes)
@@ -2019,7 +2060,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(published_manifest.read_bytes(), capture_bytes)
         self.assertEqual((self.directory / "run.json").read_bytes(), replacement)
 
-    def test_background_nesting_retries_through_the_factory_launch_command(self):
+    def test_background_nesting_retries_through_the_factory_dispatch_command(self):
         self.start()
         self.check()
         self.report()
@@ -2044,7 +2085,7 @@ class FactoryTests(unittest.TestCase):
             adapter["queue_nesting"](directory, record, {"status": "submitted"})
         command, = spawn.call_args.args
         self.assertEqual(command, [sys.executable, str(SOURCE / "neumann-factory"), "--project", str(self.root.resolve()),
-                                   "launch", "--nest-dispatch", session])
+                                   "dispatch", "--nest-dispatch", session])
 
         git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
         directory.mkdir(parents=True)
@@ -2462,7 +2503,7 @@ class FactoryTests(unittest.TestCase):
         shutil.copytree(plugin, override)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_NATIVE_PLUGIN": str(override.resolve()), "FACTORY_FIXTURE_EXIT": "0"}):
-            explicit = self.invoke("launch", "--langsmith-native-plugin", "native", cwd=nested)
+            explicit = self.invoke("dispatch", "--langsmith-native-plugin", "native", cwd=nested)
         self.assertTrue(explicit["langsmith_native_plugin"])
 
     def test_one_active_run_cancellation_and_no_fake_complete_transition(self):

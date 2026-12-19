@@ -31,9 +31,24 @@ if os.environ.get("FACTORY_REQUIRE_SAFE_MODE"):
 def option(field):
     return sys.argv[sys.argv.index(field) + 1] if field in sys.argv else None
 
-assert option("--permission-mode") == "dontAsk"
-if os.environ.get("FACTORY_EXPECT_READ_PERMISSIONS"):
-    assert option("--tools") == "Read" and option("--allowedTools") == "Read"
+assert option("--permission-prompts") == "none"
+assert "--add-dir" not in sys.argv and "--dangerously-skip-permissions" not in sys.argv
+assert "--allow-dangerously-skip-permissions" not in sys.argv
+role = dispatch["worker_role"]
+tools = set(option("--tools").split(","))
+read_tools = {"Read", "Glob", "Grep"}
+review_path = capture / "review.diff"
+if role in {"verifier", "observer"}:
+    assert tools == read_tools and option("--permission-mode") == "dontAsk"
+    assert "--allowedTools" not in sys.argv and option("--disallowedTools") == "mcp__*"
+    assert "--no-chrome" in sys.argv and sys.argv.count("--strict-mcp-config") == 1
+    assert json.loads(option("--mcp-config")) == {"mcpServers": {}}
+    assert review_path.is_file() and str(review_path.resolve()).encode() in prompt
+else:
+    assert tools == read_tools | {"Edit", "Write", "Bash"} | ({"Agent"} if role in {"coordinator", "designer"} else set())
+    assert option("--permission-mode") == "auto"
+    assert "--allowedTools" not in sys.argv and "--allowed-tools" not in sys.argv
+    assert not review_path.exists()
 
 for field in ("model", "effort"):
     expected = os.environ.get(f"FACTORY_EXPECTED_{field.upper()}")

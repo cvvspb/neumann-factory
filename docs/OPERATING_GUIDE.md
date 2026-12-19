@@ -59,8 +59,8 @@ private record. To save a view, specify the artefact and destination, for
 example “Save just the export sequence in `docs/export.md`.”
 
 Take a proposed change to the Designer or an accepted one to the Coordinator.
-Explorer opens independently of delivery. Omit `--run`. No attachment or
-run is created.
+Open Explorer independently of delivery with read-only host access. Omit
+`--run`. No attachment or run is created.
 
 ## Review modules and interfaces
 
@@ -78,7 +78,8 @@ once the Factory's local `main` includes the role. The project pin stays intact.
 
 Apply `role_settings.architect` in the host or pass `argv` to the selected
 runtime. Use the returned `framework_revision` for the role and both skills.
-As with Explorer, omit `--run`. No project attachment or delivery run is needed.
+Start with read-only host access and omit `--run`. No project attachment or
+delivery run is needed.
 
 > Use roles/architect.md from Neumann Factory at [Factory path], revision
 > [framework_revision]. I'm using Codex with gpt-6.2-sol at high effort.
@@ -228,8 +229,8 @@ has gone stale, resolve it again and open a fresh Coordinator with it.
 
 Use the selected runtime's binary and the `argv` from the pre-launch output.
 This example sends the opening on standard input and retains each runtime's
-native session stream. Give the session the permissions needed for its task
-using the relevant runtime's controls.
+native session stream. Use the runtime's controls to apply the
+[Coordinator's access](#fresh-sessions-in-the-installed-runtime).
 
 ```sh
 python3 - "$SELECTION" "$PROJECT" "$OPENING" > "$LAUNCH_LOG" <<'PY'
@@ -288,7 +289,7 @@ stay intact. Before opening a fresh Coordinator for that run, use
 `role-settings --run "$RUN" --role coordinator` to retrieve its saved choice.
 
 An explicit launch failure still blocks progress. A Coordinator dispatched
-through `launch` must match its saved settings, and a model-matched evaluation
+through `dispatch` must match its saved settings, and a model-matched evaluation
 still rejects a different Coordinator model or effort.
 
 ### Load skills for a role or task
@@ -757,7 +758,7 @@ before starting the run. Keep `tasks.md` as editable delivery guidance and leave
 the shared project configuration as it stands.
 
 The example saves the returned `run_id` in `RUN` for inspection and evidence.
-`launch`, `checkpoint`, `check`, `complete` and plain `resume` select the
+`dispatch`, `checkpoint`, `check`, `complete` and plain `resume` select the
 checkout's sole active run, including a blocked run. The helper refuses
 delivery when it cannot safely identify that run.
 The run starts in `building` with a generated history entry naming the accepted
@@ -771,9 +772,9 @@ Coordinator identity automatically. Use `checkpoint` to record observations
 when returning to a run.
 
 Use the [host runtime](#fresh-sessions-in-the-installed-runtime) for Codex or
-[`launch --role builder`](#dispatch-a-claude-code-worker) for Claude
+[`dispatch --role builder`](#dispatch-a-claude-code-worker) for Claude
 Code. After an interruption, run `resume` and resolve any
-mismatches before dispatching through either runtime. Claude Code's `launch`
+mismatches before dispatching through either runtime. The Factory's `dispatch`
 also rechecks revision-bound files before starting a new worker.
 
 Use the run's **pinned role snapshots** under `inputs/`. `start` saves the
@@ -829,7 +830,7 @@ Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
 
 Keep `neumann-factory` alongside the `neumann_factory/` package in the Factory
 checkout. New runs snapshot the executable and its Python modules. A local edit
-to either can cause a revision mismatch, including during `launch`. Runs created
+to either can cause a revision mismatch, including during `dispatch`. Runs created
 with older versions retain their original snapshots and can still use the
 checkout that created them.
 
@@ -908,7 +909,7 @@ settings, their sources and the arguments for the selected role's native CLI.
 Run settings follow the run through fresh sessions, assignment changes and
 repairs. Edits to project and user defaults affect future runs. Project attachment
 drift still requires reconciliation. An earlier run with no saved role settings
-uses its existing launch behaviour.
+leaves model and effort to the runtime defaults.
 
 When using Codex's native fresh subagents (`fork_turns: "none"`), apply the saved
 `model` and `effort` through the host's per-spawn model and reasoning effort
@@ -934,7 +935,12 @@ codex exec --json -C "$PROJECT" --sandbox read-only \
 Start a fresh session for each worker. A Coordinator can resume from the
 saved run files in a fresh or [existing chat](#already-open-coordinator).
 When opening a session manually, supply the same role and task pointers.
-Tool permissions remain the runtime's responsibility.
+Use the native host's controls to give Builder workspace development access,
+Designer access for spec work and agreed local Git operations, and Coordinator
+access for the run lifecycle, delegation, checks and authorised integration.
+Give Verifier and Observer read-only access to the project, relevant changes
+and saved evidence. Use read-only access by default for standalone Explorer
+and Architect. The host enforces its own permissions for native sessions.
 
 Record the native session ID, requested settings and available runtime
 observations through `checkpoint --session-role ROLE --session-id ID` with
@@ -965,21 +971,19 @@ repair rules and obtain the scope decision if the old run hit its limit.
 
 ## Dispatch a Claude Code worker
 
-The Coordinator uses `launch` for delivery roles assigned to Claude Code.
+The Coordinator uses `dispatch` for delivery roles assigned to Claude Code.
 A fresh dispatch requires an active run and subscription sign-in. It applies
 the selected role's saved model and effort automatically. For roles assigned
 to Codex, use the host or native CLI as described above.
 
-This example explicitly selects the Verifier and supplies a focused brief and
-read permissions.
+This example explicitly selects the Verifier and supplies a focused brief.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch \
-  --role verifier --brief /path/to/review.md \
-  --tools Read --allowed-tools Read
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
+  --role verifier --brief /path/to/review.md
 ```
 
-`launch` sends the selected role's checked snapshot text, checkout and
+`dispatch` sends the selected role's checked snapshot text, checkout and
 run pointers, and the task to a fresh Claude session. If you omit `--role`,
 building selects Builder and verifying selects Verifier. A fresh dispatch
 from a blocked run requires an explicit delivery role. By default, workers
@@ -993,19 +997,44 @@ Use `--brief FILE` for an independent task. For example,
 in this dispatch with the review brief. The run retains its assignment and
 attempt.
 
-Tools are disabled by default. The role instructions arrive in the prompt
-even in that mode. For a read-only review, use `--tools Read --allowed-tools Read`
-to let the worker open its project files and evidence. For skills or sources in
-another checkout, permit the specific Git read it needs with `--tools Bash`
-and a matching `--allowed-tools` rule. A worker with insufficient access applies
-its role's missing-skill rule and reports any missing evidence.
+The selected role determines its tools automatically.
 
-Each fresh launch prints its `capture_directory` under
+- Verifier and Observer receive Claude Code's `Read`, `Glob` and `Grep` in the
+  project, including direct reads of ignored run evidence from the paths in
+  the run record. The prompt points to a local `review.diff` with committed
+  changes from the run's starting commit to the dispatch HEAD and tracked
+  working-tree changes relative to that HEAD. The helper generates it with
+  Git's built-in diff. These roles have no shell, editing or MCP tools. The
+  Coordinator captures any additional authoritative checks.
+- Builder receives read, search, file editing and creation, and shell commands
+  for common local builds, tests and diagnostics. Designer can validate specs
+  and perform agreed local Git work. Coordinator can run the Factory helper,
+  delegate work, capture checks and perform authorised local integration.
+
+Claude Code applies its permission controls and any tighter host restrictions.
+For Verifier and Observer, `dontAsk` denies requests that would need approval.
+Project file reads need no blanket grant. Read ignored evidence by its exact
+path because searches can skip ignored files.
+
+For Builder, Designer and Coordinator, [Claude Code's auto mode](https://code.claude.com/docs/en/permission-modes)
+reviews commands without pre-approving a shell or a project-specific list of
+programs. Designer and Coordinator can also delegate through the Agent tool.
+If the host or model lacks auto mode, Claude Code can fall back to manual mode.
+These unattended dispatches deny calls that would require a prompt. Report any
+missing access, skills or evidence to the Coordinator.
+
+Permission checks do not sandbox a shell. Use a trusted checkout and the
+host's filesystem and network restrictions. The role instructions limit what
+the worker may do with the available tools. Only the Coordinator writes run
+state or integrates implementation changes. Dispatch grants no authority to publish
+or deploy.
+
+Each fresh dispatch prints its `capture_directory` under
 `.agent/runs/<run-id>/artifacts/claude-<session-id>/`. It writes raw stdout and
 stderr along with the exact supplied `prompt.md`, `invocation.json` and
 `events.jsonl`. To check what entered context, inspect that prompt and the file
 reads observed in the local stream. A runtime inventory can list skill names.
-`launch` records `worker_dispatched` before starting Claude and `worker_outcome`
+`dispatch` records `worker_dispatched` before starting Claude and `worker_outcome`
 when the process returns or the command catches a failure. The events and
 invocation record share the dispatch, project, run, assignment, attempt and
 Claude session IDs. A dispatch without an outcome event indicates an incomplete
@@ -1049,7 +1078,7 @@ Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with time
 
 Building and verifying phases supply the default Builder and Verifier roles. The `--role` option selects the role and its trace label. The optional `model` comes from session initialisation, or the first observed assistant model if initialisation omits it. The `models` array identifies the model reported by each observed response and includes timing, block types and input usage where available. The `tools` array carries an observation ID, a built-in tool name (or `Tool call`), and an outcome of `returned`, `error` or `result_unobserved`. A tool's optional `model_response_id` matches the corresponding entry in `models`. Model identity stays unknown when the runtime omits it, even with a saved model selection.
 
-`launch` obtains `coordinator_chat_id` from the current unambiguous Codex
+`dispatch` obtains `coordinator_chat_id` from the current unambiguous Codex
 thread at dispatch, including after resumption in a different chat. It adds
 `coordinator_turn_id` when the active thread's rollout identifies a turn.
 This applies to Desktop, CLI and Work Mode threads. When no thread is
@@ -1104,7 +1133,7 @@ explicitly, pass both publication options. An explicit destination uses
 metadata tracing unless it also specifies the native plugin.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
   --role verifier \
   --langsmith-profile "$EU_PROFILE" --langsmith-eu-project "$TRACING_PROJECT"
 ```
@@ -1130,10 +1159,10 @@ git -C "$PROJECT" config --local neumannFactory.langsmithNativePlugin "$LANGSMIT
 
 To select native tracing for one dispatch or override the configured plugin
 path, pass the path explicitly. A relative path starts in the directory
-where you invoke `launch`.
+where you invoke `dispatch`.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
   --role verifier --langsmith-native-plugin "$LANGSMITH_PLUGIN_DIR"
 ```
 
@@ -1167,7 +1196,7 @@ Factory progress. To retry nesting an eligible capture after the job stops,
 reuse the recorded turn and span IDs.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
   --nest-dispatch "$CLAUDE_SESSION_ID"
 ```
 
@@ -1175,7 +1204,7 @@ To submit a saved capture or retry a failed submission, supply the destination
 and the captured session ID.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
   --publish-session "$CLAUDE_SESSION_ID" \
   --langsmith-profile "$EU_PROFILE" --langsmith-eu-project "$TRACING_PROJECT"
 ```

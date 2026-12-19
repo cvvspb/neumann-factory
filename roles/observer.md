@@ -14,6 +14,10 @@ Read in order:
 3. Selected original artifacts with nearby context, expanding when necessary.
 4. Builder/coordinator explanations, as claims to assess after your initial view.
 
+In a Claude Code dispatch, use the supplied `review.diff` and read project
+and ignored evidence files at their recorded paths. Use equivalent read-only
+access in a native session. Ask the Coordinator to capture additional checks.
+
 Return `observed_discrepancy`, `evidence_references`, `suspected_cause`,
 `alternative_explanation`, `proposed_bounded_correction`, `expected_check`,
 and `uncertainty`. `No issue found` and `insufficient evidence` are valid.

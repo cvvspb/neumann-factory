@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coordinate Neumann Factory runs, launch Claude Code workers and record evidence."""
+"""Coordinate Neumann Factory runs, dispatch Claude Code workers and record evidence."""
 import argparse
 from dataclasses import fields
 import json
@@ -18,7 +18,7 @@ if __name__ == "__main__":
 from neumann_factory.common import FACTORY_ROOT, Refused, checkout
 from neumann_factory.project import initialize
 from neumann_factory.role import ROLE_DEFAULTS, ROLE_FIELDS, RUN_ROLES
-from neumann_factory.run import PHASES, Checkpoint, Run, launch_session, lock_checkout, lookup_role_settings
+from neumann_factory.run import PHASES, Checkpoint, Run, dispatch_session, lock_checkout, lookup_role_settings
 
 
 class ChangePaths(argparse.Action):
@@ -28,12 +28,11 @@ class ChangePaths(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def add_launch_arguments(parser):
-    parser.add_argument("--tools", default="", help="Claude built-in tools to expose (default: none)")
-    parser.add_argument("--allowed-tools", action="append", help="Claude tool permission rule (repeatable)")
+def add_dispatch_arguments(parser):
     parser.add_argument("--role", choices=RUN_ROLES,
                         help="Pinned delivery role (default: builder in building, verifier in verifying)")
-    parser.add_argument("--brief", type=Path, help="Use this role-specific task in place of the saved assignment")
+    parser.add_argument("--brief", type=Path, dest="brief_path", metavar="FILE",
+                        help="Use this role-specific task in place of the saved assignment")
     parser.add_argument("--langsmith-eu-project", help="Publish trace metadata to this EU LangSmith project")
     parser.add_argument("--langsmith-profile", help="LangSmith CLI OAuth profile to use for EU publication")
     parser.add_argument("--langsmith-native-plugin", type=Path,
@@ -44,7 +43,7 @@ def add_launch_arguments(parser):
     mode.add_argument("--local-only", action="store_true", help="Capture this dispatch with factory tracing off")
 
 
-def validate_launch(parser, args):
+def validate_dispatch(parser, args):
     if args.local_only and (args.langsmith_eu_project or args.langsmith_profile):
         parser.error("--local-only cannot be combined with EU publication options.")
     if args.langsmith_native_plugin and (args.local_only or args.publish_session or args.nest_dispatch):
@@ -53,7 +52,7 @@ def validate_launch(parser, args):
         args.publish_session and not args.langsmith_eu_project
     ):
         parser.error("EU publication requires both --langsmith-eu-project and --langsmith-profile.")
-    if args.brief and (args.publish_session or args.nest_dispatch):
+    if args.brief_path and (args.publish_session or args.nest_dispatch):
         parser.error("--brief applies only to a fresh dispatch.")
     if args.nest_dispatch and (args.langsmith_eu_project or args.role):
         parser.error("--nest-dispatch reuses the recorded destination and role.")
@@ -79,8 +78,8 @@ def parser():
     begin.add_argument("--assignment", required=True, help="Nonempty Builder assignment file.")
     begin.add_argument("--role-settings", type=Path, metavar="FILE",
                        help="Resolved JSON from role-settings --role coordinator.")
-    add_launch_arguments(sub.add_parser("launch", allow_abbrev=False,
-                                       help="Launch a Claude Code worker or retry tracing a capture."))
+    add_dispatch_arguments(sub.add_parser("dispatch", allow_abbrev=False,
+                                          help="Dispatch a Claude Code worker or retry tracing a capture."))
     cp = sub.add_parser("checkpoint", allow_abbrev=False)
     cp.add_argument("--reason", required=True)
     cp.add_argument("--phase", choices=sorted(PHASES - {"complete"}))
@@ -138,13 +137,12 @@ def main():
     cli = parser()
     args = cli.parse_args()
     try:
-        root = checkout(args.project)
-        if args.command == "launch":
-            validate_launch(cli, args)
+        if args.command == "dispatch":
+            validate_dispatch(cli, args)
             os.umask(0o077)
-            # Launch emits its own capture summary, including on interrupted workers.
-            return launch_session(root, args)
-        result = execute_record_command(args, root)
+            # Dispatch emits its own capture summary, including on interrupted workers.
+            return dispatch_session(checkout(args.project), args)
+        result = execute_record_command(args, checkout(args.project))
         print(json.dumps(result, indent=2))
         return result.get("exit_code", 0)
     except (Refused, OSError, ValueError, KeyError, TypeError, IndexError) as error:

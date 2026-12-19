@@ -24,28 +24,28 @@ def _capture_identity(state):
     }
 
 
-def launch(project, run, state, assignment, args):
+def dispatch_worker(project, run, state, assignment, args):
     """Launch the selected worker and leave its finished capture for explicit import."""
-    worker, selection = select_worker(state, args.role)
-    instructions = read_instructions(run, state, worker)
-    brief = _build_worker_prompt(project, run, state, worker, instructions, assignment, args.brief)
-    return claude.capture(project, run, args, role=worker, selection=selection,
-                          brief=brief, identity=_capture_identity(state))
+    role_name, role_settings = select_worker(state, args.role)
+    instructions = read_instructions(run, state, role_name)
+    prompt = _build_worker_prompt(project, run, state, role_name, instructions, assignment, args.brief_path)
+    return claude.capture(project, run, args, role_name=role_name, role_settings=role_settings,
+                          prompt=prompt, identity=_capture_identity(state), starting_commit=state["starting_commit"])
 
 
-def _build_worker_prompt(project, run, state, role, instructions, assignment, task_file):
+def _build_worker_prompt(project, run, state, role_name, instructions, assignment, brief_path):
     context = (
         f"Target checkout: {project}\nFactory checkout: {FACTORY_ROOT}\n"
         f"Pinned Factory revision: {state['framework_revision']}\n"
-        f"Factory role: {role}\n"
+        f"Factory role: {role_name}\n"
         f"Run and evidence: {run / 'run.json'}\n"
         f"Accepted project inputs: {', '.join([state['change'], *state.get('binding_files', [])])}\n"
     ).encode()
-    if task_file:
-        task = task_file.read_bytes()
+    if brief_path:
+        task = brief_path.read_bytes()
         require(task.strip(), "An explicit worker brief must contain a task.")
     else:
-        scope = (f"Apply the shared requirements and the duties assigned to your role ({role}). "
+        scope = (f"Apply the shared requirements and the duties assigned to your role ({role_name}). "
                  "Treat other roles' duties and skill references as context only.").encode()
         task = scope + b"\n\nCoordinator's saved assignment\n\n" + assignment
     return instructions + b"\n\n" + context + b"\nCurrent task\n\n" + task

@@ -173,13 +173,13 @@ def resolve_for_start(config, revision, path):
 def select_worker(state, requested_role):
     """Select a named delivery role and use the run's saved settings."""
     phase = state["phase"]
-    role = requested_role or {"building": "builder", "verifying": "verifier"}.get(phase)
-    require(role in RUN_ROLES, f"Select a named Factory role with --role in the {phase} phase.")
-    selection = state.get("role_settings", {}).get(role)
-    if selection:
-        require(selection["runtime"] == "claude-code",
-                f"{role}: saved runtime is {selection['runtime']}; launch the saved selection in that runtime.")
-    return role, selection
+    role_name = requested_role or {"building": "builder", "verifying": "verifier"}.get(phase)
+    require(role_name in RUN_ROLES, f"Select a named Factory role with --role in the {phase} phase.")
+    role_settings = state.get("role_settings", {}).get(role_name)
+    if role_settings:
+        require(role_settings["runtime"] == "claude-code",
+                f"{role_name}: saved runtime is {role_settings['runtime']}; launch the saved selection in that runtime.")
+    return role_name, role_settings
 
 
 def read_instructions(run, state, role):

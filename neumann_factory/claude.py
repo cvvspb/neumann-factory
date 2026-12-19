@@ -18,6 +18,7 @@ BUILT_IN_TOOLS = {
     "Agent", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Skill",
     "Task", "TodoWrite", "WebFetch", "WebSearch", "Write",
 }
+READ_ONLY_ROLES = {"verifier", "observer"}
 
 
 def write_event(output, identity, event, timestamp, **details):
@@ -295,24 +296,45 @@ def _require_subscription(project, env, description):
     )
 
 
-def _build_worker_command(args, selection, session_id):
+def _build_worker_command(role_name, role_settings, session_id):
+    enabled_tools = ["Read", "Glob", "Grep"]
+    if role_name in READ_ONLY_ROLES:
+        permission_rules = ["--permission-mode", "dontAsk", "--disallowedTools", "mcp__*", "--no-chrome"]
+    else:
+        enabled_tools.extend(["Edit", "Write", "Bash"])
+        if role_name in {"designer", "coordinator"}:
+            enabled_tools.append("Agent")
+        # Let Claude assess the actual command. Prefix approvals like npm run *
+        # would also approve release scripts and miss other project toolchains.
+        permission_rules = ["--permission-mode", "auto"]
     command = [
         "claude", "-p", "--verbose", "--output-format", "stream-json",
-        "--session-id", session_id, "--tools", args.tools, "--permission-mode", "dontAsk",
+        "--session-id", session_id, "--tools", ",".join(enabled_tools),
+        "--permission-prompts", "none", *permission_rules,
     ]
-    if args.allowed_tools:
-        command.extend(["--allowedTools", *args.allowed_tools])
-    if selection:
-        command.extend(build_runtime_arguments(selection))
+    if role_settings:
+        command.extend(build_runtime_arguments(role_settings))
     return command
 
 
-def _run_worker(project, command, env, brief, directory, record):
+def _review_diff(project, starting_commit):
+    require(isinstance(starting_commit, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", starting_commit),
+            "Invalid starting commit for the review diff.")
+    head = git(project, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
+    diff = ("--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv",
+            "--no-color", "--submodule=short", "--ignore-submodules=none")
+    committed = git(project, *diff, starting_commit, head, "--").stdout
+    working_tree = git(project, *diff, head, "--").stdout
+    return (f"Committed changes from run start {starting_commit} to dispatch HEAD {head}\n\n".encode()
+            + committed + b"\nTracked working-tree changes relative to dispatch HEAD\n\n" + working_tree)
+
+
+def _run_worker(project, command, env, prompt, directory, record):
     """Always record elapsed time, including interrupted and failed launches."""
     started = time.monotonic()
     try:
         with (directory / record["stdout"]).open("xb") as out, (directory / record["stderr"]).open("xb") as err:
-            result = subprocess.run(command, cwd=project, env=env, input=brief, stdout=out, stderr=err)
+            result = subprocess.run(command, cwd=project, env=env, input=prompt, stdout=out, stderr=err)
         record["exit_status"] = result.returncode
     except OSError as error:
         record["launch_error"] = str(error)
@@ -336,7 +358,7 @@ def _record_role_observations(directory, record, description):
               file=sys.stderr)
 
 
-def capture(project, run, args, *, role, selection, brief, identity):
+def capture(project, run, args, *, role_name, role_settings, prompt, identity, starting_commit):
     """Execute a prepared dispatch, save its capture and return the CLI exit code."""
     plugin = select_worker_plugin(project, run, args)
     session_id = str(uuid.uuid4())
@@ -349,11 +371,13 @@ def capture(project, run, args, *, role, selection, brief, identity):
     require(ignore_check.returncode == 0, "The capture directory must be ignored by Git.")
 
     env = _build_worker_environment()
-    description = f"{role} Claude Code"
-    if selection:
-        description += f" with model {selection['model']} and effort {selection['effort']}"
+    description = f"{role_name} Claude Code"
+    if role_settings:
+        description += f" with model {role_settings['model']} and effort {role_settings['effort']}"
     _require_subscription(project, env, description)
-    command = _build_worker_command(args, selection, session_id)
+    command = _build_worker_command(role_name, role_settings, session_id)
+    read_only = role_name in READ_ONLY_ROLES
+    review_diff = _review_diff(project, starting_commit) if read_only else None
 
     directory.parent.mkdir(exist_ok=True)
     directory.mkdir()
@@ -362,7 +386,7 @@ def capture(project, run, args, *, role, selection, brief, identity):
         "dispatch_id": str(uuid.uuid4()),
         **identity,
         "claude_session_id": session_id,
-        "worker_role": role,
+        "worker_role": role_name,
     }
     context = coordinator_context()
     originator = context.pop("originator", None)
@@ -377,9 +401,13 @@ def capture(project, run, args, *, role, selection, brief, identity):
         "stderr": "stderr.log",
         "prompt": "prompt.md",
     }
-    if selection:
-        record["requested"] = get_requested_settings(selection)
-    atomic(directory / record["prompt"], brief)
+    if role_settings:
+        record["requested"] = get_requested_settings(role_settings)
+    if read_only:
+        review_path = directory / "review.diff"
+        atomic(review_path, review_diff)
+        prompt = f"Git changes captured at dispatch: {review_path}\n\n".encode() + prompt
+    atomic(directory / record["prompt"], prompt)
     trace_env = None
     native_options = ["--safe-mode"]
     if plugin == "langsmith":
@@ -392,6 +420,8 @@ def capture(project, run, args, *, role, selection, brief, identity):
         except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired, Refused) as error:
             print(f"LangSmith tracing unavailable for this dispatch: {error}", file=sys.stderr)
             plugin = None
+    if read_only and "--strict-mcp-config" not in native_options:
+        command.extend(["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'])
     command.extend(native_options)
     atomic(manifest, json.dumps(record, indent=2).encode() + b"\n")
     with (directory / record["events"]).open("x", encoding="utf-8") as events:
@@ -400,9 +430,9 @@ def capture(project, run, args, *, role, selection, brief, identity):
         if plugin:
             notify_worker(project, plugin, directory, record, "worker_dispatched", trace_env)
         try:
-            _run_worker(project, command, env, brief, directory, record)
+            _run_worker(project, command, env, prompt, directory, record)
         finally:
-            if selection:
+            if role_settings:
                 _record_role_observations(directory, record, description)
             outcome = {key: record[key] for key in (
                 "exit_status", "duration_ms", "launch_error", "interrupted",
