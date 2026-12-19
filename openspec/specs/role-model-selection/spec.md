@@ -136,40 +136,44 @@ apply the caller's settings and carry the caller's overrides into the run.
 
 ### Requirement: Check the settings of an already-open Coordinator chat
 
-Before starting a new interactive run from an open chat, the Factory SHALL
-surface settings that differ or are unknown. The user may confirm and adopt
-the chat's runtime, model ID and effort for the Coordinator alone. If the
-user cannot confirm the settings, launch a fresh Coordinator. Record user
-confirmation separately from runtime observations. On resume, use the
-saved selection.
+An interactive Coordinator SHALL be able to start or resume a run in an
+existing chat without a settings confirmation. The Factory SHALL retain
+available runtime observations separately from the saved choices. Unknown
+or differing Coordinator settings alone SHALL NOT block the run.
 
 #### Scenario: An open chat uses a different Coordinator model
 
-- **WHEN** the user assigns the Coordinator role to an open chat whose model differs from the resolved default
-- **THEN** the Coordinator shows the difference before starting the run
-- **AND** explicit adoption records the chat's settings as the caller override for the Coordinator, with the workers using their own settings
+- **WHEN** an interactive Coordinator starts with a different model or unknown effort
+- **THEN** the run can start without confirmation or a replacement chat
+- **AND** reported observations are recorded and the chosen worker settings stay intact
 
 #### Scenario: The Coordinator chat cannot observe its effort
 
-- **WHEN** an already-open chat cannot observe its effort and the user confirms the complete settings shown by the app
-- **THEN** those settings become the Coordinator's caller override for the new run
-- **AND** worker settings still resolve independently and the unavailable effort observation is marked unknown
+- **WHEN** the chat reports its model and omits its reasoning effort
+- **THEN** the recorded effort stays unknown and delivery can continue
 
 #### Scenario: The user cannot confirm the open Coordinator's settings
 
-- **WHEN** an already-open chat has an unknown setting the user cannot confirm
-- **THEN** the Coordinator starts in a fresh chat with the intended settings
+- **WHEN** the user assigns the Coordinator role without any available settings
+- **THEN** the Factory allows interactive startup without requesting confirmation
 
 #### Scenario: An open chat cannot honour a saved Coordinator selection
 
-- **WHEN** the user resumes a run from a chat that cannot establish or use the saved Coordinator settings
-- **THEN** the run still requires the saved selection and the user is directed to open a suitable fresh Coordinator
+- **WHEN** a returning Coordinator records a different model or effort
+- **THEN** the difference alone does not prevent checkpoints, checks or completion with otherwise valid evidence
+- **AND** a mismatch on a worker still blocks that worker's result
+
+#### Scenario: Compare controlled deliveries
+
+- **WHEN** a model-matched evaluation observes a different Coordinator model or effort
+- **THEN** the evaluation driver still reports the mismatch and rejects that comparison
 
 ### Requirement: Preserve selections across a bounded run
 
 The Coordinator SHALL save the resolved run settings and their sources.
-Fresh sessions for the same run SHALL use the saved runtime, model ID and
-effort. Changing one of these selections SHALL require a new run.
+Fresh launches for the same run SHALL use the saved runtime, model ID and
+effort. Observations from an existing interactive Coordinator chat do not
+change the saved launch choices. Changing one of these selections SHALL require a new run.
 
 #### Scenario: Defaults change before a repair
 
@@ -180,8 +184,8 @@ effort. Changing one of these selections SHALL require a new run.
 ### Requirement: Make launch failures and observations visible
 
 The Factory SHALL record requested and observed settings separately. Missing
-observations stay unknown. A runtime-reported mismatch SHALL block the
-role's result. If a launch cannot apply a setting, report the role, setting
+observations stay unknown. A runtime-reported mismatch for a worker SHALL block
+that worker's result. If a launch cannot apply a setting, report the role, setting
 and failure. Before a Designer chat opens, include its requested settings
 in the launch instructions and use host evidence for observations.
 
@@ -296,5 +300,5 @@ SHALL retain their existing role sets.
 
 #### Scenario: Refuse a run-based review
 
-- **WHEN** a caller requests Architect with `--run` or `--coordinator-open`
+- **WHEN** a caller requests Architect with `--run`
 - **THEN** the helper refuses with direct launch guidance and leaves any saved run unchanged
