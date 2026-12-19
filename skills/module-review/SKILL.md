@@ -33,11 +33,17 @@ when the likely benefit is small. Say what evidence would change that call.
 
 ## Design the selected interface twice
 
+Before simplifying an operation, question whether it should exist.
+Can the responsibility disappear? Does another component or the
+runtime already own it? Would we introduce it if starting from scratch?
+
 When a change looks worthwhile, compare the current design and two distinct
 ways of assigning responsibility. Show the same caller operation and a
 failure under each. A small call example or diagram can help. Which facts
 can the caller forget? Who now owns them? Where would the next edit land?
 Account for migration, new dependencies and any complexity shifted elsewhere.
+Compare the number of decisions, steps and states across the whole
+workflow, including failure and recovery.
 
 Recommend the smallest useful step. Name observable behaviour to preserve
 and how to check it through the interface, including the failure case.

@@ -24,8 +24,9 @@ Independent read-only searches can run in parallel.
 
 Try to break the most consequential assumption. Trace a failure, repair or
 counterexample and compare it with the normal path. If a guarantee depends
-on the order of two events, reverse them. Check what actually rules out
-that order in the supported configuration and what happens if it occurs.
+on event order, reverse, delay or repeat events. Consider interruptions,
+stale results and changes of ownership. Check which scenarios are
+possible and how the system recovers.
 
 Use an isolated experiment when it would resolve material uncertainty without
 touching the project, real data or live services. Say what actually ran, what
