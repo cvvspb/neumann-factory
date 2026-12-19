@@ -8,11 +8,12 @@ import uuid
 
 from . import role, session
 from .common import TERMINAL, Refused, atomic, digest, intact, local, now, read_json, require, slug
-from .evidence import Evidence, has_unfinished_checks, valid_check_status
+from .evidence import Evidence, has_unfinished_checks, valid_check_observation, valid_check_status
 from .project import (
-    CHECK_DIRECTORY_PROBLEM, MAX_RUN_REPAIRS, _read_commit_file, check_directory_problems, fingerprint_inputs,
+    AGREEMENT_ROLES, CHECK_DIRECTORY_PROBLEM, MAX_RUN_REPAIRS, _read_commit_file, check_directory_problems, fingerprint_inputs,
     read_candidate, read_inputs, read_pinned_helper,
-    read_project_configuration, read_project_inputs, read_run_configuration, require_committed_document_changes,
+    read_project_configuration, read_project_inputs, read_run_configuration,
+    require_committed_agreement, require_committed_document_changes,
     resolve_commit, save_snapshot, select_framework_revision, validate_config, verify_dispatch_sources, verify_run_storage,
 )
 from .tracing import observe_run
@@ -21,7 +22,6 @@ PHASES = {"building", "verifying", *TERMINAL}
 RUN_LIMIT = "The run-wide repair limit is exhausted. Seek a human scope decision before replacement work."
 UNFINISHED_CHECKS = ("Unfinished checks need investigation. Account for their effects, workers and descendants. "
                      "After they stop, explicitly retry integrate on the clean pin or cancel.")
-AGREEMENT_ROLES = {"change", "binding"}
 CANDIDATE_DRIFT = "Pinned candidate HEAD or working-tree contents changed."
 DOCUMENT_DRIFT = "Project guide inputs differ from the pinned verification inputs."
 GUIDE_PROBLEMS = ("Missing configured project guide: ", "Unavailable configured project guide: ")
@@ -102,6 +102,8 @@ def load_run(root, run_id):
                 f"{invalid} ({field})")
     for check in state["checks"]:
         require(valid_check_status(check), f"{invalid} (checks: invalid saved status for {check['id']})")
+        require(valid_check_observation(check["before"]),
+                f"{invalid} (checks: invalid saved before observation for {check['id']})")
     _validate_saved_agreement(root, state, invalid)
     require(all(type(item["session_index"]) is int and 0 <= item["session_index"] < len(state["sessions"])
                 for item in state["reports"]), invalid + " (report provenance)")
@@ -122,7 +124,7 @@ def _validate_saved_agreement(root, state, invalid):
     require(all(isinstance(item[key], str) and item[key] for item in entries
                 for key in ("role", "source", "path", "sha256")), f"{invalid} (inputs)")
     manifest = sorted((item["role"], item["source"], item["sha256"]) for item in entries)
-    agreement = [(role, source, sha256) for role, source, sha256 in manifest if role in {"change", "binding"}]
+    agreement = [(role, source, sha256) for role, source, sha256 in manifest if role in AGREEMENT_ROLES]
     expected = [("change", state["change"])] + [("binding", path) for path in bindings]
     require([(role, source) for role, source, _ in agreement] == sorted(expected),
             f"{invalid} (change and binding_files differ from saved inputs)")
@@ -412,6 +414,7 @@ class Run:
         candidate = read_candidate(self.root)
         entries, fingerprint = self._read_checked_inputs(candidate)
         require(not candidate["status"], "Integration needs a clean committed candidate:\n" + candidate["status"])
+        require_committed_agreement(self.root, candidate["commit"], entries)
         activities = []
         initial = state["phase"] == "building"
         if initial:

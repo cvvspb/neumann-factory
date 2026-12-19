@@ -15,6 +15,7 @@ from .role import RUN_ROLES, validate_entries
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
 MAX_RUN_REPAIRS = 4
 CHECK_DIRECTORY_PROBLEM = "Unavailable check working directory for "
+AGREEMENT_ROLES = {"change", "binding"}
 PACKAGE_SOURCES = tuple(
     f"neumann_factory/{module}.py"
     for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "claude")
@@ -311,6 +312,14 @@ def read_inputs(root, framework, agreement, revision, configuration=None, *, gui
     entries.extend(("framework", path, data) for path, data in helper.items())
     fingerprint = fingerprint_inputs(revision, ((role, path, digest(data)) for role, path, data in entries))
     return config, entries, fingerprint
+
+
+def require_committed_agreement(root, commit, entries):
+    """Ensure the candidate contains the exact selected agreement blobs."""
+    for role, path, data in entries:
+        if role in AGREEMENT_ROLES:
+            require(data == _read_commit_file(root, path, commit, allow_missing=True),
+                    "Accepted agreement file must match the candidate commit: " + path)
 
 
 def require_committed_document_changes(root, commit, entries, snapshot):

@@ -873,6 +873,34 @@ class FactoryTests(unittest.TestCase):
         self.call("integrate")
         self.assertNotEqual(self.state()["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
 
+    def test_integrate_refuses_ignored_copies_of_removed_agreement_files(self):
+        selected = ("requirements.md", "AGENTS.md")
+        with (self.root / ".gitignore").open("a") as ignored:
+            ignored.writelines(f"/{name}\n" for name in selected)
+        commit(self.root)
+        self.create_run("--accepted-revision", "HEAD", changes=selected)
+        record = self.directory / "run.json"
+        before = record.read_bytes()
+        paths = sorted(self.directory.rglob("*"))
+        args = ("integrate", "--report", str(self.assignment), "--session-id", "native-builder")
+        for name in selected:
+            with self.subTest(path=name):
+                original = (self.root / name).read_bytes()
+                git(self.root, "rm", "--cached", name)
+                commit(self.root)
+                self.assertEqual(git(self.root, "ls-tree", "HEAD", "--", name), "")
+                self.assertEqual(git(self.root, "check-ignore", name), name)
+                self.assertEqual((self.root / name).read_bytes(), original)
+                self.assertEqual(git(self.root, "status", "--porcelain"), "")
+                refused = self.call(*args, expected=2)
+                self.assertIn("Accepted agreement file must match the candidate commit", refused.stderr)
+                self.assertIn(name, refused.stderr)
+                self.assertEqual(record.read_bytes(), before)
+                self.assertEqual(sorted(self.directory.rglob("*")), paths)
+                git(self.root, "add", "--force", name)
+                commit(self.root)
+        self.assertEqual(self.call(*args)["phase"], "verifying")
+
     def test_integrate_does_not_adopt_candidate_for_failed_or_mismatched_builder(self):
         self.project_roles({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}})
         self.create_run()
@@ -1959,6 +1987,39 @@ sys.exit(int(os.environ"""))
             self.assertFalse(marker.exists())
             self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
 
+    def test_default_verifier_refuses_binding_snapshot_damage_and_head_drift(self):
+        self.start("--accepted-revision", "HEAD", changes=("requirements.md", "AGENTS.md"))
+        state = self.state()
+        self.assertTrue(state["checks"][0]["eligible"])
+        binding, = [item for item in state["inputs"] if item["role"] == "binding"]
+        snapshot = self.directory / binding["path"]
+        original = snapshot.read_bytes()
+        record = self.directory / "run.json"
+        before = record.read_bytes()
+        marker = self.area / "called"
+        claude = self.area / "claude"
+        claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
+        claude.chmod(0o700)
+        env = self.worker_env()
+        snapshot.unlink()
+        for damage in ("absent", "altered"):
+            with self.subTest(snapshot=damage):
+                if damage == "altered":
+                    snapshot.write_bytes(original + b"Altered\n")
+                refused = self.dispatch(env=env, expected=2)
+                self.assertIn("Snapshot/assignment altered or missing: " + binding["path"], refused.stderr)
+                self.assertEqual(record.read_bytes(), before)
+                self.assertFalse(marker.exists())
+                self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+        snapshot.write_bytes(original)
+        git(self.root, "commit", "--allow-empty", "-qm", "Move HEAD without changing files")
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        refused = self.dispatch(env=env, expected=2)
+        self.assertIn("Pinned candidate HEAD or working-tree contents changed.", refused.stderr)
+        self.assertEqual(record.read_bytes(), before)
+        self.assertFalse(marker.exists())
+        self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+
     def test_claude_saved_arguments_and_observations_block_the_same_result_until_fresh_dispatch(self):
         self.start()
         self.fixture_executable("claude")
@@ -2567,6 +2628,29 @@ sys.exit(int(os.environ"""))
         self.call("cancel")
         self.assertEqual(self.state()["checks"][-1]["outcome"], "interrupted")
 
+    def test_malformed_check_before_observation_blocks_dispatch_and_handoff(self):
+        self.start()
+        state = self.state()
+        check, = state["checks"]
+        record = self.directory / "run.json"
+        handoff = self.directory / "handoff.md"
+        original_handoff = handoff.read_bytes()
+        self.fixture_executable("claude")
+        missing_commit = check["before"].copy()
+        del missing_commit["commit"]
+        for observation in (None, missing_commit, dict(check["before"], commit=None),
+                            dict(check["before"], commit="invalid"), dict(check["before"], dirty_fingerprint="")):
+            with self.subTest(before=observation):
+                malformed = state | {"checks": [dict(check, before=observation)]}
+                before = json.dumps(malformed).encode()
+                record.write_bytes(before)
+                refused = self.dispatch("--role", "verifier", env=self.worker_env(), expected=2)
+                self.assertIn("invalid saved before observation", refused.stderr)
+                self.assertIn("invalid saved before observation", self.call("resume", expected=2).stderr)
+                self.assertEqual(record.read_bytes(), before)
+                self.assertEqual(handoff.read_bytes(), original_handoff)
+                self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+
     def test_native_builder_aliases_do_not_cross_attempts(self):
         self.create_run()
         builder = self.area / "builder.md"
@@ -2841,6 +2925,10 @@ sys.exit(int(os.environ"""))
             for key, value in (("langsmithEuProject", "fixture-project"), ("langsmithProfile", "fixture-eu")):
                 git(self.root, "config", "--local", "neumannFactory." + key, value)
             replacement = (self.directory / "run.json").read_bytes()
+            self.assertTrue(json.loads(replacement)["checks"][0]["eligible"])
+            artifacts = self.directory / "artifacts"
+            replacement_artifacts = {path.relative_to(artifacts): path.read_bytes()
+                                     for path in artifacts.rglob("*") if path.is_file()}
             lock = self.runs / ".coordinator.lock"
             with lock.open() as held:
                 fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -2852,7 +2940,9 @@ sys.exit(int(os.environ"""))
                         self.assertIn("unrecognized arguments: " + option[0], result.stderr)
                         self.assertEqual(result.stdout, "")
         self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, capture)
-        self.assertFalse((self.directory / "artifacts").exists())
+        self.assertEqual({path.relative_to(artifacts): path.read_bytes()
+                          for path in artifacts.rglob("*") if path.is_file()}, replacement_artifacts)
+        self.assertEqual([path.resolve() for path in self.runs.glob("*/artifacts/claude-*")], [directory])
         self.assertEqual((self.directory / "run.json").read_bytes(), replacement)
         self.assertFalse((self.area / "sent").exists())
 

@@ -21,6 +21,16 @@ def has_unfinished_checks(state):
     return any(c.get("outcome") == "running" for c in state.get("checks", []))
 
 
+def valid_check_observation(observation):
+    """Validate the recorded checkout that was observed before starting a check."""
+    return (isinstance(observation, dict)
+            and isinstance(observation.get("commit"), str)
+            and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", observation["commit"]) is not None
+            and isinstance(observation.get("status"), str)
+            and isinstance(observation.get("dirty_fingerprint"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", observation["dirty_fingerprint"]) is not None)
+
+
 def valid_check_status(check):
     """Recognize only status combinations that check recording can produce."""
     if not {"finished_at", "exit_status"} <= check.keys():
