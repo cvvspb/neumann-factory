@@ -196,16 +196,16 @@ class FactoryTests(unittest.TestCase):
     def directory(self):
         return self.runs / self.run_id
 
-    def start_args(self, change="requirements.md"):
-        return ("start", "--change", change, "--assignment", str(self.assignment))
+    def start_args(self, change="requirements.md", *additional):
+        return ("start", "--change", change, *additional, "--assignment", str(self.assignment))
 
-    def create_run(self, *extra, change="requirements.md"):
-        result = self.call(*self.start_args(change), *extra)
+    def create_run(self, *extra, changes=()):
+        result = self.call(*self.start_args(*changes), *extra)
         self.run_id = result["run_id"]
         return result
 
-    def start(self, *extra):
-        self.create_run(*extra)
+    def start(self, *extra, changes=()):
+        self.create_run(*extra, changes=changes)
         self.cp("--phase", "verifying")
 
     def cp(self, *extra, expected=0):
@@ -454,6 +454,7 @@ class FactoryTests(unittest.TestCase):
 
     def test_start_rejects_obsolete_options_before_creating_run(self):
         for obsolete in (("--run", "codex"), ("--next", "Dispatch the Builder"),
+                         ("--binding-file", "AGENTS.md"), ("--binding-file=AGENTS.md",),
                          ("--required", "unit"), ("--reason", "Start this run"),
                          ("--required=unit",), ("--reason=Start this run",),
                          ("--run=codex",), ("--next=Dispatch the Builder",)):
@@ -462,6 +463,21 @@ class FactoryTests(unittest.TestCase):
                 self.assertIn("unrecognized arguments", result.stderr)
                 self.assertIn(obsolete[0], result.stderr)
                 self.assertFalse(self.runs.exists())
+
+    def test_start_requires_exactly_one_change_list(self):
+        for selection in ((), ("--change",), ("--change", "requirements.md", "--change", "AGENTS.md")):
+            with self.subTest(selection=selection):
+                refused = self.call("start", *selection, "--accepted-revision", "HEAD",
+                                    "--assignment", str(self.assignment), expected=2)
+                self.assertIn("--change", refused.stderr)
+                self.assertFalse(self.runs.exists())
+
+    def test_start_rejects_duplicate_change_paths(self):
+        for paths in (("requirements.md", "requirements.md"), ("requirements.md", "AGENTS.md", "./AGENTS.md")):
+            with self.subTest(paths=paths):
+                refused = self.call(*self.start_args(*paths), "--accepted-revision", "HEAD", expected=2)
+                self.assertIn("unique", refused.stderr)
+                self.assertEqual(list(self.runs.glob("*/")), [])
 
     def test_checkpoint_rejects_required_and_still_needs_a_reason_without_mutation(self):
         self.start()
@@ -523,6 +539,9 @@ class FactoryTests(unittest.TestCase):
         self.assertIn(assignment, handoff)
         self.assertEqual(state_file.read_bytes(), before)
         state = self.state()
+        self.assertEqual(state["change"], "requirements.md")
+        self.assertNotIn("accepted_revision", state)
+        self.assertNotIn("binding_files", state)
         saved, = state["assignments"]
         self.assertEqual((saved["id"], saved["attempt"], saved["repairs"], state["run_repairs"]), (1, 1, 0, 0))
         self.assertEqual((self.directory / saved["path"]).read_bytes(), assignment)
@@ -1443,15 +1462,17 @@ class FactoryTests(unittest.TestCase):
         config_before = (self.root / ".agent/project.json").read_bytes()
         (self.root / "code.py").write_text("# unrelated commit\n")
         commit(self.root)
-        self.create_run("--binding-file", delta, "--binding-file", selected[2],
-                        "--accepted-revision", accepted[:12], change=selected[0])
+        self.create_run("--accepted-revision", accepted[:12], changes=selected)
         state = self.state()
         self.assertEqual(state["accepted_revision"], accepted)
         self.assertNotEqual(state["candidate"]["commit"], accepted)
+        self.assertEqual(state["change"], selected[0])
         self.assertEqual(state["binding_files"], selected[1:])
+        self.assertEqual(state["history"][0]["reason"], "Bounded assignment accepted from proposal.md")
         self.assertEqual((self.root / ".agent/project.json").read_bytes(), config_before)
         files = {x["source"]: x for x in state["inputs"] if x["role"] in ("change", "binding")}
-        self.assertEqual(set(files), set(selected))
+        self.assertEqual(list(files), selected)
+        self.assertEqual([entry["role"] for entry in files.values()], ["change", "binding", "binding"])
         handoff = (self.directory / "handoff.md").read_text()
         self.assertIn(accepted, handoff)
         for name, entry in files.items():
@@ -1477,7 +1498,7 @@ class FactoryTests(unittest.TestCase):
         commit(self.root)
         accepted = git(self.root, "rev-parse", "HEAD")
         before = git(self.root, "rev-parse", "HEAD~1")
-        start = (*self.start_args(), "--binding-file", scenario.name)
+        start = self.start_args("requirements.md", scenario.name)
         self.assertIn("--accepted-revision", self.call(*start, expected=2).stderr)
         self.assertIn(scenario.name, self.call(*start, "--accepted-revision", before, expected=2).stderr)
         self.assertEqual(list(self.runs.glob("*/")), [])
@@ -1488,7 +1509,8 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(list(self.runs.glob("*/")), [])
         scenario.write_text("Accepted scenario\n")
         (self.root / "requirements.md").write_text("Changed primary\n")
-        self.assertIn("requirements.md", self.call(*start, "--accepted-revision", accepted, expected=2).stderr)
+        for args in (start, self.start_args()):
+            self.assertIn("requirements.md", self.call(*args, "--accepted-revision", accepted, expected=2).stderr)
         self.assertEqual(list(self.runs.glob("*/")), [])
 
     def test_agreed_revision_preserves_old_inputs_and_needs_new_evidence(self):
@@ -1496,7 +1518,7 @@ class FactoryTests(unittest.TestCase):
         scenario.write_text("Original success example.\n")
         commit(self.root)
         original = git(self.root, "rev-parse", "HEAD")
-        self.start("--accepted-revision", original, "--binding-file", scenario.name)
+        self.start("--accepted-revision", original, changes=("requirements.md", scenario.name))
         old_check = self.check()["id"]
         self.report(requirement_references=[scenario.name])
         old_state = self.state()
@@ -1588,8 +1610,8 @@ class FactoryTests(unittest.TestCase):
         delta.write_text("Accepted scenario.\n")
         commit(self.root)
         builder = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
-        self.create_run("--binding-file", delta.name, "--accepted-revision", "HEAD",
-                        *self.start_settings({"builder": builder}))
+        self.create_run("--accepted-revision", "HEAD", *self.start_settings({"builder": builder}),
+                        changes=("requirements.md", "AGENTS.md", delta.name))
         delta.write_text("Changed before dispatch.\n")
         resumed = self.call("resume", "--run", self.run_id)
         self.assertEqual(resumed["phase"], "building")
@@ -1632,7 +1654,8 @@ class FactoryTests(unittest.TestCase):
         )
         roles = {role: {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
                  for role in ("builder", "designer", "observer", "coordinator")}
-        started = self.create_run(*self.start_settings(roles))
+        started = self.create_run(*self.start_settings(roles), "--accepted-revision", "HEAD",
+                                  changes=("requirements.md", "AGENTS.md"))
         handoff = Path(started["handoff"]).read_text()
         self.assertIn(f"launch --run {self.run_id} --role builder", handoff)
         self.assertNotIn("checkpoint --phase building", handoff)
@@ -1647,6 +1670,7 @@ class FactoryTests(unittest.TestCase):
             record = json.loads(self.dispatch("--local-only", *args, expected=0, helper=helper).stdout)
             self.assertEqual(record["worker_role"], role)
             supplied = (Path(record["capture_directory"]) / record["prompt"]).read_bytes()
+            self.assertIn(b"Accepted project inputs: requirements.md, AGENTS.md", supplied)
             for name, instructions in snapshots.items():
                 self.assertEqual(instructions in supplied, name == role)
             return supplied
@@ -2341,6 +2365,8 @@ class FactoryTests(unittest.TestCase):
         attached = json.loads((self.root / ".agent/project.json").read_text())
         self.assertNotIn("format_version", attached)
         self.start("--accepted-revision", git(self.root, "rev-parse", "HEAD"))
+        self.assertEqual(self.state()["change"], "requirements.md")
+        self.assertEqual(self.state()["binding_files"], [])
         self.assertNotIn("format_version", self.state())
         self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
         self.assertTrue(self.check()["eligible"])

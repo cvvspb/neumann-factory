@@ -49,13 +49,14 @@ mandatory, block the dependent step and continue independent work.
    the attachment separately from unrelated work. Use a clean fixture when unrelated
    work prevents an honest committed candidate. Start and resume from inside
    the feature worktree or pass `--project` with its root before the command.
-2. `start` a run with the primary `--change` and the `--assignment` brief,
-   including exclusions. Supply the accepted project commit via
-   `--accepted-revision` and each additional binding path via `--binding-file`.
+2. `start` a run with the `--assignment` brief, including exclusions. List the
+   primary change first and each additional binding path once in a single
+   `--change PATH [PATH ...]`. Supply the accepted project commit via
+   `--accepted-revision`. It is required for multiple files and optional for one.
    The helper checks the selected files before creating the run. Identify any
    missing or changed file and resolve it with the user before startup.
-   Keep delivery checklists outside the binding inputs. Existing single-file
-   starts also work. You can run an individual check during development.
+   Keep delivery checklists outside the binding inputs. You can run an
+   individual check during development.
    Completion requires every configured check to pass.
    Resolve `role-settings --role coordinator` before opening a fresh
    Coordinator and pass its output file to `start --role-settings`. An

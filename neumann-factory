@@ -21,6 +21,13 @@ from neumann_factory.role import ROLE_DEFAULTS, ROLE_FIELDS, RUN_ROLES
 from neumann_factory.run import PHASES, Checkpoint, Run, launch_session, lock_checkout, lookup_role_settings
 
 
+class ChangePaths(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise argparse.ArgumentError(self, "supply all paths in a single --change")
+        setattr(namespace, self.dest, values)
+
+
 def add_launch_arguments(parser):
     parser.add_argument("--run", required=True, help="Existing Factory run ID")
     parser.add_argument("--coordinator-chat-id", help="Chat ID of the dispatching coordinator")
@@ -69,11 +76,10 @@ def parser():
     lookup.add_argument("--overrides", type=Path, help="Caller role overrides JSON.")
     lookup.add_argument("--run", help="Use the resolved selections saved for this run.")
     begin = sub.add_parser("start", allow_abbrev=False)
-    begin.add_argument("--change", required=True)
-    begin.add_argument("--binding-file", action="append", default=[], metavar="PATH",
-                       help="Additional canonical project file, repeatable. Requires --accepted-revision.")
+    begin.add_argument("--change", required=True, action=ChangePaths, nargs="+", metavar="PATH",
+                       help="List distinct project-relative paths once, primary change first, then binding files.")
     begin.add_argument("--accepted-revision", metavar="COMMIT",
-                       help="Verify the selected change and binding files against this project commit.")
+                       help="Check all selected files against this project commit. Required for multiple files.")
     begin.add_argument("--assignment", required=True, help="Nonempty Builder assignment file.")
     begin.add_argument("--role-settings", type=Path, metavar="FILE",
                        help="Resolved JSON from role-settings --role coordinator.")

@@ -158,11 +158,11 @@ class Run:
                         "Earlier run has unfinished checks; inspect the record and workers before replacement: " + directory.name)
                 require(previous.get("phase") in TERMINAL,
                         "Another run is active: " + directory.name)
-        require(not args.binding_file or args.accepted_revision,
+        require(len(args.change) == 1 or args.accepted_revision,
                 "Additional binding files require --accepted-revision from the project handoff.")
-        agreement = {"change": args.change}
+        agreement = {"change": args.change[0]}
         if args.accepted_revision is not None:
-            paths = [str(Path(path)) for path in [args.change, *args.binding_file]]
+            paths = [str(Path(path)) for path in args.change]
             require(len(set(paths)) == len(paths), "The selected change and binding files must be unique.")
             agreement.update(change=paths[0], binding_files=paths[1:],
                              accepted_revision=resolve_commit(root, args.accepted_revision))
@@ -198,7 +198,7 @@ class Run:
                  "active_verifier": None, "history": []}
         session.record_coordinator(state)
         instance = cls(root, framework, run, state)
-        instance._save("start", "Bounded assignment accepted from " + args.change)
+        instance._save("start", "Bounded assignment accepted from " + args.change[0])
         result = {"run_id": run_id, "handoff": str(run / "handoff.md"), "accepted_input_fingerprint": fingerprint}
         result.update(observe_run(root, run, state, "run_started"))
         return result

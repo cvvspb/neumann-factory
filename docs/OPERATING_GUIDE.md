@@ -24,9 +24,9 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" role-settings --role exp
 ```
 
 The helper refuses an explicit subdirectory or a missing worktree before
-creating project files. Project paths such as `--change` and `--binding-file`
-are relative to the selected root. Relative paths to files you supply, such
-as `--assignment` and `--brief`, start in the directory where you run the command.
+creating project files. All paths passed to `--change` are relative to the
+selected root. Relative paths for `--assignment` and `--brief` start in the
+directory where you run the command.
 
 ## Explore an existing project
 
@@ -730,28 +730,30 @@ ignored run storage.
 For a Designer handoff, set `PROJECT` to the absolute feature worktree path from
 the opening. For direct entry, set it to the supplied or newly created dedicated
 feature worktree. Run the following commands there after confirming the branch.
-The primary `--change` path identifies the agreement. Pass the accepted
-**project commit** and exact project-relative paths to `start`. This OpenSpec example
+
+Pass all distinct project-relative paths in a single `--change PATH [PATH ...]`.
+The first path is the primary change. The remaining files are binding inputs.
+Supply the accepted **project commit** with `--accepted-revision`. The revision
+is required for multiple files and optional for one file. This OpenSpec example
 selects the proposal, behavioural delta and binding design file.
 
 ```sh
 cd "$PROJECT"
 CHANGE=openspec/changes/my-change
 START=$(python3 "$FACTORY/neumann-factory" start \
-  --change "$CHANGE/proposal.md" --binding-file "$CHANGE/specs/example/spec.md" \
-  --binding-file "$CHANGE/design.md" --accepted-revision "$ACCEPTED_PROJECT_COMMIT" \
+  --change "$CHANGE/proposal.md" "$CHANGE/specs/example/spec.md" "$CHANGE/design.md" \
+  --accepted-revision "$ACCEPTED_PROJECT_COMMIT" \
   --assignment /path/to/assignment.md \
   --role-settings "$SELECTION")
 printf '%s\n' "$START"
 RUN=$(printf '%s\n' "$START" | python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
 ```
 
-`start` checks each selected file's bytes against that commit. An unrelated
-commit can advance HEAD. If a selected file is missing or differs from the
+When you supply a revision, `start` checks each file's bytes against that commit.
+An unrelated commit can advance HEAD. If a selected file is missing or differs from the
 accepted revision, identify the path and resolve the discrepancy with the user
 before starting the run. Keep `tasks.md` as editable delivery guidance and leave
-the shared project configuration as it stands. For a single accepted Markdown
-file, pass `--change` and `--accepted-revision` without `--binding-file`.
+the shared project configuration as it stands.
 
 The example saves the returned `run_id` in `RUN` for subsequent commands.
 The run starts in `building` with a generated history entry naming the accepted

@@ -23,10 +23,12 @@ available. Either route can proceed from the agreed documents and bounded outcom
 
 Read project instructions, the current authoritative documents, accepted change
 and pinned workflow. For either entry route, use `start` in the feature
-worktree with `--assignment`, `--accepted-revision`, `--change` and each additional
-`--binding-file` for the exact accepted paths. If a selected file is missing or
-has changed, identify the affected path and resolve it with the user before
-starting the run. Use the returned `run_id` for subsequent commands. The run
+worktree with `--assignment` and a single `--change PATH [PATH ...]`. List the
+primary change first, then each additional binding path once. Pass the accepted
+project commit with `--accepted-revision` when available. Multiple files require
+it. If a selected file is missing or has changed, identify the affected path and
+resolve it with the user before starting the run.
+Use the returned `run_id` for subsequent commands. The run
 starts in building. Read the initial handoff and dispatch the Builder directly.
 Keep delivery checklists outside the binding inputs. The execution conversation
 belongs to the user and Coordinator and can outlive the design chat.
