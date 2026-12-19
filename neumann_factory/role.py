@@ -170,33 +170,24 @@ def resolve_for_start(config, revision, path):
     return selections
 
 
-def select_worker(state, args):
-    """Resolve the requested Claude role and check explicit options against the saved selection."""
-    role = args.role or {"building": "builder", "verifying": "verifier"}.get(state["phase"], "worker")
+def select_worker(state, requested_role):
+    """Select a named delivery role and use the run's saved settings."""
+    phase = state["phase"]
+    role = requested_role or {"building": "builder", "verifying": "verifier"}.get(phase)
+    require(role in RUN_ROLES, f"Select a named Factory role with --role in the {phase} phase.")
     selection = state.get("role_settings", {}).get(role)
     if selection:
         require(selection["runtime"] == "claude-code",
                 f"{role}: saved runtime is {selection['runtime']}; launch the saved selection in that runtime.")
-        for field in ("model", "effort"):
-            provided = getattr(args, field)
-            require(provided is None or provided == selection[field],
-                    f"{role}: saved {field} is {selection[field]}, received {provided}. "
-                    "Use the saved settings or start a new bounded run.")
     return role, selection
 
 
 def read_instructions(run, state, role):
-    """Read the exact role snapshot for this run, or the generic worker instructions."""
-    # Keep the generic worker available for assignments outside the Factory roles.
-    if role == "worker":
-        instructions = (b"Act as a generic worker. Base and conditional skills: none. "
-                        b"Read a skill named for your task when needed. Report an unavailable skill, "
-                        b"block a step whose procedure is explicitly mandatory and continue independent work.")
-    else:
-        source = f"roles/{role}.md"
-        snapshot = next((item for item in state["inputs"]
-                         if item["role"] == "framework" and item["source"] == source), None)
-        require(snapshot is not None, f"Missing pinned role: {source}")
-        instructions = local(run, snapshot["path"]).read_bytes()
-        require(digest(instructions) == snapshot["sha256"], f"Pinned role has changed: {source}")
+    """Read the exact role snapshot for this run."""
+    source = f"roles/{role}.md"
+    snapshot = next((item for item in state["inputs"]
+                     if item["role"] == "framework" and item["source"] == source), None)
+    require(snapshot is not None, f"Missing pinned role: {source}")
+    instructions = local(run, snapshot["path"]).read_bytes()
+    require(digest(instructions) == snapshot["sha256"], f"Pinned role has changed: {source}")
     return instructions

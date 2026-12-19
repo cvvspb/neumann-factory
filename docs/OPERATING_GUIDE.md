@@ -956,36 +956,33 @@ repair rules and obtain the scope decision if the old run hit its limit.
 
 ## Dispatch a Claude Code worker
 
-The Coordinator uses `launch` for roles assigned to Claude Code. It requires
-an existing run and subscription sign-in. Select the role with `--role` and
-the command applies its saved model and effort automatically. Explicit
-`--model` and `--effort` values must match any saved selection. For Codex,
-use the host or native CLI as described above.
+The Coordinator uses `launch` for delivery roles assigned to Claude Code.
+It requires an existing run and subscription sign-in. The command applies
+the selected role's saved model and effort automatically. For roles assigned
+to Codex, use the host or native CLI as described above.
 
-This example launches the default Verifier from any working directory.
+This example explicitly selects the Verifier and supplies a focused brief and
+read permissions.
 
 ```sh
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
-  --role verifier \
-  --coordinator-chat-id "$COORDINATOR_CHAT_ID" --brief /path/to/review.md \
+  --role verifier --brief /path/to/review.md \
   --tools Read --allowed-tools Read
 ```
 
-Supply `--coordinator-chat-id` when you know the chat ID and the runtime
-cannot identify the active Codex thread.
 `launch` sends the selected role's checked snapshot text, checkout and
 run pointers, and the task to a fresh Claude session. If you omit `--role`,
-building selects Builder and verifying selects Verifier. By default, both
-receive the Coordinator's saved assignment in full. Shared requirements apply
-to both. Each worker follows the procedures assigned to its role, so a mandatory
+building selects Builder and verifying selects Verifier. A fresh dispatch
+from a blocked run requires an explicit delivery role. By default, workers
+receive the Coordinator's saved assignment in full. Each worker follows the
+shared requirements and the procedures assigned to its role, so a mandatory
 Verifier release check reaches the Verifier and a Builder-only trace-analysis
 skill applies only to the Builder.
 
 Use `--brief FILE` for an independent task. For example,
 `--role verifier --brief /path/to/review.md` replaces the saved assignment text
 in this dispatch with the review brief. The run retains its assignment and
-attempt. Outside building and verifying, select the intended Factory role
-with `--role` or use the default generic worker.
+attempt.
 
 Tools are disabled by default. The role instructions arrive in the prompt
 even in that mode. For a read-only review, use `--tools Read --allowed-tools Read`
@@ -1041,13 +1038,13 @@ Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with time
 | `worker_dispatched` | `dispatch_id`, `worker_session_id`, `worker_role`, `runtime` (`claude-code`) and any observed Coordinator chat and turn IDs. The local dispatch record already exists. |
 | `worker_outcome` | The same worker identity, `started_at`, `duration_ms`, process `exit_status` (null if unavailable), `interrupted` when observed, and the stream metadata below. The local outcome has been saved. |
 
-Building and verifying phases supply the default Builder and Verifier roles. The `--role` option selects the role and its trace label. The optional `model` comes from session initialisation, or the first observed assistant model if initialisation omits it. The `models` array identifies the model reported by each observed response and includes timing, block types and input usage where available. The `tools` array carries an observation ID, a built-in tool name (or `Tool call`), and an outcome of `returned`, `error` or `result_unobserved`. A tool's optional `model_response_id` matches the corresponding entry in `models`. Absent model identity stays unknown even when the operator requested a model with `--model`.
+Building and verifying phases supply the default Builder and Verifier roles. The `--role` option selects the role and its trace label. The optional `model` comes from session initialisation, or the first observed assistant model if initialisation omits it. The `models` array identifies the model reported by each observed response and includes timing, block types and input usage where available. The `tools` array carries an observation ID, a built-in tool name (or `Tool call`), and an outcome of `returned`, `error` or `result_unobserved`. A tool's optional `model_response_id` matches the corresponding entry in `models`. Model identity stays unknown when the runtime omits it, even with a saved model selection.
 
-`launch` uses the unambiguous active Codex thread as `coordinator_chat_id`.
-`--coordinator-chat-id` supplies a chat ID when the runtime thread is
-unavailable. The launch adds `coordinator_turn_id` when the active thread's
-rollout identifies a turn at dispatch. This applies to Desktop, CLI and Work
-Mode threads. A chat-only dispatch still carries its run and worker identities.
+`launch` obtains `coordinator_chat_id` from the current unambiguous Codex
+thread at dispatch, including after resumption in a different chat. It adds
+`coordinator_turn_id` when the active thread's rollout identifies a turn.
+This applies to Desktop, CLI and Work Mode threads. When no thread is
+available, the dispatch still carries its run and worker identities.
 The worker starts with its own Claude session ID. Inherited native identity
 variables are cleared from its environment even when tracing is off. The
 common protocol contains metadata only. Prompt text, responses, tool arguments
@@ -1099,7 +1096,7 @@ metadata tracing unless it also specifies the native plugin.
 
 ```sh
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
-  --role verifier --coordinator-chat-id "$COORDINATOR_CHAT_ID" \
+  --role verifier \
   --langsmith-profile "$EU_PROFILE" --langsmith-eu-project "$TRACING_PROJECT"
 ```
 
@@ -1154,7 +1151,7 @@ native traces become visible. It copies the published Claude spans into the
 Codex trace and links back to the original Claude Threads entry. The copied
 spans carry their source IDs and omit usage accounting fields. Building and
 verifying phases give the branches their default names. Use `--role` to select
-a different Factory role or a generic worker.
+a different delivery role.
 
 The local `codex-nesting.json` receipt records the submission separately from
 Factory progress. To retry nesting an eligible capture after the job stops,

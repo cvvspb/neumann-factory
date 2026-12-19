@@ -109,22 +109,20 @@ def active_codex_turn(chat, home):
     return None
 
 
-def coordinator_context(requested_chat):
-    """Identify the requesting chat and any active turn the runtime exposes."""
+def coordinator_context():
+    """Identify the current unambiguous Coordinator thread and any active turn."""
     _, _, thread_id = runtime_identity()
-    chat = thread_id or requested_chat
-    if not chat:
+    if not thread_id:
         return {}
-    context = {"coordinator_chat_id": chat}
-    if thread_id:
-        try:
-            home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-            active = active_codex_turn(thread_id, home)
-            if active:
-                turn, originator = active
-                context.update(coordinator_turn_id=turn, originator=originator)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            pass
+    context = {"coordinator_chat_id": thread_id}
+    try:
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        active = active_codex_turn(thread_id, home)
+        if active:
+            turn, originator = active
+            context.update(coordinator_turn_id=turn, originator=originator)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
     return context
 
 
@@ -306,11 +304,6 @@ def _build_worker_command(args, selection, session_id):
         command.extend(["--allowedTools", *args.allowed_tools])
     if selection:
         command.extend(build_runtime_arguments(selection))
-    else:
-        if args.model:
-            command.extend(["--model", args.model])
-        if args.effort:
-            command.extend(["--effort", args.effort])
     return command
 
 
@@ -371,7 +364,7 @@ def capture(project, run, args, *, role, selection, brief, identity):
         "claude_session_id": session_id,
         "worker_role": role,
     }
-    context = coordinator_context(args.coordinator_chat_id)
+    context = coordinator_context()
     originator = context.pop("originator", None)
     identity.update(context)
     record = {

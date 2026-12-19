@@ -62,6 +62,10 @@ native CLI. For Claude Code, run
 `python3 "$FACTORY/neumann-factory" launch --run "$RUN" --role ROLE` in the
 feature worktree. From elsewhere, put `--project "$PROJECT"` before `launch`.
 The command uses the pinned role and applies its saved model and effort.
+Omit `--role` to select Builder in building or Verifier in verifying.
+For a fresh dispatch from a blocked run, name the delivery role explicitly.
+The helper records the current unambiguous Coordinator thread and any
+available active turn automatically.
 For the Verifier, use `--role verifier` with a focused review brief and the
 needed read permissions. Import the completed `invocation.json` in a separate
 `checkpoint --session-capture FILE`. For host launches, record

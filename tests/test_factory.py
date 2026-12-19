@@ -14,6 +14,7 @@ import tempfile
 from textwrap import dedent
 import time
 import unittest
+import uuid
 from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -1157,8 +1158,9 @@ class FactoryTests(unittest.TestCase):
         brief.write_text("Review R1 against the accepted change.\n")
         self.fixture_executable("claude")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
-                                     "FACTORY_FIXTURE_EXIT": "0"}):
-            record = self.invoke("launch", "--run", self.run_id, "--local-only", "--brief", brief.name, cwd=nested)
+                                     "FACTORY_FIXTURE_EXIT": "0", "FACTORY_EXPECT_READ_PERMISSIONS": "1"}):
+            record = self.invoke("launch", "--run", self.run_id, "--local-only", "--brief", brief.name,
+                                 "--tools", "Read", "--allowed-tools", "Read", cwd=nested)
         capture = Path(record["capture_directory"])
         self.assertEqual(capture.parent, self.directory.resolve() / "artifacts")
         self.assertEqual(record["project_root"], str(self.root.resolve()))
@@ -1205,20 +1207,46 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("current run, assignment and attempt", refused.stderr)
         self.assertEqual((self.directory / "run.json").read_bytes(), before)
 
+    def test_launch_refuses_removed_inputs_and_a_missing_blocked_role_before_calling_claude(self):
+        chat = "00000000-0000-4000-8000-000000000001"
+        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "CODEX_THREAD_ID": chat}
+        claude = self.area / "claude"
+        marker = self.area / "called"
+        claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
+        claude.chmod(0o700)
+        with patch.dict(os.environ, env):
+            self.start()
+            state_file = self.directory / "run.json"
+            before = state_file.read_bytes()
+            settings = self.state()["role_settings"]["verifier"]
+            for flag, value in (("--model", settings["model"]), ("--effort", settings["effort"]),
+                                ("--model", "claude-sonnet-5"), ("--effort", "low"),
+                                ("--coordinator-chat-id", chat)):
+                with self.subTest(flag=flag, value=value):
+                    refused = self.dispatch("--local-only", flag, value, expected=2)
+                    self.assertIn("unrecognized arguments: " + flag, refused.stderr)
+                    self.assertEqual(refused.stdout, "")
+            worker = self.dispatch("--role", "worker", "--local-only", expected=2)
+            self.assertIn("invalid choice: 'worker'", worker.stderr)
+            wrong_runtime = self.dispatch("--role", "builder", "--local-only", expected=2)
+            self.assertIn("builder: saved runtime is codex", wrong_runtime.stderr)
+            self.assertEqual(state_file.read_bytes(), before)
+            self.cp("--phase", "blocked", "--blocker", "Need another assessment")
+            before = state_file.read_bytes()
+            blocked = self.dispatch("--local-only", expected=2)
+            self.assertIn("Select a named Factory role with --role in the blocked phase", blocked.stderr)
+            self.assertEqual(blocked.stdout, "")
+            self.assertEqual(state_file.read_bytes(), before)
+            self.assertFalse(marker.exists())
+            self.assertFalse((self.directory / "artifacts").exists())
+
     def test_claude_saved_arguments_and_observations_block_the_same_result_until_fresh_dispatch(self):
         self.start()
         self.fixture_executable("claude")
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0",
                "FACTORY_EXPECTED_MODEL": "claude-opus-5-5", "FACTORY_EXPECTED_EFFORT": "high"}
-        launch = ("--role", "verifier", "--model", "claude-opus-5-5", "--effort", "high", "--local-only")
+        launch = ("--role", "verifier", "--local-only")
         with patch.dict(os.environ, env):
-            wrong_runtime = self.dispatch("--role", "builder", "--local-only", expected=2)
-            self.assertIn("builder: saved runtime is codex", wrong_runtime.stderr)
-            wrong_model = self.dispatch("--model", "claude-sonnet-5", "--local-only", expected=2)
-            self.assertIn("verifier: saved model is claude-opus-5-5", wrong_model.stderr)
-            wrong_effort = self.dispatch("--effort", "low", "--local-only", expected=2)
-            self.assertIn("verifier: saved effort is high", wrong_effort.stderr)
-            self.assertFalse((self.directory / "artifacts").exists())
             with patch.dict(os.environ, {"FACTORY_RESPONSE_MODEL": "claude-sonnet-5", "FACTORY_OBSERVED_EFFORT": "low"}):
                 failure = self.dispatch(*launch, expected=2)
             first = json.loads(failure.stdout)
@@ -1671,6 +1699,7 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(record["worker_role"], role)
             supplied = (Path(record["capture_directory"]) / record["prompt"]).read_bytes()
             self.assertIn(b"Accepted project inputs: requirements.md, AGENTS.md", supplied)
+            self.assertIn(f"Factory role: {role}\n".encode(), supplied)
             for name, instructions in snapshots.items():
                 self.assertEqual(instructions in supplied, name == role)
             return supplied
@@ -1694,7 +1723,8 @@ class FactoryTests(unittest.TestCase):
             self.assertNotIn(b"perf/trace/", scoped)
             self.assertNotIn(b"release/check/", scoped)
             self.assertNotIn(b"retain the frame budget", scoped)
-            for role in ("designer", "observer", "coordinator", "worker"):
+            self.cp("--phase", "blocked", "--blocker", "Need an independent assessment")
+            for role in ("designer", "observer", "coordinator"):
                 with self.subTest(role=role):
                     task = self.area / "task.md"
                     task.write_text("Inspect the changed interface.")
@@ -1720,7 +1750,20 @@ class FactoryTests(unittest.TestCase):
         self.assertFalse((self.directory / "artifacts").exists())
 
     def test_claude_capture_links_dispatch_and_outcome_to_the_saved_assignment(self):
-        self.start()
+        original_chat = "00000000-0000-4000-8000-000000000031"
+        resumed_chat = "00000000-0000-4000-8000-000000000032"
+        turn = "00000000-0000-4000-8000-000000000033"
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": original_chat}):
+            self.start()
+        self.assertEqual(self.state()["sessions"][0]["thread_id"], original_chat)
+        home = self.area / "codex"
+        rollout = home / "sessions/2026/12/19" / f"rollout-test-{resumed_chat}.jsonl"
+        rollout.parent.mkdir(parents=True)
+        entries = [
+            {"type": "session_meta", "payload": {"id": resumed_chat, "originator": "codex_cli_rs"}},
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+        ]
+        rollout.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
         state_file = self.directory / "run.json"
         before = state_file.read_bytes()
         assignment = self.state()["assignments"][-1]
@@ -1742,13 +1785,15 @@ class FactoryTests(unittest.TestCase):
         git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
         git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
         dispatch_ids = set()
-        for exit_status, chat_args in ((0, ["--coordinator-chat-id", "fixture-chat"]), (17, [])):
+        for exit_status, chat in ((0, resumed_chat), (17, "")):
             with self.subTest(exit_status=exit_status):
                 env = dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"],
-                           FACTORY_FIXTURE_EXIT=str(exit_status), CODEX_THREAD_ID="", LANGSMITH_API_KEY="fixture-key",
-                           LANGSMITH_ENDPOINT="https://api.smith.langchain.com")
+                           FACTORY_FIXTURE_EXIT=str(exit_status), CODEX_THREAD_ID=chat, CODEX_HOME=str(home),
+                           LANGSMITH_API_KEY="fixture-key", LANGSMITH_ENDPOINT="https://api.smith.langchain.com")
+                with patch.dict(os.environ, env):
+                    self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
                 capture_args = [] if exit_status == 0 else ["--local-only"]
-                result = self.dispatch(*chat_args, *capture_args, expected=exit_status, cwd=self.framework, env=env)
+                result = self.dispatch(*capture_args, expected=exit_status, cwd=self.framework, env=env)
                 summary = json.loads(result.stdout)
                 directory = Path(summary["capture_directory"])
                 self.assertEqual(directory.parent, self.directory.resolve() / "artifacts")
@@ -1762,8 +1807,11 @@ class FactoryTests(unittest.TestCase):
                 self.assertEqual(dispatch["assignment_id"], assignment["id"])
                 self.assertEqual(dispatch["attempt"], assignment["attempt"])
                 self.assertEqual(dispatch["launcher_cwd"], str(self.framework.resolve()))
-                self.assertEqual(dispatch.get("coordinator_chat_id"), chat_args[-1] if chat_args else None)
-                self.assertEqual(dispatch.get("coordinator_chat_id"), outcome.get("coordinator_chat_id"))
+                for record in (summary, dispatch, outcome):
+                    self.assertEqual(record["worker_role"], "verifier")
+                    self.assertEqual(record.get("coordinator_chat_id"), chat or None)
+                    self.assertEqual(record.get("coordinator_turn_id"), turn if chat else None)
+                self.assertNotIn(summary["claude_session_id"], (original_chat, resumed_chat, turn))
                 self.assertEqual(outcome["exit_status"], exit_status)
                 self.assertEqual(outcome["duration_ms"], summary["duration_ms"])
                 manifest = self.directory / outcome["invocation_record"]
@@ -1781,6 +1829,8 @@ class FactoryTests(unittest.TestCase):
                     self.assertEqual(root["inputs"], {"input": f"Claude verifier · {label} · A1/1"})
                     self.assertEqual(root["extra"]["metadata"]["worker_role"], "verifier")
                     self.assertEqual(root["extra"]["metadata"]["run_id"], self.run_id)
+                    self.assertEqual(root["extra"]["metadata"]["coordinator_chat_id"], resumed_chat)
+                    self.assertEqual(root["extra"]["metadata"]["coordinator_turn_id"], turn)
                     self.assertTrue(root["outputs"]["output"].startswith("Succeeded · "))
                     self.assertEqual(root["outputs"]["exit_status"], 0)
                     self.assertEqual(root["events"][1]["name"], "worker_outcome")
@@ -1801,7 +1851,10 @@ class FactoryTests(unittest.TestCase):
                     self.assertEqual(worker["outputs"]["usage"], {"input_tokens": 42})
                     self.assertEqual(summary["langsmith"]["status"], "submitted")
                     publish = [*export_args, "--publish-session", worker["id"]]
-                    with patch.dict(os.environ, env):
+                    retry_env = {**env, "CODEX_THREAD_ID": original_chat}
+                    capture_bytes = manifest.read_bytes()
+                    event_bytes = events_path.read_bytes()
+                    with patch.dict(os.environ, retry_env):
                         retry = self.invoke("launch", "--run", self.run_id, *publish, cwd=directory)
                     self.assertEqual(retry["langsmith"], summary["langsmith"])
                     receipt_path = directory / "langsmith.json"
@@ -1810,9 +1863,12 @@ class FactoryTests(unittest.TestCase):
                     receipt_path.write_text(json.dumps(legacy))
                     legacy_bytes = receipt_path.read_bytes()
                     uploaded_path.unlink()
-                    self.dispatch(*publish, expected=0, cwd=self.framework, env=env)
+                    self.dispatch(*publish, expected=0, cwd=self.framework, env=retry_env)
                     self.assertEqual(json.loads(uploaded_path.read_bytes())["post"], [model, tool])
                     self.assertEqual(receipt_path.read_bytes(), legacy_bytes)
+                    self.assertEqual(manifest.read_bytes(), capture_bytes)
+                    self.assertEqual(events_path.read_bytes(), event_bytes)
+                    self.assertEqual(list(directory.parent.iterdir()), [directory])
                 else:
                     self.assertNotIn("langsmith", summary)
                     self.assertFalse((directory / "langsmith.json").exists())
@@ -1820,16 +1876,45 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(state_file.read_bytes(), before)
 
     def test_background_nesting_retries_through_the_factory_launch_command(self):
-        self.create_run()
+        self.start()
+        self.cp("--phase", "blocked", "--blocker", "Awaiting review")
         adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
         session = "00000000-0000-4000-8000-000000000010"
-        record = {"project_root": str(self.root), "run_id": self.run_id,
-                  "claude_session_id": session, "coordinator_trace_id": "parent"}
+        chat = "00000000-0000-4000-8000-000000000011"
+        turn = "00000000-0000-4000-8000-000000000012"
+        current_chat = "00000000-0000-4000-8000-000000000013"
+        dispatch = "00000000-0000-4000-8000-000000000014"
+        parent = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"langsmith-codex:{chat}:{turn}:0"))
+        record = {"project_root": str(self.root.resolve()), "run_id": self.run_id,
+                  "claude_session_id": session, "coordinator_trace_id": parent, "dispatch_id": dispatch,
+                  "coordinator_chat_id": chat, "coordinator_turn_id": turn,
+                  "worker_role": "verifier", "langsmith_native_plugin": True,
+                  "started_at": self.state()["created_at"]}
+        directory = self.directory / "artifacts" / ("claude-" + session)
         with patch("subprocess.Popen") as spawn:
-            adapter["queue_nesting"](self.area, record, {"status": "submitted"})
+            adapter["queue_nesting"](directory, record, {"status": "submitted"})
         command, = spawn.call_args.args
-        self.assertEqual(command, [sys.executable, str(SOURCE / "neumann-factory"), "--project", str(self.root),
+        self.assertEqual(command, [sys.executable, str(SOURCE / "neumann-factory"), "--project", str(self.root.resolve()),
                                    "launch", "--run", self.run_id, "--nest-dispatch", session])
+
+        git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
+        directory.mkdir(parents=True)
+        manifest = directory / "invocation.json"
+        manifest.write_text(json.dumps(record))
+        (directory / "langsmith.json").write_text(json.dumps({
+            "status": "submitted", "trace_id": dispatch, "api_url": adapter["EU_LANGSMITH_API"],
+        }))
+        receipt = directory / "codex-nesting.json"
+        receipt.write_text(json.dumps({
+            "status": "submitted", "coordinator_trace_id": parent, "worker_trace_id": dispatch,
+        }))
+        capture_bytes, receipt_bytes = manifest.read_bytes(), receipt.read_bytes()
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": current_chat}):
+            result = self.dispatch("--nest-dispatch", session, expected=0)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(manifest.read_bytes(), capture_bytes)
+        self.assertEqual(receipt.read_bytes(), receipt_bytes)
+        self.assertEqual(list(directory.parent.iterdir()), [directory])
 
     def test_nesting_binds_the_active_full_desktop_turn(self):
         from neumann_factory.claude import coordinator_context
@@ -1852,7 +1937,7 @@ class FactoryTests(unittest.TestCase):
         git(self.root, "config", "--local", "neumannFactory.langsmithCodexNesting", "true")
         adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
         def context():
-            dispatch = coordinator_context(None)
+            dispatch = coordinator_context()
             return adapter["nesting_context"](self.root, dispatch, dispatch.get("originator"))
         with patch.dict(os.environ, {"CODEX_THREAD_ID": session, "CODEX_HOME": str(home)}):
             binding = context()
@@ -1864,14 +1949,14 @@ class FactoryTests(unittest.TestCase):
             for originator in ("codex_cli_rs", "codex_work_desktop"):
                 with self.subTest(originator=originator):
                     rollout.write_text(message_text.replace("Codex Desktop", originator))
-                    self.assertEqual(coordinator_context(None)["coordinator_turn_id"], turn)
+                    self.assertEqual(coordinator_context()["coordinator_turn_id"], turn)
                     self.assertEqual(context(), {})
             ended = {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn}}
             rollout.write_text(message_text + json.dumps(ended) + "\n")
             self.assertEqual(context(), {})
             aborted = {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": turn}}
             rollout.write_text(message_text + json.dumps(aborted) + "\n")
-            self.assertNotIn("coordinator_turn_id", coordinator_context(None))
+            self.assertNotIn("coordinator_turn_id", coordinator_context())
 
     def test_nested_worker_copies_keep_hierarchy_and_exclude_usage(self):
         capture = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
@@ -2044,7 +2129,7 @@ class FactoryTests(unittest.TestCase):
                     append("event_msg", type="task_complete", turn_id=turn)
                 with patch.dict(os.environ, {"FACTORY_OBSERVED_MODEL": model,
                                             "FACTORY_RESPONSE_MODEL": "claude-fallback" if model else ""}):
-                    result = self.dispatch("--role", "builder", "--coordinator-chat-id", root_session, expected=17)
+                    result = self.dispatch("--role", "builder", expected=17)
                     summary = json.loads(result.stdout)
                     self.assertEqual(summary["exit_status"], 17)
                     self.assertIn("PRIVATE_FIXTURE_RESULT", (Path(summary["capture_directory"]) / "stdout.jsonl").read_text())

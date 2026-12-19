@@ -30,14 +30,11 @@ class ChangePaths(argparse.Action):
 
 def add_launch_arguments(parser):
     parser.add_argument("--run", required=True, help="Existing Factory run ID")
-    parser.add_argument("--coordinator-chat-id", help="Chat ID of the dispatching coordinator")
     parser.add_argument("--tools", default="", help="Claude built-in tools to expose (default: none)")
     parser.add_argument("--allowed-tools", action="append", help="Claude tool permission rule (repeatable)")
-    parser.add_argument("--role", choices=(*RUN_ROLES, "worker"),
-                        help="Select the pinned Factory role, or worker for a generic assignment")
+    parser.add_argument("--role", choices=RUN_ROLES,
+                        help="Pinned delivery role (default: builder in building, verifier in verifying)")
     parser.add_argument("--brief", type=Path, help="Use this role-specific task in place of the saved assignment")
-    parser.add_argument("--model", help="Check the saved model or set it for a generic worker")
-    parser.add_argument("--effort", help="Check the saved effort or set it for a generic worker")
     parser.add_argument("--langsmith-eu-project", help="Publish trace metadata to this EU LangSmith project")
     parser.add_argument("--langsmith-profile", help="LangSmith CLI OAuth profile to use for EU publication")
     parser.add_argument("--langsmith-native-plugin", type=Path,

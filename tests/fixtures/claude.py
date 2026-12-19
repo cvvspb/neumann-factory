@@ -31,6 +31,10 @@ if os.environ.get("FACTORY_REQUIRE_SAFE_MODE"):
 def option(field):
     return sys.argv[sys.argv.index(field) + 1] if field in sys.argv else None
 
+assert option("--permission-mode") == "dontAsk"
+if os.environ.get("FACTORY_EXPECT_READ_PERMISSIONS"):
+    assert option("--tools") == "Read" and option("--allowedTools") == "Read"
+
 for field in ("model", "effort"):
     expected = os.environ.get(f"FACTORY_EXPECTED_{field.upper()}")
     if expected is not None:

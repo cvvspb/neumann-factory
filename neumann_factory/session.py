@@ -25,7 +25,7 @@ def _capture_identity(state):
 
 def launch(project, run, state, assignment, args):
     """Launch the selected worker and leave its finished capture for explicit import."""
-    worker, selection = select_worker(state, args)
+    worker, selection = select_worker(state, args.role)
     instructions = read_instructions(run, state, worker)
     brief = _build_worker_prompt(project, run, state, worker, instructions, assignment, args.brief)
     return claude.capture(project, run, args, role=worker, selection=selection,
@@ -36,6 +36,7 @@ def _build_worker_prompt(project, run, state, role, instructions, assignment, ta
     context = (
         f"Target checkout: {project}\nFactory checkout: {FACTORY_ROOT}\n"
         f"Pinned Factory revision: {state['framework_revision']}\n"
+        f"Factory role: {role}\n"
         f"Run and evidence: {run / 'run.json'}\n"
         f"Accepted project inputs: {', '.join([state['change'], *state.get('binding_files', [])])}\n"
     ).encode()
