@@ -446,7 +446,7 @@ else:
                 else:
                     helper = [sys.executable, str(root / "factory/neumann-factory"), "--project", str(workspace)]
                     config = root / "scratch/config.json"
-                    config.write_text(json.dumps({"format_version": 1, "project_id": "fixture",
+                    config.write_text(json.dumps({"project_id": "fixture",
                         "framework_ref": "HEAD", "documents": {"requirements": ["accepted.md"]},
                         "checks": [{"id": "public", "argv": ["true"], "cwd": ".", "timeout_seconds": 3}],
                         "execution_scope": {"allowed": "fixture", "escalate": "scope"}}))

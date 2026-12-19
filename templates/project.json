@@ -1,5 +1,4 @@
 {
-  "format_version": 1,
   "project_id": "example-project",
   "framework_ref": "REPLACE_WITH_COMMITTED_FRAMEWORK_REVISION",
   "documents": {

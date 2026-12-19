@@ -21,8 +21,7 @@ DEFINITIONS = ["AGENTS.md", "workflows/change.md"] + ["roles/" + role + ".md" fo
 
 
 def validate_config(root, config):
-    require(isinstance(config, dict) and config.get("format_version") == 1,
-            "Unsupported project configuration format.")
+    require(isinstance(config, dict), "Project configuration must be an object.")
     slug(config.get("project_id"))
     require(isinstance(config.get("framework_ref"), str) and config["framework_ref"],
             "framework_ref must name a committed framework revision.")

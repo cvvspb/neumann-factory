@@ -223,7 +223,7 @@ def _record_result(root, framework, run, state, record):
 
 
 def _validate_verifier_report(report):
-    require(isinstance(report, dict) and report.get("format_version") == 1, "Invalid verifier format_version.")
+    require(isinstance(report, dict), "Verifier report must be an object.")
     require(report.get("verdict") in {"pass", "fail", "inconclusive"}, "Invalid verifier verdict.")
     for name in ("candidate_commit", "accepted_input_fingerprint"):
         require(isinstance(report.get(name), str) and re.fullmatch(r"[0-9a-f]{40,64}", report[name]),

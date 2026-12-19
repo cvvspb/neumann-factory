@@ -68,7 +68,7 @@ def load_run(root, run_id):
     """Load a run for reading and check that it belongs to this checkout."""
     run = local(root, ".agent/runs/" + slug(run_id))
     state = read_json(local(run, "run.json"))
-    require(state.get("format_version") == 1 and state.get("run_id") == run_id, "Invalid run record.")
+    require(isinstance(state, dict) and state.get("run_id") == run_id, "Invalid run record.")
     require(state["checkout_root"] == str(root), "Run belongs to another checkout. Start a new run there.")
     return run, state
 
@@ -182,7 +182,7 @@ class Run:
         run_id = slug(args.run or (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]))
         run = local(root, ".agent/runs/" + run_id)
         run.mkdir()
-        state = {"format_version": 1, "run_id": run_id, "project_id": config["project_id"],
+        state = {"run_id": run_id, "project_id": config["project_id"],
                  **agreement,
                  "checkout_root": str(root), "created_at": now(), "updated_at": now(),
                  "framework_revision": revision, "accepted_input_fingerprint": fingerprint,

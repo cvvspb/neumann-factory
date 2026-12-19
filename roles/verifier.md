@@ -29,7 +29,7 @@ Use project-relative paths to the accepted primary change, additional binding
 files or configured canonical documents, with optional `#anchor` references.
 Keep delivery-checklist references in `findings`. State omissions explicitly.
 
-Return JSON with `format_version: 1`, `verdict` (`pass`, `fail`, `inconclusive`),
+Return JSON with `verdict` (`pass`, `fail`, `inconclusive`),
 `candidate_commit`, `accepted_input_fingerprint`, `required_check_ids`,
 `evidence_ids` (captured check record IDs), `requirement_references`, `omissions`
 (objects with `description` and boolean `blocking`), and `findings`.

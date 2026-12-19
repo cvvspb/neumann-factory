@@ -67,7 +67,7 @@ class FactoryTests(unittest.TestCase):
         self.assignment = self.area / "assignment.md"
         self.assignment.write_text("Implement R1 in code.py; no external actions. Next: builder.\n")
         self.config_path = self.area / "config.json"
-        self.config = {"format_version": 1, "project_id": "fixture-one",
+        self.config = {"project_id": "fixture-one",
                        "framework_ref": git(self.framework, "rev-parse", "HEAD"),
                        "documents": {"requirements": ["requirements.md"]},
                        "execution_scope": {"allowed": "R1", "escalate": "scope changes"},
@@ -104,7 +104,7 @@ class FactoryTests(unittest.TestCase):
     def report(self, *, expected=0, session_args=(), **overrides):
         state = self.state()
         latest = {c["check_id"]: c for c in state["checks"]}
-        report = {"format_version": 1, "verdict": "pass", "candidate_commit": state["candidate"]["commit"],
+        report = {"verdict": "pass", "candidate_commit": state["candidate"]["commit"],
                   "accepted_input_fingerprint": state["accepted_input_fingerprint"],
                   "required_check_ids": state["required_check_ids"],
                   "evidence_ids": [latest[k]["id"] for k in state["required_check_ids"] if k in latest],
@@ -842,6 +842,18 @@ class FactoryTests(unittest.TestCase):
         self.call("init", expected=2)
         self.assertEqual((self.root / ".gitignore").read_text(), "/.agent/\n")
 
+    def test_attachment_refuses_config_without_required_checks(self):
+        second = self.area / "other"
+        make_repo(second)
+        (second / "requirements.md").write_text("Authoritative requirements.\n")
+        del self.config["checks"]
+        self.config_path.write_text(json.dumps(self.config))
+
+        refusal = self.call("init", "--config", str(self.config_path), root=second, expected=2)
+        self.assertIn("Configure at least one verification command.", refusal.stderr)
+        self.assertFalse((second / ".agent/project.json").exists())
+        self.assertFalse((second / ".gitignore").exists())
+
     def test_revision_bound_handoff_after_unrelated_commits(self):
         delta = "specs/accepted #behaviour.md"
         selected = ["proposal.md", delta, "design.md"]
@@ -959,6 +971,16 @@ class FactoryTests(unittest.TestCase):
         self.cp("--reconcile")
         self.assertTrue(all((self.directory / p).exists() for p in old_paths))
         self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+
+    def test_resume_refuses_run_record_copied_from_another_checkout(self):
+        self.start()
+        second = self.area / "other"
+        git(self.root, "worktree", "add", "--detach", str(second), "HEAD")
+        copied = second / self.directory.relative_to(self.root)
+        shutil.copytree(self.directory, copied)
+
+        refusal = self.call("resume", "--run", "risk", root=second, expected=2)
+        self.assertIn("Run belongs to another checkout.", refusal.stderr)
 
     def test_claude_refuses_changed_agreement_before_contacting_worker(self):
         delta = self.root / "scenario.md"
@@ -1699,6 +1721,20 @@ class FactoryTests(unittest.TestCase):
         self.report()
         self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
 
+    def test_delivery_uses_records_without_format_markers(self):
+        attached = json.loads((self.root / ".agent/project.json").read_text())
+        self.assertNotIn("format_version", attached)
+        self.start("--accepted-revision", git(self.root, "rev-parse", "HEAD"))
+        self.assertNotIn("format_version", self.state())
+        self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+        self.assertTrue(self.check()["eligible"])
+        self.report()
+        saved = self.state()
+        review, = saved["reports"]
+        self.assertNotIn("format_version", json.loads((self.directory / review["path"]).read_text()))
+        self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
+        self.assertNotIn("format_version", self.state())
+
     def test_unignored_byproducts_and_dirty_checks_stay_ineligible(self):
         self.change_command("from pathlib import Path; Path('byproduct').write_text('unignored')")
         self.start()
@@ -1884,7 +1920,7 @@ class FactoryTests(unittest.TestCase):
     def test_missing_report_fields_paths_and_dirty_framework_are_rejected(self):
         self.start()
         path = self.area / "bad-report.json"
-        path.write_text('{"format_version":1,"verdict":"pass"}')
+        path.write_text('{"verdict":"pass"}')
         self.cp("--report-kind", "verifier", "--report", str(path), expected=2)
         self.call("resume", "--run", "../escape", expected=2)
         helper = self.framework / "neumann-factory"
@@ -1895,6 +1931,20 @@ class FactoryTests(unittest.TestCase):
             self.check(expected=2)
         finally:
             helper.write_bytes(original)
+
+    def test_verifier_import_refuses_report_without_evidence_ids(self):
+        self.start()
+        self.assertTrue(self.check()["eligible"])
+        self.report()
+        before = self.state()
+        path = self.area / "report.json"
+        report = json.loads(path.read_text())
+        del report["evidence_ids"]
+        path.write_text(json.dumps(report))
+
+        refusal = self.cp("--report-kind", "verifier", "--report", str(path), expected=2)
+        self.assertIn("Missing/invalid verifier evidence_ids", refusal.stderr)
+        self.assertEqual(self.state(), before)
 
 
 if __name__ == "__main__":
