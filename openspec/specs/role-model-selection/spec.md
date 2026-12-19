@@ -8,18 +8,18 @@ Resolve and apply a runtime, concrete model ID and reasoning effort for each Fac
 
 ### Requirement: Resolve launch settings independently for each Factory role
 
-The Factory SHALL resolve a runtime, concrete model ID and effort per role
-in this order.
+For each role, the Factory SHALL resolve runtime, concrete model ID
+and effort in this order.
 
 1. Caller override at run start
 2. Project default in `.agent/project.json`
-3. Installation default
+3. User default in `~/.config/neumann-factory/role-defaults.json`
 4. Shipped Factory default
 
-Project and installation entries SHALL name a runtime. Inherit fields only
-from entries for the selected runtime. The caller MAY override model or effort
-independently. To switch runtime, the caller SHALL name a concrete model and
-supply any unresolved effort.
+Project and user entries SHALL name a runtime. Inherit only fields for the
+selected runtime. The caller MAY override model or effort independently.
+To switch runtimes, the caller SHALL give a concrete model ID and any
+missing effort.
 
 #### Scenario: Override the Builder model for one run
 
@@ -27,9 +27,9 @@ supply any unresolved effort.
 - **THEN** the Builder launch uses the override and the Builder's resolved effort
 - **AND** the Verifier launch uses its own project defaults
 
-#### Scenario: A project selects a different runtime from the installation
+#### Scenario: A project selects a different runtime from the user default
 
-- **WHEN** the Builder project entry selects Codex and `gpt-6-luna`, the installation entry selects Claude Code at `xhigh`, and the shipped Codex effort is `high`
+- **WHEN** the Builder project entry selects Codex and `gpt-6-luna`, the user entry selects Claude Code at `xhigh`, and the shipped Codex effort is `high`
 - **THEN** the Builder resolves to Codex with `gpt-6-luna` at `high`
 
 #### Scenario: A caller overrides only effort
@@ -39,7 +39,7 @@ supply any unresolved effort.
 
 #### Scenario: A saved role entry omits its runtime
 
-- **WHEN** a project or installation role entry sets a model or effort without naming a runtime
+- **WHEN** a project or user role entry sets a model or effort without naming a runtime
 - **THEN** resolution identifies the missing runtime before launch
 
 #### Scenario: Use different runtime defaults within one run
@@ -65,37 +65,13 @@ supply any unresolved effort.
 
 #### Scenario: A run uses values from all four layers
 
-- **WHEN** the caller overrides the Builder model, the project sets the Verifier model, the installation sets the Coordinator effort and the Designer has no higher-precedence settings
+- **WHEN** the caller overrides the Builder model, the project sets the Verifier model, the user file sets the Coordinator effort and the Designer has no higher-precedence settings
 - **THEN** those fields come from their respective layers and the Designer uses the shipped Factory entry
 
 #### Scenario: Resume a run created before role settings existed
 
 - **WHEN** the user resumes an earlier run record without saved role settings
 - **THEN** its sessions keep their existing launch behaviour
-
-### Requirement: Read installation defaults from the Factory checkout
-
-The Factory SHALL ship a complete runtime, model and effort entry per role.
-It SHALL load installation overrides from the absolute JSON path in
-`neumannFactory.roleDefaultsFile` in the Factory checkout's local Git config.
-An unset key SHALL leave the shipped defaults available.
-
-#### Scenario: A new attachment uses the shipped settings
-
-- **WHEN** a newly attached project resolves role settings without caller, project or installation overrides
-- **THEN** the Designer, Coordinator, Builder and advisory Observer each resolve to Codex with `gpt-6.2-sol` at `high` effort
-- **AND** the Verifier resolves to Claude Code with `claude-opus-5-5` at `high` effort
-
-#### Scenario: An installation customises one role
-
-- **WHEN** the installation JSON supplies only a Builder entry and the caller and project provide no overrides
-- **THEN** the Builder uses the installation entry and the remaining roles use the shipped defaults
-- **AND** removing the Git setting restores the shipped Builder entry for new runs
-
-#### Scenario: An installation file cannot be loaded
-
-- **WHEN** the configured installation JSON cannot be read or validated
-- **THEN** resolution identifies the configuration error before launch
 
 ### Requirement: Apply settings before a fresh session starts
 
@@ -177,7 +153,7 @@ change the saved launch choices. Changing one of these selections SHALL require 
 
 #### Scenario: Defaults change before a repair
 
-- **WHEN** a fresh Coordinator resumes a run and launches a Builder repair after the project or installation defaults have changed and any required reconciliation has completed
+- **WHEN** a fresh Coordinator resumes a run and launches a Builder repair after the project or user defaults have changed and any required reconciliation has completed
 - **THEN** both launches use their respective saved run selections
 - **AND** a subsequent new run resolves its choices using the current defaults
 
@@ -302,3 +278,32 @@ SHALL retain their existing role sets.
 
 - **WHEN** a caller requests Architect with `--run`
 - **THEN** the helper refuses with direct launch guidance and leaves any saved run unchanged
+
+### Requirement: Read user role defaults from the home directory
+
+The Factory SHALL ship complete role defaults and read the optional
+`~/.config/neumann-factory/role-defaults.json` for fresh role lookups and
+new runs. No Git setting or additional path selection SHALL be required.
+Once a run starts, it SHALL use its saved choices.
+
+#### Scenario: No personal file
+
+- **WHEN** the conventional file is absent and no higher layer supplies a role
+- **THEN** the Factory uses its shipped defaults without creating files
+
+#### Scenario: Share preferences across clones
+
+- **WHEN** two Factory clones resolve the same user file with no higher-priority overrides
+- **THEN** both apply the user's settings for the named roles, report the user source and inherit remaining fields from matching runtimes
+- **AND** editing or removing the file affects fresh lookups and new runs without changing saved selections
+
+#### Scenario: Invalid user file
+
+- **WHEN** the file exists but cannot be read or validated
+- **THEN** fresh resolution fails before launch with a diagnostic identifying the file
+
+#### Scenario: Isolate automated checks and delivery evaluations
+
+- **WHEN** personal preferences exist on the host
+- **THEN** contributor tests and the bundled evaluation driver use isolated settings for both lookup and startup
+- **AND** evaluation still honours explicit caller choices and frozen settings
