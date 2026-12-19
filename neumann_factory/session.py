@@ -24,13 +24,14 @@ def _capture_identity(state):
     }
 
 
-def dispatch_worker(project, run, state, assignment, args):
+def dispatch_worker(project, run, state, assignment, args, *, revalidate_review):
     """Launch the selected worker and leave its finished capture for explicit import."""
     role_name, role_settings = select_worker(state, args.role)
     instructions = read_instructions(run, state, role_name)
     prompt = _build_worker_prompt(project, run, state, role_name, instructions, assignment, args.brief_path)
     return claude.capture(project, run, role_name=role_name, role_settings=role_settings,
-                          prompt=prompt, identity=_capture_identity(state), starting_commit=state["starting_commit"])
+                          prompt=prompt, identity=_capture_identity(state), starting_commit=state["starting_commit"],
+                          candidate=state["candidate"], revalidate_review=revalidate_review)
 
 
 def _build_worker_prompt(project, run, state, role_name, instructions, assignment, brief_path):

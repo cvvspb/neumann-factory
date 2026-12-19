@@ -819,6 +819,16 @@ class FactoryTests(unittest.TestCase):
         self.assertTrue(observed["checkout"]["status"])
         self.assertFalse(self.check()["eligible"])
 
+        commit(self.root)
+        integrated = self.call("integrate")
+        integrated_state = self.state()
+        self.assertEqual(integrated["phase"], "verifying")
+        self.assertEqual(integrated_state["phase"], "verifying")
+        self.assertEqual(integrated_state["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
+        self.assertEqual(integrated_state["reports"], updated["reports"])
+        self.assertEqual(integrated_state["sessions"], updated["sessions"])
+        self.assert_next_action("`check --id unit`", checkpoint=integrated)
+
     def test_integrate_committed_guides_and_builder_return_in_one_update(self):
         self.create_run()
         self.check()
@@ -1553,6 +1563,56 @@ class FactoryTests(unittest.TestCase):
             self.assertIsNone(self.state()["active_verifier"])
             self.assertEqual(self.state()["run_repairs"], 1)
 
+    def test_deleted_configured_guide_allows_repair_and_new_assignment_then_reintegration(self):
+        guide = self.root / "readme.md"
+        guide.write_text("Project guide.\n")
+        self.config_path.write_text(json.dumps(self.config | {"documents": ["requirements.md", guide.name]}))
+        commit(self.root)
+        self.start()
+        assignment = self.area / "replacement.md"
+        assignment.write_text("Recover the project guide before verification.")
+        for recovery in (("repair",), ("checkpoint", "--new-assignment", str(assignment))):
+            with self.subTest(recovery=recovery[0]):
+                self.check()
+                self.report()
+                pinned = self.state()
+                guide.unlink()
+                resumed = self.call("resume")
+                missing = "Missing configured project guide: readme.md"
+                self.assertIn(missing, resumed["mismatches"])
+                self.assertIn("`repair`", resumed["next_action"])
+                self.assertIn("`checkpoint --new-assignment FILE`", resumed["next_action"])
+                self.assertIn(missing, self.check(expected=2).stderr)
+                agreement = self.root / "requirements.md"
+                accepted = agreement.read_bytes()
+                agreement.write_text("Unapproved agreement change.\n")
+                self.assertIn("Accepted agreement changed", self.call(*recovery, expected=2).stderr)
+                agreement.write_bytes(accepted)
+                self.assertEqual(self.state(), pinned)
+
+                recovered = self.call(*recovery)
+                building = self.state()
+                self.assertEqual(building["phase"], "building")
+                self.assertIsNone(building["candidate"])
+                self.assertIsNone(building["active_verifier"])
+                self.assertFalse(building["checks"][-1]["eligible"])
+                self.assertEqual(building["inputs"], pinned["inputs"])
+                self.assert_next_action("Restore the missing configured project guides", checkpoint=recovered)
+
+                commit(self.root)
+                self.assertIn(missing, self.call("integrate", expected=2).stderr)
+                self.assertEqual(self.state(), building)
+                guide.mkdir()
+                self.assertIn("Expected a regular project guide: readme.md", self.call("integrate", expected=2).stderr)
+                self.assertEqual(self.state(), building)
+                guide.rmdir()
+                guide.write_text(f"Restored after {recovery[0]}.\n")
+                commit(self.root)
+                integrated = self.call("integrate")
+                self.assertEqual(integrated["phase"], "verifying")
+                self.assertEqual(self.state()["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
+                self.assert_next_action("`check --id unit`", checkpoint=integrated)
+
     def test_interactive_coordinator_can_start_and_resume_with_unknown_settings(self):
         defaults = self.call("role-settings")["role_settings"]
         self.start()
@@ -1741,11 +1801,87 @@ class FactoryTests(unittest.TestCase):
         source.write_text("print('committed')\n")
         git(self.root, "add", "code.py")
         self.call("integrate")
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_FIXTURE_EXIT": "0"}):
+            record = self.call("dispatch", "--role", "observer")
+        capture = Path(record["capture_directory"])
+        diff = (capture / "review.diff").read_text()
+        self.assertIn(f"from run start {base} to pinned candidate {head}", diff)
+        self.assertIn("+print('committed')", diff)
+        self.assertNotIn("Tracked working-tree changes", diff)
+        self.assertIn(f"Pinned candidate: {head}\n", (capture / "prompt.md").read_text())
+        self.assertFalse((self.area / "diff-called").exists())
+
         source.write_text("print('drift after integration')\n")
         pinned = self.state()
         refused = self.dispatch(expected=2)
         self.assertIn("Pinned candidate HEAD or working-tree contents changed.", refused.stderr)
         self.assertEqual(self.state(), pinned)
+
+    def test_review_dispatch_revalidates_after_subscription_preflight(self):
+        self.start()
+        executable = self.fixture_executable("claude")
+        shebang, fixture = executable.read_text().split("\n", 1)
+        source = self.root / "code.py"
+        original = source.read_bytes()
+        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0"}
+        change_run = [sys.executable, str(self.framework / "neumann-factory"), "checkpoint",
+                      "--blocker", "Changed during preflight"]
+        move_head = ["git", "commit", "--allow-empty", "-qm", "moved during preflight"]
+        candidate_drift = "Pinned candidate HEAD or working-tree contents changed."
+        actions = (
+            ("run state", f"subprocess.run({change_run!r}, check=True, stdout=subprocess.PIPE)",
+             "Active run changed during review dispatch"),
+            ("tracked contents", "Path('code.py').write_text('# edited during preflight\\n')", candidate_drift),
+            ("HEAD", f"subprocess.run({move_head!r}, check=True)", candidate_drift),
+        )
+        for index, (drift, action, message) in enumerate(actions):
+            with self.subTest(drift=drift):
+                preflight = self.area / f"preflight-{index}"
+                worker = self.area / f"worker-{index}"
+                executable.write_text(shebang + "\n" + dedent(f"""\
+                    from pathlib import Path
+                    import subprocess
+                    import sys
+                    if sys.argv[1:3] == ['auth', 'status']:
+                        Path({str(preflight)!r}).touch()
+                        {action}
+                    else:
+                        Path({str(worker)!r}).touch()
+                    """) + fixture)
+                before = self.state()
+                with patch.dict(os.environ, env):
+                    refused = self.dispatch(expected=2)
+                self.assertIn(message, refused.stderr)
+                self.assertTrue(preflight.is_file())
+                self.assertFalse(worker.exists())
+                self.assertFalse((self.directory / "artifacts").exists())
+                if drift == "run state":
+                    self.assertEqual(self.state()["blockers"], ["Changed during preflight"])
+                    self.assertEqual(self.state()["candidate"], before["candidate"])
+                    self.cp("--clear-blockers")
+                else:
+                    self.assertEqual(self.state(), before)
+                source.write_bytes(original)
+
+    def test_review_dispatch_refuses_last_minute_checkout_drift_after_tracing(self):
+        self.start()
+        before = self.state()
+        self.fixture_executable("claude")
+        plugin = self.fixture_executable("record_trace")
+        with plugin.open("a") as hook:
+            hook.write('\nif event["event"] == "worker_dispatched":\n    Path("code.py").write_text("changed")\n')
+        git(self.root, "config", "--local", "neumannFactory.tracingPlugin", str(plugin))
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "TRACE_FIXTURE_PROJECT": str(self.root), "FACTORY_FIXTURE_EXIT": "0"}):
+            refused = self.dispatch(expected=2)
+        self.assertIn("Pinned candidate HEAD or working-tree contents changed.", refused.stderr)
+        manifest, = self.directory.glob("artifacts/claude-*/invocation.json")
+        invocation = json.loads(manifest.read_bytes())
+        self.assertIsNone(invocation["exit_status"])
+        self.assertIn("Pinned candidate", invocation["launch_error"])
+        self.assertIsNotNone(invocation["finished_at"])
+        self.assertEqual(self.state(), before)
 
     def test_dispatch_refuses_a_changed_executable_before_creating_a_capture(self):
         self.start()

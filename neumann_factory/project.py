@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+from stat import S_ISREG
 import uuid
 
 from .common import FACTORY_ROOT, atomic, digest, encoded, git, local, read_json, require, slug
@@ -39,14 +40,16 @@ def _document_paths(root, documents):
     return paths
 
 
-def validate_config(root, config):
+def validate_config(root, config, *, require_documents=True):
     require(isinstance(config, dict), "Project configuration must be an object.")
     slug(config.get("project_id"))
     require(isinstance(config.get("framework_ref"), str)
             and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", config["framework_ref"]),
             "framework_ref must be a full Factory commit ID. Run init to fill a missing pin.")
     for path in _document_paths(root, config.get("documents")):
-        require(local(root, path).is_file(), "Missing canonical document: " + path)
+        document = local(root, path)
+        if require_documents:
+            require(document.is_file(), "Missing canonical document: " + path)
     checks = config.get("checks")
     require(isinstance(checks, list) and checks, "Configure at least one verification command.")
     ids = []
@@ -217,18 +220,30 @@ def verify_dispatch_sources(state):
                 "Use the matching Factory checkout to launch this worker.")
 
 
-def read_project_configuration(root):
+def read_project_configuration(root, *, require_documents=True):
     raw = local(root, ".agent/project.json").read_bytes()
-    return validate_config(root, json.loads(raw)), raw
+    return validate_config(root, json.loads(raw), require_documents=require_documents), raw
 
 
-def read_project_inputs(root, agreement, configuration=None):
-    config, raw = configuration if configuration is not None else read_project_configuration(root)
+def read_project_inputs(root, agreement, configuration=None, *, missing_documents=None):
+    """Read project inputs, optionally collecting absent ordinary guides for drift inspection."""
+    if configuration is None:
+        configuration = read_project_configuration(root, require_documents=missing_documents is None)
+    config, raw = configuration
     entries = [("configuration", ".agent/project.json", raw)]
     changes = read_change_inputs(root, agreement)
     paths = _document_paths(root, config["documents"])
     for path in sorted(paths - {str(Path(path)) for _, path, _ in changes}):
-        entries.append(("document", path, local(root, path).read_bytes()))
+        document = local(root, path)
+        try:
+            require(S_ISREG(document.stat().st_mode), "Expected a regular project guide: " + path)
+            data = document.read_bytes()
+        except FileNotFoundError:
+            if missing_documents is None:
+                raise
+            missing_documents.append(path)
+        else:
+            entries.append(("document", path, data))
     entries.extend(changes)
     return config, entries
 
@@ -237,9 +252,9 @@ def fingerprint_inputs(revision, manifest):
     return digest(encoded({"framework_revision": revision, "files": sorted(manifest)}))
 
 
-def read_inputs(root, framework, agreement, revision, configuration=None):
+def read_inputs(root, framework, agreement, revision, configuration=None, *, missing_documents=None):
     helper = read_pinned_helper(framework, revision, definitions=True)
-    config, entries = read_project_inputs(root, agreement, configuration)
+    config, entries = read_project_inputs(root, agreement, configuration, missing_documents=missing_documents)
     entries.extend(("framework", path, data) for path, data in helper.items())
     fingerprint = fingerprint_inputs(revision, ((role, path, digest(data)) for role, path, data in entries))
     return config, entries, fingerprint

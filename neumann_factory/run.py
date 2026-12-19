@@ -25,6 +25,7 @@ UNFINISHED_CHECKS = ("Unfinished checks: confirm workers and descendants stopped
 AGREEMENT_ROLES = {"change", "binding"}
 CANDIDATE_DRIFT = "Pinned candidate HEAD or working-tree contents changed."
 DOCUMENT_DRIFT = "Project guide inputs differ from the pinned verification inputs."
+MISSING_GUIDE = "Missing configured project guide: "
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -219,7 +220,15 @@ def dispatch_session(project, args):
         require(not has_unfinished_checks(state), UNFINISHED_CHECKS)
         instance._read_checked_inputs(dispatch=True)
         assignment = _read_saved_assignment(run, state["assignments"][-1])
-    return session.dispatch_worker(project, run, state, assignment, args)
+
+    def revalidate_review():
+        with lock_checkout(project):
+            current = Run.open(project, None)
+            require(current.directory == run and current._state == state,
+                    "Active run changed during review dispatch. Inspect with resume and retry.")
+            current._read_checked_inputs(dispatch=True)
+
+    return session.dispatch_worker(project, run, state, assignment, args, revalidate_review=revalidate_review)
 
 
 def _configured_check_ids(config):
@@ -592,15 +601,16 @@ class Run:
     def _inspect_inputs(self, checkout, *, agreement=None, allow_drift=False, dispatch=False):
         state = self._state
         sources = state["inputs"]
+        missing_documents = []
         if dispatch:
             # Dispatch also works from a matching helper copied outside its Git checkout.
             verify_dispatch_sources(state)
-            config, entries = read_project_inputs(self.root, state)
+            config, entries = read_project_inputs(self.root, state, missing_documents=missing_documents)
             framework_files = [(item["role"], item["source"], item["sha256"])
                                for item in sources if item["role"] == "framework"]
         else:
             config, entries, _ = read_inputs(self.root, self.framework, agreement or state,
-                                             state["framework_revision"])
+                                             state["framework_revision"], missing_documents=missing_documents)
             framework_files = []
         manifest = [(role, path, digest(data)) for role, path, data in entries] + framework_files
         fingerprint = fingerprint_inputs(state["framework_revision"], manifest)
@@ -625,6 +635,8 @@ class Run:
                 problems.append(CANDIDATE_DRIFT)
             if protected_inputs_match and fingerprint != state["accepted_input_fingerprint"]:
                 problems.append(DOCUMENT_DRIFT)
+        if not allow_drift or agreement is not None:
+            problems.extend(MISSING_GUIDE + path for path in missing_documents)
         return entries, fingerprint, problems + self._find_artifact_problems()
 
     def _find_mismatches(self, checkout=None):
@@ -682,7 +694,10 @@ class Run:
                 session.require_current_coordinator(state)
             except Refused as error:
                 return str(error)
-            if all(problem in {CANDIDATE_DRIFT, DOCUMENT_DRIFT} for problem in mismatches):
+            if all(problem in {CANDIDATE_DRIFT, DOCUMENT_DRIFT} or problem.startswith(MISSING_GUIDE)
+                   for problem in mismatches):
+                if state["phase"] == "building":
+                    return "Restore the missing configured project guides before continuing delivery."
                 if self._repair_budget_exhausted(same_assignment=True):
                     return ("Restore the pinned candidate and guide inputs to continue verification. "
                             "The current assignment has exhausted its repair budget. Review the evidence "

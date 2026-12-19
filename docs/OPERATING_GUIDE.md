@@ -839,8 +839,10 @@ python3 "$FACTORY/neumann-factory" complete
 
 Any subsequent check clears the active verifier. If the feature checkout drifts
 while verifying, restore the pinned commit and inputs, or return to building
-through `repair` or `checkpoint --new-assignment FILE`. The shared target tip
-can move independently. Report references name accepted document paths (optional `#anchor`).
+through `repair` or `checkpoint --new-assignment FILE`. These recovery commands
+remain available if an ordinary configured guide is deleted. Restore the guide
+before integrating again. The shared target tip can move independently. Report
+references name accepted document paths (optional `#anchor`).
 Blocking omissions, fail/inconclusive verdicts and missing fields cannot pass.
 
 ## Pause, resume and repair
@@ -1053,16 +1055,18 @@ with Factory tracing off, in metadata mode and when tracing preparation
 fails. A [native LangSmith plugin](#link-a-dispatch-to-eu-langsmith) selected
 through repository settings uses the dedicated plugin startup described below.
 
-The Verifier and Observer prompts point to a local `review.diff` with
-committed changes from the run's starting commit to dispatch HEAD. For
-investigation during building it also captures tracked working-tree changes.
-The helper checks for drift from the pin before dispatch in verifying and
-uses Git's built-in diff. Read ignored evidence by its recorded path because
-searches can skip those files. Verifier can use available tools for independent
-diagnostics while preserving the candidate, acceptance criteria, run state and
-evidence. Only the Coordinator writes run state, integrates implementation
-changes and captures authoritative checks. Missing mandatory evidence blocks
-a pass. Dispatch grants no authority to publish or deploy.
+The Verifier and Observer prompts point to a local `review.diff`. In verifying,
+the prompt identifies the pinned candidate and the diff compares the run's
+starting commit with that exact commit. During building, the diff compares the
+starting commit with dispatch HEAD and includes tracked working-tree changes.
+The helper uses Git's built-in diff and rechecks the selected run and any pin
+after subscription preflight and before launch. Read ignored evidence by its
+recorded path because searches can skip those files. The Verifier can use
+available tools for independent diagnostics while preserving the candidate,
+acceptance criteria, run state and evidence. Only the Coordinator writes run
+state, integrates implementation changes and captures authoritative checks.
+Missing mandatory evidence blocks a pass. Dispatch grants no authority to
+publish or deploy.
 
 Each fresh dispatch prints its `capture_directory` under
 `.agent/runs/<run-id>/artifacts/claude-<session-id>/`. It writes raw stdout and

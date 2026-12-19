@@ -302,26 +302,32 @@ def _build_worker_command(role_settings, session_id):
     return command
 
 
-def _review_diff(project, starting_commit):
+def _review_diff(project, starting_commit, candidate_commit):
     require(isinstance(starting_commit, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", starting_commit),
             "Invalid starting commit for the review diff.")
-    head = git(project, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
     diff = ("--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv",
             "--no-color", "--submodule=short", "--ignore-submodules=none")
+    if candidate_commit is not None:
+        heading = f"Committed changes from run start {starting_commit} to pinned candidate {candidate_commit}\n\n"
+        committed = git(project, *diff, starting_commit, candidate_commit, "--").stdout
+        return heading.encode() + committed
+    head = git(project, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
     committed = git(project, *diff, starting_commit, head, "--").stdout
     working_tree = git(project, *diff, head, "--").stdout
     return (f"Committed changes from run start {starting_commit} to dispatch HEAD {head}\n\n".encode()
             + committed + b"\nTracked working-tree changes relative to dispatch HEAD\n\n" + working_tree)
 
 
-def _run_worker(project, command, env, prompt, directory, record):
+def _run_worker(project, command, env, prompt, directory, record, *, revalidate=None):
     """Always record elapsed time, including interrupted and failed launches."""
     started = time.monotonic()
     try:
+        if revalidate is not None:
+            revalidate()
         with (directory / record["stdout"]).open("xb") as out, (directory / record["stderr"]).open("xb") as err:
             result = subprocess.run(command, cwd=project, env=env, input=prompt, stdout=out, stderr=err)
         record["exit_status"] = result.returncode
-    except OSError as error:
+    except (OSError, Refused) as error:
         record["launch_error"] = str(error)
         raise
     except KeyboardInterrupt:
@@ -343,7 +349,8 @@ def _record_role_observations(directory, record, description):
               file=sys.stderr)
 
 
-def capture(project, run, *, role_name, role_settings, prompt, identity, starting_commit):
+def capture(project, run, *, role_name, role_settings, prompt, identity, starting_commit, candidate,
+            revalidate_review):
     """Execute a prepared dispatch, save its capture and return the CLI exit code."""
     plugin = tracing_plugin(project, run)
     session_id = str(uuid.uuid4())
@@ -361,7 +368,12 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
         description += f" with model {role_settings['model']} and effort {role_settings['effort']}"
     _require_subscription(project, env, description)
     command = _build_worker_command(role_settings, session_id)
-    review_diff = _review_diff(project, starting_commit) if role_name in REVIEW_ROLES else None
+    is_review = role_name in REVIEW_ROLES
+    candidate_commit = candidate["commit"] if candidate is not None else None
+    review_diff = None
+    if is_review:
+        revalidate_review()
+        review_diff = _review_diff(project, starting_commit, candidate_commit)
 
     directory.parent.mkdir(exist_ok=True)
     directory.mkdir()
@@ -391,6 +403,8 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
         review_path = directory / "review.diff"
         atomic(review_path, review_diff)
         prompt = f"Git changes captured at dispatch: {review_path}\n\n".encode() + prompt
+        if candidate_commit is not None:
+            prompt = f"Pinned candidate: {candidate_commit}\n".encode() + prompt
     atomic(directory / record["prompt"], prompt)
     trace_env = None
     if plugin == "langsmith":
@@ -411,7 +425,8 @@ def capture(project, run, *, role_name, role_settings, prompt, identity, startin
         if plugin:
             notify_worker(project, plugin, directory, record, "worker_dispatched", trace_env)
         try:
-            _run_worker(project, command, env, prompt, directory, record)
+            _run_worker(project, command, env, prompt, directory, record,
+                        revalidate=revalidate_review if is_review else None)
         finally:
             if role_settings:
                 _record_role_observations(directory, record, description)
