@@ -1,5 +1,6 @@
 """Read the project, its Git candidate and the selected Factory revision."""
 import hashlib
+from io import BytesIO
 import json
 import math
 import os
@@ -184,19 +185,25 @@ def select_framework_revision(framework, config):
     return revision
 
 
-def read_pinned_helper(framework, revision):
-    """Compare the entire executing helper with Git and reuse those bytes for snapshots."""
+def read_pinned_helper(framework, revision, *, definitions=False):
+    """Read the fixed Factory paths in one Git batch for each checkout observation."""
     require(re.fullmatch(r"[0-9a-f]{40,64}", revision), "Pin framework_ref to a full commit using init.")
     git(framework, "rev-parse", "--verify", revision + "^{commit}")
+    paths = (*HELPER_SOURCES, *DEFINITIONS) if definitions else HELPER_SOURCES
+    request = "".join(f"{revision}:{path}\n" for path in paths).encode()
+    stream = BytesIO(git(framework, "cat-file", "--batch", stdin=request).stdout)
     sources = {}
+    for path in paths:
+        header = stream.readline().split()
+        require(len(header) == 3 and header[1] == b"blob", f"Missing Factory source at {revision}: {path}")
+        sources[path] = stream.read(int(header[2]))
+        require(stream.read(1) == b"\n", f"Incomplete Factory source at {revision}: {path}")
     for path in HELPER_SOURCES:
-        data = git(framework, "show", revision + ":" + path).stdout
         detail = "" if path == "neumann-factory" else f" ({path})"
-        require(local(FACTORY_ROOT, path).read_bytes() == data,
+        require(local(FACTORY_ROOT, path).read_bytes() == sources[path],
                 f"Helper differs from selected Factory revision {revision}{detail}. In the Factory checkout, run "
                 f"'git worktree add --detach /path/to/factory-at-revision {revision}' and invoke that "
                 "worktree's neumann-factory with the same project and run arguments.")
-        sources[path] = data
     return sources
 
 
@@ -217,7 +224,7 @@ def read_project_configuration(root):
 
 def read_inputs(root, framework, agreement, revision, configuration=None):
     config, raw = configuration if configuration is not None else read_project_configuration(root)
-    helper = read_pinned_helper(framework, revision)
+    helper = read_pinned_helper(framework, revision, definitions=True)
     entries = [("configuration", ".agent/project.json", raw)]
     changes = read_change_inputs(root, agreement)
     paths = _document_paths(root, config["documents"])
@@ -225,8 +232,6 @@ def read_inputs(root, framework, agreement, revision, configuration=None):
         entries.append(("document", path, local(root, path).read_bytes()))
     entries.extend(changes)
     entries.extend(("framework", path, data) for path, data in helper.items())
-    for path in DEFINITIONS:
-        entries.append(("framework", path, git(framework, "show", revision + ":" + path).stdout))
     manifest = sorted([role, path, digest(data)] for role, path, data in entries)
     fingerprint = digest(encoded({"framework_revision": revision, "files": manifest}))
     return config, entries, fingerprint

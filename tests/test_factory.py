@@ -1054,6 +1054,24 @@ class FactoryTests(unittest.TestCase):
         self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
         self.assertTrue(self.check()["eligible"])
 
+    def test_pinned_factory_inputs_use_exact_blob_bytes_and_require_every_source(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        path = "roles/builder.md"
+        definition = self.framework / path
+        data = b"Role instructions\r\n01234567 blob 10\nno final newline"
+        definition.write_bytes(data)
+        commit(self.framework)
+        git(self.framework, "config", "--local", VERSION_POLICY_KEY, "latest")
+        self.create_run()
+        item, = (item for item in self.state()["inputs"] if item["role"] == "framework" and item["source"] == path)
+        self.assertEqual((self.directory / item["path"]).read_bytes(), data)
+        self.call("cancel")
+        definition.unlink()
+        commit(self.framework)
+        refused = self.call(*self.start_args(), expected=2)
+        self.assertIn(path, refused.stderr)
+        self.assertEqual(list(self.runs.glob("*/run.json")), [self.directory / "run.json"])
+
     def test_latest_fresh_selection_and_snapshot_read_committed_main(self):
         target = self.area / "unattached"
         make_repo(target)

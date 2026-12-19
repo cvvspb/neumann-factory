@@ -77,8 +77,8 @@ def local(root, relative):
     return cursor
 
 
-def git(root, *args, ok=True):
-    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+def git(root, *args, ok=True, stdin=None):
+    result = subprocess.run(["git", "-C", str(root), *args], input=stdin, capture_output=True)
     if ok:
         require(result.returncode == 0, result.stderr.decode(errors="replace").strip())
     return result
