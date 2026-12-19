@@ -7,7 +7,7 @@ import uuid
 
 from . import session
 from .common import Refused, atomic, digest, intact, local, now, read_json, require, stop_group
-from .project import read_candidate, read_inputs
+from .project import effective_check, read_candidate, read_inputs
 
 OUTPUT_SUFFIXES = (".stdout", ".stderr")
 
@@ -90,7 +90,7 @@ class Evidence:
         run, state = self.directory, self._state
         definitions = {c["id"]: c for c in state["config"]["checks"]}
         require(check_id in definitions, "Unknown configured check: " + check_id)
-        definition = definitions[check_id]
+        definition = effective_check(definitions[check_id])
         identity = "check-" + uuid.uuid4().hex[:12]
         paths = ["artifacts/" + identity + suffix for suffix in OUTPUT_SUFFIXES]
         record = {"id": identity, "check_id": check_id, "command": definition["argv"],

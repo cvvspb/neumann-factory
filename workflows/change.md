@@ -39,9 +39,14 @@ mandatory, block the dependent step and continue independent work.
    before `start`. Preserve the primary checkout's branch and local work. The
    accepted project revision records the agreement and can precede the base.
    Resolve any discrepancy if no suitable base or matching checkout is available.
-   Attach project config in the feature worktree if needed, with document
-   references and named argument-array checks with finite timeouts. Commit the
-   attachment separately from unrelated work. Use a clean fixture when unrelated
+   To attach a project, write `.agent/project.json` in the feature worktree
+   with a flat `documents` list of project-relative files and a `checks` list
+   of objects with unique `id` and argument array `argv`. Include at least one
+   document and one check. The helper includes root `AGENTS.md` automatically.
+   Checks default to the project root and 300 seconds. Override `cwd` and
+   `timeout_seconds` per check as needed. Run `python3 "$FACTORY/neumann-factory" init`
+   there to fill missing identity fields and ignore `.agent/runs/`. Commit
+   the attachment separately from unrelated work. Use a clean fixture when unrelated
    work prevents an honest committed candidate. Start and resume from inside
    the feature worktree or pass `--project` with its root before the command.
 2. `start` a run with the primary `--change`, assignment, exclusions and next

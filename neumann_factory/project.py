@@ -20,74 +20,101 @@ HELPER_SOURCES = ("neumann-factory", *PACKAGE_SOURCES)
 DEFINITIONS = ["AGENTS.md", "workflows/change.md"] + ["roles/" + role + ".md" for role in RUN_ROLES]
 
 
+def effective_check(check):
+    """Use the same defaults for validation, execution and captured evidence."""
+    return {"cwd": ".", "timeout_seconds": 300, **check}
+
+
+def _document_paths(root, documents):
+    require(isinstance(documents, list) and documents,
+            "documents must be a nonempty list of project-relative file paths.")
+    paths = set()
+    for path in documents:
+        require(isinstance(path, str) and Path(path).parts and Path(path).parts[0] not in {".agent", ".git"},
+                "Canonical documents must be files outside .agent/ and .git/.")
+        paths.add(str(Path(path)))
+    if local(root, "AGENTS.md").exists():
+        paths.add("AGENTS.md")
+    return paths
+
+
 def validate_config(root, config):
     require(isinstance(config, dict), "Project configuration must be an object.")
     slug(config.get("project_id"))
-    require(isinstance(config.get("framework_ref"), str) and config["framework_ref"],
-            "framework_ref must name a committed framework revision.")
-    docs = config.get("documents")
-    require(isinstance(docs, dict) and docs.get("requirements"), "Reference authoritative requirements.")
-    for paths in docs.values():
-        require(isinstance(paths, list), "Document groups must be arrays of relative file paths.")
-        for path in paths:
-            require(isinstance(path, str) and Path(path).parts and Path(path).parts[0] != ".agent",
-                    "Canonical documents must live outside .agent/.")
-            require(local(root, path).is_file(), "Missing canonical document: " + path)
+    require(isinstance(config.get("framework_ref"), str)
+            and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", config["framework_ref"]),
+            "framework_ref must be a full Factory commit ID. Run init to fill a missing pin.")
+    for path in _document_paths(root, config.get("documents")):
+        require(local(root, path).is_file(), "Missing canonical document: " + path)
     checks = config.get("checks")
     require(isinstance(checks, list) and checks, "Configure at least one verification command.")
     ids = []
     for check in checks:
         require(isinstance(check, dict), "Each check must be an object.")
+        check = effective_check(check)
         ids.append(slug(check.get("id")))
         argv = check.get("argv")
-        require(isinstance(argv, list) and argv and all(isinstance(x, str) and x for x in argv),
+        require(isinstance(argv, list) and argv and all(isinstance(x, str) and x and "\0" not in x for x in argv),
                 "Checks need nonempty argument arrays; shell strings are unsupported.")
-        require(isinstance(check.get("cwd"), str) and local(root, check["cwd"]).is_dir(),
+        require(isinstance(check["cwd"], str) and local(root, check["cwd"]).is_dir(),
                 "Each check needs an existing project-relative cwd.")
-        timeout = check.get("timeout_seconds")
+        timeout = check["timeout_seconds"]
         require(type(timeout) in (float, int) and math.isfinite(timeout) and timeout > 0,
                 "Each check needs a positive finite timeout_seconds.")
     require(len(ids) == len(set(ids)), "Duplicate check IDs.")
-    require(isinstance(config.get("execution_scope"), dict) and
-            all(config["execution_scope"].get(k) for k in ("allowed", "escalate")),
-            "execution_scope must define allowed work and escalation rules or references.")
     limit = config.get("repair_limit", 2)
     require(type(limit) is int and 0 <= limit <= MAX_RUN_REPAIRS, "repair_limit must be 0–4.")
     validate_entries(config.get("roles", {}), ".agent/project.json", require_runtime=True)
     return config
 
 
-def verify_run_storage(root):
-    require(git(root, "check-ignore", "-q", "--no-index", ".agent/runs/probe", ok=False).returncode == 0,
-            "Add the exact /.agent/runs/ ignore rule before using execution records.")
+def _check_attachment_storage(root):
+    runs = local(root, ".agent/runs")
+    require(not runs.exists() or runs.is_dir(), ".agent/runs must be a directory.")
     require(git(root, "check-ignore", "-q", "--no-index", ".agent/project.json", ok=False).returncode == 1,
             ".agent/project.json must remain trackable; narrow broad ignore rules explicitly.")
-    require(not git(root, "ls-files", "--", ".agent/runs/").stdout,
+    require(not git(root, "ls-files", "--", ".agent/runs").stdout,
             "Execution files are already tracked. Resolve this explicitly; no files were untracked.")
 
 
-def initialize(args, root, framework):
+def verify_run_storage(root):
+    _check_attachment_storage(root)
+    require(git(root, "check-ignore", "-q", "--no-index", ".agent/runs/probe", ok=False).returncode == 0,
+            "Add the exact /.agent/runs/ ignore rule before using execution records.")
+
+
+def _repository_id(root):
+    # Git lists the main worktree first, even from a linked worktree.
+    listing = git(root, "worktree", "list", "--porcelain", "-z").stdout
+    primary = listing.split(b"\0", 1)[0].removeprefix(b"worktree ")
+    name = Path(os.fsdecode(primary)).name
+    identifier = re.sub(r"[^a-zA-Z0-9_-]+", "-", name).lstrip("-_")[:80]
+    return identifier or "project-" + digest(os.fsencode(name))[:12]
+
+
+def initialize(root, framework):
     target = local(root, ".agent/project.json")
-    source = Path(args.config) if args.config else target
-    require(source.is_file(), "Provide --config with your document references and checks.")
-    config = validate_config(root, read_json(source))
-    ref = args.ref or config["framework_ref"]
-    revision = git(framework, "rev-parse", "--verify", ref + "^{commit}").stdout.decode().strip()
-    config["framework_ref"] = revision
-    if target.exists():
-        require(read_json(target) == config, "Existing .agent/project.json differs; preserved unchanged.")
+    require(target.is_file(), "Create .agent/project.json with documents and checks before running init.")
+    config = read_json(target)
+    require(isinstance(config, dict), "Project configuration must be an object.")
+    missing = {}
+    if "project_id" not in config:
+        missing["project_id"] = _repository_id(root)
+    if "framework_ref" not in config:
+        missing["framework_ref"] = select_framework_revision(framework, config)
+    config.update(missing)
+    validate_config(root, config)
+    revision = config["framework_ref"]
+    require(git(framework, "cat-file", "-t", revision, ok=False).stdout == b"commit\n",
+            f"framework_ref is not a commit in the Factory checkout: {revision}")
+    _check_attachment_storage(root)
     ignore = local(root, ".gitignore")
     before = ignore.read_bytes() if ignore.exists() else b""
-    require(git(root, "check-ignore", "-q", "--no-index", ".agent/project.json", ok=False).returncode == 1,
-            "Existing ignore rules hide .agent/project.json; narrow them explicitly before attaching.")
-    require(not git(root, "ls-files", "--", ".agent/runs/").stdout,
-            "Execution storage contains tracked files; resolve explicitly before attaching.")
-    local(root, ".agent/runs")
     if b"/.agent/runs/" not in before.splitlines():
         atomic(ignore, before + (b"\n" if before and not before.endswith(b"\n") else b"") + b"/.agent/runs/\n")
-    if not target.exists():
-        atomic(target, json.dumps(config, indent=2).encode() + b"\n")
     verify_run_storage(root)
+    if missing:
+        atomic(target, json.dumps(config, indent=2).encode() + b"\n")
     return {"project_id": config["project_id"], "framework_revision": revision, "config": str(target)}
 
 
@@ -188,12 +215,11 @@ def read_inputs(root, framework, agreement, revision, configuration=None):
     config, raw = configuration if configuration is not None else read_project_configuration(root)
     helper = read_pinned_helper(framework, revision)
     entries = [("configuration", ".agent/project.json", raw)]
-    paths = {p for group in config["documents"].values() for p in group}
-    if local(root, "AGENTS.md").exists():
-        paths.add("AGENTS.md")
-    for path in sorted(paths):
+    changes = read_change_inputs(root, agreement)
+    paths = _document_paths(root, config["documents"])
+    for path in sorted(paths - {str(Path(path)) for _, path, _ in changes}):
         entries.append(("document", path, local(root, path).read_bytes()))
-    entries.extend(read_change_inputs(root, agreement))
+    entries.extend(changes)
     entries.extend(("framework", path, data) for path, data in helper.items())
     for path in DEFINITIONS:
         entries.append(("framework", path, git(framework, "show", revision + ":" + path).stdout))

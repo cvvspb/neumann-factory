@@ -63,9 +63,7 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--project", help="Target Git checkout root (default: current worktree)")
     sub = p.add_subparsers(dest="command", required=True)
-    init = sub.add_parser("init", help="Attach references and exact ignore rule without overwriting.")
-    init.add_argument("--config")
-    init.add_argument("--ref", help="Resolve and pin this framework commit instead of the template value.")
+    sub.add_parser("init", help="Attach .agent/project.json in place and ignore run storage.")
     lookup = sub.add_parser("role-settings", help="Resolve settings before launch or read saved settings for a run.")
     lookup.add_argument("--role", choices=sorted(ROLE_DEFAULTS), help="Include this role's native CLI arguments.")
     lookup.add_argument("--overrides", type=Path, help="Caller role overrides JSON.")
@@ -126,7 +124,7 @@ def parser():
 def execute_record_command(args, root):
     framework = checkout(FACTORY_ROOT)
     if args.command == "init":
-        return initialize(args, root, framework)
+        return initialize(root, framework)
     if args.command == "role-settings":
         return lookup_role_settings(args, root, framework)
     with lock_checkout(root):

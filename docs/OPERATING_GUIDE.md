@@ -316,20 +316,51 @@ and source paths that matter to the next role.
 
 ## Attach a project
 
-Set `FACTORY` to the absolute path of the Factory checkout. Copy
-`$FACTORY/templates/project.json` somewhere convenient and replace the
-project ID, document paths, checks and execution boundaries. Run the
-following command in the target Git worktree.
+In the target worktree, create `.agent/project.json` with the documents
+that govern the project and the checks that verify a change. Start from
+[the template](../templates/project.json) or adapt this example.
 
-```sh
-python3 "$FACTORY/neumann-factory" init \
-  --config /path/to/project-config.json --ref HEAD
+```json
+{
+  "documents": ["docs/requirements.md", "docs/architecture.md"],
+  "checks": [
+    {"id": "unit", "argv": ["python3", "-m", "unittest", "discover"]},
+    {"id": "lint", "argv": ["make", "lint"], "cwd": "src", "timeout_seconds": 60}
+  ]
+}
 ```
 
-`HEAD` resolves in the framework repository to a full committed revision. Existing
-configuration is never overwritten. The exact `/.agent/runs/` ignore rule is
-appended once; other entries are preserved. Config stays trackable. Commit only
-the intended `.gitignore` and `.agent/project.json` attachment changes.
+- List at least one existing file relative to the project root, outside
+  `.agent/` and `.git/`. The helper adds a root `AGENTS.md` when present and
+  snapshots each path once. Choose all other files explicitly. The accepted
+  change and assignment define the execution boundaries.
+- Give each check a unique `id` and a nonempty `argv` array. Checks run at
+  the project root with a 300-second timeout unless you set a project-relative
+  `cwd` or a positive, finite `timeout_seconds`. Check results record the
+  effective settings. Implicit defaults stay out of the project file.
+- Optional [role settings](#choose-role-settings-before-launch) override
+  installation and shipped defaults. The optional `repair_limit` allows zero
+  to four repairs per assignment and defaults to two.
+
+Set `FACTORY` to the absolute path of the Factory checkout.
+Run this command from anywhere in the target worktree.
+
+```sh
+python3 "$FACTORY/neumann-factory" init
+```
+
+`init` fills in a missing `project_id` from the main worktree's directory
+name, so linked worktrees share the same ID. It pins a missing `framework_ref`
+to the full Factory HEAD commit, or to local `main` under the
+[latest policy](#follow-the-latest-local-factory-main). You can supply a
+stable project ID and a full Factory commit ID yourself. Repeating `init`
+preserves both even after the Factory advances.
+
+The helper adds the exact `/.agent/runs/` rule once and preserves other
+ignore entries. If Git hides the configuration or already tracks run files,
+resolve that before retrying. Review and commit the intended `.gitignore`
+and `.agent/project.json` changes. Keep historical run records intact and
+use [the matching helper](#use-a-matching-factory-helper) for those runs.
 
 Read [the workflow](../workflows/change.md) and [review decisions](REVIEW.md).
 The [baseline plan](IMPLEMENTATION_PLAN.md) retains the accepted scope and

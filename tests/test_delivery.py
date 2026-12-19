@@ -445,13 +445,12 @@ else:
                                       "model": "gpt-6.2-sol"}), flush=True)
                 else:
                     helper = [sys.executable, str(root / "factory/neumann-factory"), "--project", str(workspace)]
-                    config = root / "scratch/config.json"
-                    config.write_text(json.dumps({"project_id": "fixture",
-                        "framework_ref": "HEAD", "documents": {"requirements": ["accepted.md"]},
-                        "checks": [{"id": "public", "argv": ["true"], "cwd": ".", "timeout_seconds": 3}],
-                        "execution_scope": {"allowed": "fixture", "escalate": "scope"}}))
-                    assert not (workspace / ".agent/project.json").exists()
-                    subprocess.run([*helper, "init", "--config", str(config)], check=True)
+                    config = workspace / ".agent/project.json"
+                    assert not config.exists()
+                    config.parent.mkdir(exist_ok=True)
+                    config.write_text(json.dumps({"documents": ["accepted.md"],
+                        "checks": [{"id": "public", "argv": ["true"]}]}))
+                    subprocess.run([*helper, "init"], check=True)
                     assignment = root / "scratch/assignment.md"
                     assignment.write_text("fixture assignment")
                     subprocess.run([*helper, "start", "--run", "fixture", "--change", "accepted.md",
@@ -490,6 +489,8 @@ else:
         selection = resources.read_json(folder / "test-command/role-selection.json")
         state = resources.read_json(self.repo / ".agent/runs/fixture/run.json")
         metadata = resources.read_json(folder / "result.json")
+        self.assertEqual(state["config"]["framework_ref"], revision)
+        self.assertEqual(state["config"]["checks"], [{"id": "public", "argv": ["true"]}])
         self.assertEqual(state["role_settings"], selection["role_settings"])
         self.assertEqual({item["source"] for item in state["inputs"] if item["role"] == "framework"},
                          set(delivery.FACTORY_FILES))
