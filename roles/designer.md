@@ -52,10 +52,11 @@ skill and continue the interview using this role. If the role or assignment
 explicitly requires a procedure, block that step and continue independent work.
 
 If existing behaviour answers the question, demonstrate it on the user's case.
-For a failed check, show how to use `resume --run <run-id>` with their run ID,
-open the returned `handoff` path and find the failed check under “Captured
-checks”. Ask whether this answers their question. If they confirm, close the
-conversation there, without a proposal, implementation handoff or new run.
+For a failed check, show how to run `resume` in the active worktree or
+`resume --run <run-id>` for an earlier run. Open the returned `handoff` path
+and find the failed check under “Captured checks”. Ask whether this answers
+their question. If they confirm, close the conversation there, without a
+proposal, implementation handoff or new run.
 
 Once the remaining problem and one concrete success example are clear, draft
 the smallest useful change, even if a secondary choice is open. In a Git

@@ -22,8 +22,7 @@ if __name__ == "__main__":
 
 from neumann_factory.claude import worker_observation
 from neumann_factory.common import Refused, atomic, encoded, git, local, read_json, require, slug
-from neumann_factory.project import verify_run_storage
-from neumann_factory.run import TERMINAL, load_run
+from neumann_factory.run import TERMINAL
 from neumann_factory.tracing import tracing_plugin
 
 EU_LANGSMITH_API = "https://eu.api.smith.langchain.com"
@@ -169,7 +168,21 @@ def link_factory_trace(directory, receipt, dispatch, runs):
     })
 
 
+def validate_dispatch(directory, record):
+    """Confirm worker identity before either submitting a trace or trusting a saved receipt."""
+    before, after = [json.loads(line) for line in local(directory, "events.jsonl").read_bytes().splitlines()]
+    identity = ("project_root", "project_id", "run_id", "assignment_id", "attempt", "assignment_sha256",
+                "dispatch_id", "claude_session_id", "worker_role", "coordinator_chat_id", "coordinator_turn_id")
+    for event, kind, when in ((before, "worker_dispatched", record["started_at"]),
+                              (after, "worker_outcome", record["finished_at"])):
+        require(isinstance(event, dict) and event["event"] == kind and event["timestamp"] == when
+                and all(event.get(key) == record.get(key) for key in identity),
+                "The dispatch events do not match the invocation record.")
+    require(after["exit_status"] == record["exit_status"], "The recorded exit status differs.")
+
+
 def publish_eu_trace(args, directory, record, observation):
+    validate_dispatch(directory, record)
     receipt_path = local(directory, "langsmith.json")
     receipt = {
         "api_url": EU_LANGSMITH_API, "project": args.langsmith_eu_project,
@@ -179,21 +192,15 @@ def publish_eu_trace(args, directory, record, observation):
     enrich_existing = False
     if receipt_path.is_file():
         previous = read_json(receipt_path)
+        require(isinstance(previous, dict) and previous.get("trace_id") == record["dispatch_id"]
+                and previous.get("claude_session_id") == record["claude_session_id"],
+                "The trace receipt belongs to a different dispatch.")
         if previous.get("status") == "submitted" and all(previous.get(k) == v for k, v in receipt.items()):
             if previous.get("activity_spans_version") == 1:
                 return previous
             enrich_existing = True
 
     try:
-        before, after = [json.loads(line) for line in local(directory, "events.jsonl").read_bytes().splitlines()]
-        for event, kind, when in ((before, "worker_dispatched", record["started_at"]),
-                                  (after, "worker_outcome", record["finished_at"])):
-            require(event["event"] == kind and event["timestamp"] == when
-                    and all(event.get(key) == record[key] for key in (
-                        "project_id", "run_id", "assignment_id", "attempt", "dispatch_id",
-                        "claude_session_id", "coordinator_chat_id", "worker_role", "coordinator_turn_id",
-                    ) if key in record), "The dispatch events do not match the invocation record.")
-        require(after["exit_status"] == record["exit_status"], "The recorded exit status differs.")
         runs = langsmith_runs({**observation, "langsmith_native_plugin": record.get("langsmith_native_plugin")},
                              args.langsmith_eu_project)
         if enrich_existing:
@@ -335,15 +342,14 @@ def worker_children(rows, record, parent, project_id, standalone_url):
     return copies
 
 
-def nest_dispatch(project, run, session):
-    directory = local(run, "artifacts/claude-" + str(session))
-    record = read_json(local(directory, "invocation.json"))
+def nest_dispatch(project, run, directory, record):
+    validate_dispatch(directory, record)
     receipt = read_json(local(directory, "langsmith.json"))
     path = local(directory, "codex-nesting.json")
     require(
-        record["project_root"] == str(project) and record["run_id"] == run.name
-        and record["claude_session_id"] == str(session) and record.get("langsmith_native_plugin")
+        record.get("langsmith_native_plugin")
         and record.get("coordinator_trace_id") and receipt["status"] == "submitted"
+        and receipt["claude_session_id"] == record["claude_session_id"]
         and receipt["trace_id"] == record["dispatch_id"] and receipt["api_url"] == EU_LANGSMITH_API,
         "The capture is not eligible for coordinator nesting.",
     )
@@ -382,8 +388,12 @@ def nest_dispatch(project, run, session):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
-        if path.is_file() and read_json(path).get("status") == "submitted":
-            return 0
+        if path.is_file():
+            previous = read_json(path)
+            require(isinstance(previous, dict) and all(previous.get(k) == v for k, v in traces.items()),
+                    "The nesting receipt belongs to a different dispatch.")
+            if previous.get("status") == "submitted":
+                return 0
         save("pending")
         deadline = time.monotonic() + 3600
         delay = 2
@@ -425,7 +435,7 @@ def queue_nesting(directory, record, receipt):
     try:
         subprocess.Popen(
             [sys.executable, str(FACTORY / "neumann-factory"), "--project", record["project_root"], "launch",
-             "--run", record["run_id"], "--nest-dispatch", record["claude_session_id"]],
+             "--nest-dispatch", record["claude_session_id"]],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, cwd=directory,
         )
@@ -433,18 +443,7 @@ def queue_nesting(directory, record, receipt):
         print("Could not start Codex trace nesting.", file=sys.stderr)
 
 
-def publish_saved_capture(project, args):
-    run, state = load_run(project, args.run)
-    session_id = str(args.publish_session)
-    directory = local(run, "artifacts/claude-" + session_id)
-    record = read_json(local(directory, "invocation.json"))
-    require(
-        record["project_root"] == str(project) and record["project_id"] == state["project_id"]
-        and record["run_id"] == state["run_id"] and record["claude_session_id"] == session_id,
-        "The capture belongs to a different project, run or session.",
-    )
-    verify_run_storage(project)
-    git(project, "check-ignore", "-q", "--no-index", str(directory.relative_to(project)) + "/")
+def publish_saved_capture(directory, record, args):
     observation = worker_observation(directory, record, "worker_outcome")
     receipt = publish_eu_trace(args, directory, record, observation)
     queue_nesting(directory, record, receipt)

@@ -210,10 +210,10 @@ class FactoryTests(unittest.TestCase):
         self.cp("--phase", "verifying")
 
     def cp(self, *extra, expected=0):
-        return self.call("checkpoint", "--run", self.run_id, "--reason", "Explicit risk-test decision", *extra, expected=expected)
+        return self.call("checkpoint", "--reason", "Explicit risk-test decision", *extra, expected=expected)
 
     def check(self, expected=0, identity="unit"):
-        return self.call("check", "--run", self.run_id, "--id", identity, expected=expected)
+        return self.call("check", "--id", identity, expected=expected)
 
     def report(self, *, expected=0, session_args=(), **overrides):
         state = self.state()
@@ -420,7 +420,10 @@ class FactoryTests(unittest.TestCase):
         nested = linked / "src"
         nested.mkdir()
         (nested / "task.md").write_text("Build R1 from this worktree.")
-        linked_run = self.invoke("start", "--change", "requirements.md", "--assignment", "task.md", cwd=nested)
+        start_linked = ("start", "--change", "requirements.md", "--assignment", "task.md")
+        earlier = self.invoke(*start_linked, cwd=nested)["run_id"]
+        self.invoke("checkpoint", "--phase", "cancelled", "--reason", "Replacing earlier run", cwd=nested)
+        linked_run = self.invoke(*start_linked, cwd=nested)
         state = json.loads((linked / ".agent/runs" / linked_run["run_id"] / "run.json").read_bytes())
         self.assertEqual(state["checkout_root"], str(linked.resolve()))
         self.assertEqual(state["framework_revision"], self.config["framework_ref"])
@@ -428,10 +431,85 @@ class FactoryTests(unittest.TestCase):
         self.assertNotIn("change_id", state)
         self.assertEqual(list(self.runs.glob("*/")), [])
 
+        self.create_run()
+        self.cp("--phase", "cancelled")
         self.start()
-        self.assertEqual(self.invoke("resume", "--run", linked_run["run_id"], cwd=linked)["phase"], "building")
-        self.assertEqual(self.invoke("--project", str(self.root), "resume", "--run", self.run_id,
-                                     cwd=nested)["phase"], "verifying")
+        self.invoke("checkpoint", "--phase", "blocked", "--reason", "Waiting in linked worktree", cwd=nested)
+        self.assertEqual(self.invoke("resume", cwd=linked)["run_id"], linked_run["run_id"])
+        self.assertEqual(self.invoke("resume", cwd=linked)["phase"], "blocked")
+        self.assertEqual(self.invoke("resume", "--run", earlier, cwd=linked)["phase"], "cancelled")
+        self.assertEqual(self.invoke("--project", str(self.root), "resume", cwd=nested)["run_id"], self.run_id)
+        self.assertEqual(self.state()["phase"], "verifying")
+
+    def test_active_commands_reject_removed_run_flags(self):
+        self.create_run()
+        for command, args in (("launch", ("--local-only",)), ("checkpoint", ("--reason", "fixture")),
+                              ("check", ("--id", "unit")), ("complete", ())):
+            with self.subTest(command=command):
+                refused = self.call(command, *args, "--run", self.run_id, expected=2)
+                self.assertIn("unrecognized arguments: --run", refused.stderr)
+        for flag in ("--r", "--ru", "--run"):
+            with self.subTest(flag=flag):
+                refused = self.call("checkpoint", "--reason", "fixture", flag, self.run_id, expected=2)
+                self.assertIn("unrecognized arguments: " + flag, refused.stderr)
+
+    def test_active_commands_refuse_zero_or_multiple_runs(self):
+        commands = (("resume",), ("check", "--id", "unit"), ("launch", "--local-only"),
+                    ("checkpoint", "--reason", "fixture"), ("complete",))
+        for args in commands:
+            self.assertIn("No active run", self.call(*args, expected=2).stderr)
+        self.start()
+        self.check()
+        self.report()
+        self.call("complete")
+        completed = self.run_id
+        self.create_run()
+        self.cp("--phase", "cancelled")
+        cancelled = self.run_id
+        for args in commands:
+            self.assertIn("No active run", self.call(*args, expected=2).stderr)
+        for run_id, phase in ((completed, "complete"), (cancelled, "cancelled")):
+            self.assertEqual(self.call("resume", "--run", run_id)["phase"], phase)
+            self.assertEqual(self.call("role-settings", "--run", run_id)["role_settings"], self.state()["role_settings"])
+        self.start()
+        other = self.runs / "other"
+        other.mkdir()
+        (other / "run.json").write_text(json.dumps(self.state() | {"run_id": other.name, "phase": "blocked"}))
+        for args in commands:
+            before = (self.directory / "run.json").read_bytes()
+            self.assertIn("Multiple active runs", self.call(*args, expected=2).stderr)
+            self.assertEqual((self.directory / "run.json").read_bytes(), before)
+        self.assertEqual(self.call("resume", "--run", self.run_id)["phase"], "verifying")
+
+    def test_active_selection_refuses_unsafe_or_incomplete_records(self):
+        self.start()
+        active = self.directory / "run.json"
+        before = active.read_bytes()
+        sibling = self.runs / "sibling"
+        sibling.symlink_to(self.directory, target_is_directory=True)
+        self.assertIn("Symlink", self.dispatch("--local-only", expected=2).stderr)
+        sibling.unlink()
+        sibling.mkdir()
+        record = sibling / "run.json"
+        self.assertIn("run record", self.call("resume", expected=2).stderr)
+        record.symlink_to(active)
+        self.assertIn("Symlink", self.call("resume", expected=2).stderr)
+        record.unlink()
+        record.write_text("{")
+        self.assertIn("Invalid run record", self.check(expected=2).stderr)
+        previous = self.state() | {"run_id": sibling.name, "phase": "complete"}
+        for field, value in (("run_id", self.run_id), ("checkout_root", str(self.area)),
+                             ("phase", "unknown"), ("assignments", []), ("checks", [None]), ("sessions", [None])):
+            with self.subTest(field=field):
+                record.write_text(json.dumps(previous | {field: value}))
+                self.assertIn(str(record), self.cp("--next", "Should not be saved", expected=2).stderr)
+        self.assertEqual((self.directory / "run.json").read_bytes(), before)
+        self.assertFalse((self.directory / "artifacts").exists())
+        self.assertEqual(self.call("resume", "--run", self.run_id)["run_id"], self.run_id)
+        git(self.root, "add", "--force", str(record))
+        for args in (("resume", "--run", self.run_id), ("role-settings", "--run", self.run_id),
+                     ("launch", "--local-only")):
+            self.assertIn("Execution files are already tracked", self.call(*args, expected=2).stderr)
 
     def test_project_refuses_missing_checkout_and_explicit_subdirectory(self):
         self.invoke("init", cwd=self.area, expected=2)
@@ -494,7 +572,7 @@ class FactoryTests(unittest.TestCase):
                 refused = self.cp(*options, expected=2)
                 self.assertIn("unrecognized arguments: --required", refused.stderr)
                 self.assertEqual(saved_files(), before)
-        refused = self.call("checkpoint", "--run", self.run_id, "--reconcile", expected=2)
+        refused = self.call("checkpoint", "--reconcile", expected=2)
         self.assertIn("--reason", refused.stderr)
         self.assertEqual(saved_files(), before)
 
@@ -527,9 +605,9 @@ class FactoryTests(unittest.TestCase):
         initial = Path(started["handoff"]).read_bytes()
         self.assertIn(b"Dispatch the Builder directly", initial)
         self.assertIn(b"Use the Codex host or CLI", initial)
-        self.assertIn(f"resume --run {self.run_id}".encode(), initial)
+        self.assertIn(b"run `resume`", initial)
         self.assertNotIn(b"checkpoint --phase building", initial)
-        resumed = self.call("resume", "--run", self.run_id)
+        resumed = self.call("resume")
         self.assertEqual(resumed["run_id"], started["run_id"])
         self.assertEqual(resumed["phase"], "building")
         self.assertEqual(resumed["handoff"], started["handoff"])
@@ -559,7 +637,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(updated["next_action"], "Review Builder brief before dispatch")
         self.assertTrue(self.check()["eligible"])
         self.assertIn("Completion requires the verifying phase.",
-                      self.call("complete", "--run", self.run_id, expected=2).stderr)
+                      self.call("complete", expected=2).stderr)
 
     def test_start_again_uses_a_distinct_run_id_for_the_same_change(self):
         self.create_run()
@@ -814,7 +892,7 @@ class FactoryTests(unittest.TestCase):
         commit(self.root)
         drift = "Accepted documents/configuration/framework inputs changed."
         self.assertIn(drift, self.call("resume", "--run", self.run_id)["mismatches"])
-        self.assertIn(drift, self.call("complete", "--run", self.run_id, expected=2).stderr)
+        self.assertIn(drift, self.call("complete", expected=2).stderr)
         self.cp("--reconcile", "--phase", "verifying")
         state = self.state()
         self.assertEqual(state["framework_revision"], original)
@@ -827,7 +905,7 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual((self.directory / entry["path"]).read_bytes(), expected)
         self.assertTrue(self.check()["eligible"])
         self.report()
-        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_standalone_overrides_are_independent_of_each_other_and_delivery(self):
         self.role_file({
@@ -1035,6 +1113,37 @@ class FactoryTests(unittest.TestCase):
                 separate, = self.state()["sessions"]
                 self.assertEqual((separate["session_id"], separate["thread_id"]), (root_session, second))
 
+    def test_delayed_coordinator_commands_require_explicit_takeover(self):
+        first, second, root = [str(uuid.uuid4()) for _ in range(3)]
+        for identity in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+            with self.subTest(identity=identity):
+                common = {"CODEX_SESSION_ID": root} if identity == "CODEX_THREAD_ID" else {}
+                with patch.dict(os.environ, common | {identity: first}):
+                    self.start()
+                    self.cp("--phase", "cancelled")
+                with patch.dict(os.environ, common | {identity: second}):
+                    self.start()
+                state_file = self.directory / "run.json"
+                before = state_file.read_bytes()
+                with patch.dict(os.environ, common | {identity: first}):
+                    for command in (("launch", "--local-only"), ("checkpoint", "--reason", "Delayed"),
+                                    ("checkpoint", "--reason", "Delayed cancellation", "--phase", "cancelled"),
+                                    ("check", "--id", "unit"), ("complete",)):
+                        refused = self.call(*command, expected=2)
+                        self.assertIn("different Coordinator", refused.stderr)
+                        self.assertIn("checkpoint --session-role coordinator", refused.stderr)
+                    self.assertEqual(state_file.read_bytes(), before)
+                    self.assertFalse((self.directory / "artifacts").exists())
+                    self.assertEqual(self.call("resume")["run_id"], self.run_id)
+                    self.cp("--session-role", "coordinator")
+                    session = self.state()["sessions"][-1]
+                    field = "thread_id" if identity == "CODEX_THREAD_ID" else "session_id"
+                    self.assertEqual(session[field], first)
+                    self.check()
+                with patch.dict(os.environ, common | {identity: second}):
+                    self.assertIn("different Coordinator", self.check(expected=2).stderr)
+                self.cp("--phase", "cancelled")
+
     def test_interactive_coordinator_can_start_and_resume_with_unknown_settings(self):
         defaults = self.call("role-settings")["role_settings"]
         self.start()
@@ -1049,7 +1158,7 @@ class FactoryTests(unittest.TestCase):
             self.assertFalse(session["mismatches"])
         self.check()
         self.report()
-        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_interactive_coordinator_differences_do_not_change_choices_or_block_delivery(self):
         override = self.role_file({"builder": {"effort": "low"}})
@@ -1078,7 +1187,7 @@ class FactoryTests(unittest.TestCase):
         self.cp("--next", "Capture checks")
         self.check()
         self.report(session_args=("--session-role", "verifier", "--session-id", "verified"))
-        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+        self.assertEqual(self.call("complete")["phase"], "complete")
         self.assertEqual(self.state()["role_settings"], selection["role_settings"])
 
     def test_coordinator_launch_failure_still_blocks_progress(self):
@@ -1090,9 +1199,9 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("saved model unavailable", json.loads(failure.stdout)["session_problem"])
         self.assertIn("saved model unavailable", self.cp(expected=2).stderr)
         self.assertIn("saved model unavailable", self.check(expected=2).stderr)
-        self.assertIn("saved model unavailable", self.call("complete", "--run", self.run_id, expected=2).stderr)
+        self.assertIn("saved model unavailable", self.call("complete", expected=2).stderr)
         self.cp("--session-role", "coordinator", "--session-id", "retry", "--phase", "verifying", "--clear-blockers")
-        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_dispatched_coordinator_capture_still_requires_saved_settings(self):
         settings = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
@@ -1159,7 +1268,7 @@ class FactoryTests(unittest.TestCase):
         self.fixture_executable("claude")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_FIXTURE_EXIT": "0", "FACTORY_EXPECT_READ_PERMISSIONS": "1"}):
-            record = self.invoke("launch", "--run", self.run_id, "--local-only", "--brief", brief.name,
+            record = self.invoke("launch", "--local-only", "--brief", brief.name,
                                  "--tools", "Read", "--allowed-tools", "Read", cwd=nested)
         capture = Path(record["capture_directory"])
         self.assertEqual(capture.parent, self.directory.resolve() / "artifacts")
@@ -1168,15 +1277,14 @@ class FactoryTests(unittest.TestCase):
         dispatch = json.loads((capture / record["events"]).read_text().splitlines()[0])
         self.assertEqual(dispatch["launcher_cwd"], str(nested.resolve()))
 
-    def test_launch_uses_saved_settings_while_the_coordinator_holds_the_checkout_lock(self):
+    def test_launch_uses_saved_settings_without_changing_run_state(self):
         settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
         self.start(*self.start_settings({"verifier": settings}))
         before = (self.directory / "run.json").read_bytes()
         self.fixture_executable("claude")
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0",
                "FACTORY_EXPECTED_MODEL": settings["model"], "FACTORY_EXPECTED_EFFORT": settings["effort"]}
-        with (self.directory.parent / ".coordinator.lock").open("a") as lock, patch.dict(os.environ, env):
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with patch.dict(os.environ, env):
             record = json.loads(self.dispatch("--local-only", expected=0).stdout)
         self.assertEqual(record["worker_role"], "verifier")
         self.assertEqual(record["requested"], settings)
@@ -1270,7 +1378,7 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(second["observed"], second["requested"] | {"effort": "unknown"})
             self.assertNotEqual(second["claude_session_id"], first["claude_session_id"])
             self.report(session_args=("--session-capture", str(Path(second["capture_directory"]) / "invocation.json")))
-            self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+            self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_separate_verifier_report_binds_to_the_producing_session_after_mismatch(self):
         self.start()
@@ -1305,7 +1413,7 @@ class FactoryTests(unittest.TestCase):
         result, = saved["reports"]
         self.assertEqual(saved["active_verifier"], result["id"])
         self.assertEqual(saved["sessions"][result["session_index"]]["session_id"], "retry")
-        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_attachment_is_idempotent_and_isolated(self):
         before = {p: (self.root / p).read_bytes() for p in ("requirements.md", "AGENTS.md", ".gitignore", ".agent/project.json")}
@@ -1416,7 +1524,7 @@ class FactoryTests(unittest.TestCase):
         self.report(requirement_references=["docs/policy.md", "AGENTS.md"])
         policy.write_text("Changed.\n")
         self.assertIn("Accepted documents/configuration/framework inputs changed.",
-                      self.call("complete", "--run", self.run_id, expected=2).stderr)
+                      self.call("complete", expected=2).stderr)
 
     def test_attachment_rejects_invalid_documents_checks_and_overrides_before_start(self):
         (self.root / "link").symlink_to(self.assignment)
@@ -1515,10 +1623,10 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.state()["accepted_revision"], accepted)
         self.check()
         self.report(requirement_references=["tasks.md"])
-        self.assertIn("accepted canonical inputs", self.call("complete", "--run", self.run_id, expected=2).stderr)
+        self.assertIn("accepted canonical inputs", self.call("complete", expected=2).stderr)
         self.cp("--phase", "verifying")
         self.report(requirement_references=[name + "#R1" for name in selected])
-        self.call("complete", "--run", self.run_id)
+        self.call("complete")
 
     def test_refuses_different_or_missing_selected_files_before_start(self):
         scenario = self.root / "scenarios.md"
@@ -1554,7 +1662,7 @@ class FactoryTests(unittest.TestCase):
         commit(self.root)
         revised = git(self.root, "rev-parse", "HEAD")
         self.assertIn(scenario.name, " ".join(self.call("resume", "--run", self.run_id)["mismatches"]))
-        self.assertIn(scenario.name, self.call("complete", "--run", self.run_id, expected=2).stderr)
+        self.assertIn(scenario.name, self.call("complete", expected=2).stderr)
         self.assertIn(scenario.name, self.cp("--reconcile", expected=2).stderr)
         self.cp("--accepted-revision", revised, expected=2)
         self.assertEqual(self.state()["accepted_revision"], original)
@@ -1571,13 +1679,13 @@ class FactoryTests(unittest.TestCase):
         self.assertIsNone(current["active_verifier"])
         self.assertFalse(current["checks"][0]["eligible"])
         self.report(requirement_references=[scenario.name], evidence_ids=[old_check])
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.call("complete", expected=2)
         self.cp("--phase", "verifying")
         self.check()
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.call("complete", expected=2)
         self.cp("--phase", "verifying")
         self.report(requirement_references=[scenario.name + "#new-example"])
-        self.call("complete", "--run", self.run_id)
+        self.call("complete")
 
     def test_resume_is_read_only_and_reconstructs_after_restart(self):
         self.start()
@@ -1669,7 +1777,7 @@ class FactoryTests(unittest.TestCase):
 
     def dispatch(self, *args, expected, helper=None, cwd=None, env=None):
         process = subprocess.run([sys.executable, str(helper or self.framework / "neumann-factory"),
-                                  "--project", str(self.root), "launch", "--run", self.run_id, *args],
+                                  "--project", str(self.root), "launch", *args],
                                  cwd=cwd, env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(process.returncode, expected, process.stdout + process.stderr)
         return process
@@ -1685,7 +1793,7 @@ class FactoryTests(unittest.TestCase):
         started = self.create_run(*self.start_settings(roles), "--accepted-revision", "HEAD",
                                   changes=("requirements.md", "AGENTS.md"))
         handoff = Path(started["handoff"]).read_text()
-        self.assertIn(f"launch --run {self.run_id} --role builder", handoff)
+        self.assertIn("launch --role builder", handoff)
         self.assertNotIn("checkpoint --phase building", handoff)
         self.fixture_executable("claude")
         # Launch from just the CLI and package, without a Factory checkout or live roles.
@@ -1749,6 +1857,27 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("Pinned role has changed: roles/verifier.md", result.stderr)
         self.assertFalse((self.directory / "artifacts").exists())
 
+    def test_dispatch_selects_under_lock_and_releases_it_before_worker(self):
+        self.start()
+        executable = self.fixture_executable("claude")
+        body = executable.read_text()
+        shebang, fixture = body.split("\n", 1)
+        executable.write_text(shebang + "\n" + dedent("""\
+            import fcntl
+            from pathlib import Path
+            with Path(".agent/runs/.coordinator.lock").open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            """) + fixture)
+        lock_path = self.runs / ".coordinator.lock"
+        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "FACTORY_FIXTURE_EXIT": "0"}):
+            with lock_path.open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertIn("Another helper is active", self.dispatch("--local-only", expected=2).stderr)
+                self.assertFalse((self.directory / "artifacts").exists())
+            result = json.loads(self.dispatch("--local-only", expected=0).stdout)
+        self.assertEqual(result["run_id"], self.run_id)
+
     def test_claude_capture_links_dispatch_and_outcome_to_the_saved_assignment(self):
         original_chat = "00000000-0000-4000-8000-000000000031"
         resumed_chat = "00000000-0000-4000-8000-000000000032"
@@ -1756,6 +1885,9 @@ class FactoryTests(unittest.TestCase):
         with patch.dict(os.environ, {"CODEX_THREAD_ID": original_chat}):
             self.start()
         self.assertEqual(self.state()["sessions"][0]["thread_id"], original_chat)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": resumed_chat}):
+            self.call("resume")
+            self.cp("--session-role", "coordinator")
         home = self.area / "codex"
         rollout = home / "sessions/2026/12/19" / f"rollout-test-{resumed_chat}.jsonl"
         rollout.parent.mkdir(parents=True)
@@ -1852,11 +1984,15 @@ class FactoryTests(unittest.TestCase):
                     self.assertEqual(summary["langsmith"]["status"], "submitted")
                     publish = [*export_args, "--publish-session", worker["id"]]
                     retry_env = {**env, "CODEX_THREAD_ID": original_chat}
+                    published_manifest = manifest
                     capture_bytes = manifest.read_bytes()
                     event_bytes = events_path.read_bytes()
                     with patch.dict(os.environ, retry_env):
-                        retry = self.invoke("launch", "--run", self.run_id, *publish, cwd=directory)
+                        retry = self.invoke("launch", *publish, cwd=directory)
                     self.assertEqual(retry["langsmith"], summary["langsmith"])
+                    manifest.write_text(json.dumps({**json.loads(capture_bytes), "worker_role": "builder"}))
+                    self.assertIn("dispatch events", self.dispatch(*publish, env=retry_env, expected=2).stderr)
+                    manifest.write_bytes(capture_bytes)
                     receipt_path = directory / "langsmith.json"
                     legacy = dict(summary["langsmith"])
                     del legacy["activity_spans_version"]
@@ -1874,10 +2010,20 @@ class FactoryTests(unittest.TestCase):
                     self.assertFalse((directory / "langsmith.json").exists())
         self.assertEqual(len(dispatch_ids), 2)
         self.assertEqual(state_file.read_bytes(), before)
+        self.cp("--phase", "cancelled")
+        self.start()
+        replacement = (self.directory / "run.json").read_bytes()
+        uploaded_path.unlink()
+        self.dispatch(*publish, expected=0, env=retry_env)
+        self.assertEqual(json.loads(uploaded_path.read_bytes())["post"], [model, tool])
+        self.assertEqual(published_manifest.read_bytes(), capture_bytes)
+        self.assertEqual((self.directory / "run.json").read_bytes(), replacement)
 
     def test_background_nesting_retries_through_the_factory_launch_command(self):
         self.start()
-        self.cp("--phase", "blocked", "--blocker", "Awaiting review")
+        self.check()
+        self.report()
+        self.call("complete")
         adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
         session = "00000000-0000-4000-8000-000000000010"
         chat = "00000000-0000-4000-8000-000000000011"
@@ -1886,6 +2032,9 @@ class FactoryTests(unittest.TestCase):
         dispatch = "00000000-0000-4000-8000-000000000014"
         parent = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"langsmith-codex:{chat}:{turn}:0"))
         record = {"project_root": str(self.root.resolve()), "run_id": self.run_id,
+                  "project_id": self.state()["project_id"], "finished_at": self.state()["updated_at"],
+                  "assignment_id": 1, "attempt": 1, "exit_status": 0,
+                  "assignment_sha256": self.state()["assignments"][0]["sha256"],
                   "claude_session_id": session, "coordinator_trace_id": parent, "dispatch_id": dispatch,
                   "coordinator_chat_id": chat, "coordinator_turn_id": turn,
                   "worker_role": "verifier", "langsmith_native_plugin": True,
@@ -1895,7 +2044,7 @@ class FactoryTests(unittest.TestCase):
             adapter["queue_nesting"](directory, record, {"status": "submitted"})
         command, = spawn.call_args.args
         self.assertEqual(command, [sys.executable, str(SOURCE / "neumann-factory"), "--project", str(self.root.resolve()),
-                                   "launch", "--run", self.run_id, "--nest-dispatch", session])
+                                   "launch", "--nest-dispatch", session])
 
         git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
         directory.mkdir(parents=True)
@@ -1903,18 +2052,50 @@ class FactoryTests(unittest.TestCase):
         manifest.write_text(json.dumps(record))
         (directory / "langsmith.json").write_text(json.dumps({
             "status": "submitted", "trace_id": dispatch, "api_url": adapter["EU_LANGSMITH_API"],
+            "claude_session_id": session,
         }))
+        (directory / "events.jsonl").write_text("".join(
+            json.dumps({**record, "event": kind, "timestamp": record[when]}) + "\n"
+            for kind, when in (("worker_dispatched", "started_at"), ("worker_outcome", "finished_at"))
+        ))
         receipt = directory / "codex-nesting.json"
         receipt.write_text(json.dumps({
             "status": "submitted", "coordinator_trace_id": parent, "worker_trace_id": dispatch,
         }))
         capture_bytes, receipt_bytes = manifest.read_bytes(), receipt.read_bytes()
+        self.start()
+        self.cp("--phase", "cancelled")
+        self.start()
+        replacement = (self.directory / "run.json").read_bytes()
         with patch.dict(os.environ, {"CODEX_THREAD_ID": current_chat}):
             result = self.dispatch("--nest-dispatch", session, expected=0)
         self.assertEqual(result.stdout, "")
         self.assertEqual(manifest.read_bytes(), capture_bytes)
         self.assertEqual(receipt.read_bytes(), receipt_bytes)
-        self.assertEqual(list(directory.parent.iterdir()), [directory])
+        self.assertEqual(list(directory.parent.glob("claude-*")), [directory])
+        receipt.write_text(json.dumps({"status": "submitted", "worker_trace_id": str(uuid.uuid4()),
+                                       "coordinator_trace_id": parent}))
+        self.assertIn("different dispatch", self.dispatch("--nest-dispatch", session, expected=2).stderr)
+        receipt.write_bytes(receipt_bytes)
+        self.assertEqual((self.directory / "run.json").read_bytes(), replacement)
+        manifest.write_text(json.dumps(record | {"worker_role": "builder"}))
+        self.assertIn("dispatch events", self.dispatch("--nest-dispatch", session, expected=2).stderr)
+        self.assertEqual(receipt.read_bytes(), receipt_bytes)
+        manifest.write_bytes(capture_bytes)
+        self.assertIn("No saved capture", self.dispatch("--nest-dispatch", str(uuid.uuid4()), expected=2).stderr)
+        duplicate = self.directory / "artifacts" / directory.name
+        duplicate.mkdir(parents=True)
+        (duplicate / manifest.name).write_bytes(capture_bytes)
+        self.assertIn("Multiple saved captures", self.dispatch("--nest-dispatch", session, expected=2).stderr)
+        (duplicate / manifest.name).unlink()
+        duplicate.rmdir()
+        for field, value in (("run_id", self.run_id), ("project_root", str(self.area)),
+                             ("project_id", "foreign-project"), ("claude_session_id", str(uuid.uuid4())),
+                             ("finished_at", None)):
+            with self.subTest(field=field):
+                manifest.write_text(json.dumps(record | {field: value}))
+                self.assertIn("match the original", self.dispatch("--nest-dispatch", session, expected=2).stderr)
+                self.assertEqual(receipt.read_bytes(), receipt_bytes)
 
     def test_nesting_binds_the_active_full_desktop_turn(self):
         from neumann_factory.claude import coordinator_context
@@ -2190,14 +2371,14 @@ class FactoryTests(unittest.TestCase):
             self.assertIn("exit status 23", failure.stderr)
             self.report()
             with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "run_checkpoint"}):
-                blocked = self.call("complete", "--run", self.run_id, expected=2)
+                blocked = self.call("complete", expected=2)
             self.assertIn("Missing required checks", blocked.stderr)
             self.assertIn("exit status 23", blocked.stderr)
             self.cp("--phase", "verifying", "--clear-blockers")
             self.assertTrue(self.check()["eligible"])
             self.report()
             with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "run_completed"}):
-                self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+                self.assertEqual(self.call("complete")["phase"], "complete")
         time.sleep(1)
         self.assertFalse((self.area / "escaped-callback").exists())
 
@@ -2227,7 +2408,7 @@ class FactoryTests(unittest.TestCase):
             self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
             self.assertTrue(self.check()["eligible"])
             self.report()
-            self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+            self.assertEqual(self.call("complete")["phase"], "complete")
         self.assertEqual(receipt.read_text(), "old receipt")
         self.assertFalse((self.area / "sent").exists())
 
@@ -2281,7 +2462,7 @@ class FactoryTests(unittest.TestCase):
         shutil.copytree(plugin, override)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_NATIVE_PLUGIN": str(override.resolve()), "FACTORY_FIXTURE_EXIT": "0"}):
-            explicit = self.invoke("launch", "--run", self.run_id, "--langsmith-native-plugin", "native", cwd=nested)
+            explicit = self.invoke("launch", "--langsmith-native-plugin", "native", cwd=nested)
         self.assertTrue(explicit["langsmith_native_plugin"])
 
     def test_one_active_run_cancellation_and_no_fake_complete_transition(self):
@@ -2306,17 +2487,16 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(check["required_check_ids"], initial["required_check_ids"])
 
     def assert_completion_refused(self, reason):
-        refusal = self.call("complete", "--run", self.run_id, expected=2)
+        refusal = self.call("complete", expected=2)
         self.assertEqual(refusal.stdout, "")
         self.assertEqual(refusal.stderr, "Refused: " + reason + "\n")
 
     def start_toggleable_evidence_check(self):
         # Change the command's outcome without touching its configuration or the candidate.
-        failure_flag = Path(".agent/runs/fail-unit")
-        self.change_command("from pathlib import Path; "
-                            f"raise SystemExit(7 if Path({str(failure_flag)!r}).exists() else 0)")
+        self.change_command("from pathlib import Path; run, = Path('.agent/runs').glob('*/run.json'); "
+                            "raise SystemExit(7 if run.with_name('fail-unit').exists() else 0)")
         self.start()
-        return self.root / failure_flag
+        return self.directory / "fail-unit"
 
     def test_evidence_validation_completes_with_latest_eligible_results(self):
         self.add_second_check()
@@ -2331,7 +2511,7 @@ class FactoryTests(unittest.TestCase):
         self.report(evidence_ids=[second["id"], latest["id"]])
         report_id = self.state()["active_verifier"]
         self.assertIsNotNone(report_id)
-        completed = self.call("complete", "--run", self.run_id)
+        completed = self.call("complete")
         self.assertEqual(completed["phase"], "complete")
         self.assertEqual(completed["candidate_commit"], initial["candidate"]["commit"])
         self.assertEqual(completed["verifier_report"], report_id)
@@ -2426,7 +2606,7 @@ class FactoryTests(unittest.TestCase):
         self.assertTrue(latest["eligible"])
         self.assertIsNone(self.state()["active_verifier"])
         self.report(evidence_ids=[latest["id"]])
-        completed = self.call("complete", "--run", self.run_id)
+        completed = self.call("complete")
         state = self.state()
         self.assertEqual(completed["verifier_report"], state["active_verifier"])
         self.assertNotEqual(completed["verifier_report"], failed_report)
@@ -2444,7 +2624,7 @@ class FactoryTests(unittest.TestCase):
         self.assertNotIn("binding_files", self.state())
         self.assertTrue(self.check()["eligible"])
         self.report()
-        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_delivery_uses_records_without_format_markers(self):
         attached = json.loads((self.root / ".agent/project.json").read_text())
@@ -2459,7 +2639,7 @@ class FactoryTests(unittest.TestCase):
         saved = self.state()
         review, = saved["reports"]
         self.assertNotIn("format_version", json.loads((self.directory / review["path"]).read_text()))
-        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+        self.assertEqual(self.call("complete")["phase"], "complete")
         self.assertNotIn("format_version", self.state())
 
     def test_unignored_byproducts_and_dirty_checks_stay_ineligible(self):
@@ -2481,24 +2661,24 @@ class FactoryTests(unittest.TestCase):
         (self.root / "unrelated").unlink()
         self.cp("--reconcile")
         self.report()
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.call("complete", expected=2)
 
     def test_failed_missing_inconclusive_and_blocking_omissions(self):
         self.change_command("raise SystemExit(7)")
         self.start()
         self.check(expected=1)
         self.report()
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.call("complete", expected=2)
         self.assertEqual(self.state()["checks"][-1]["exit_status"], 7)
         self.change_command("print('now passes')")
         self.cp("--reconcile", "--phase", "verifying")
         self.report(evidence_ids=[])
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.call("complete", expected=2)
         self.cp("--phase", "verifying")
         self.check()
         for report in ({"verdict": "inconclusive"}, {"omissions": [{"description": "R1 unchecked", "blocking": True}]}):
             self.report(**report)
-            self.call("complete", "--run", self.run_id, expected=2)
+            self.call("complete", expected=2)
             self.cp("--phase", "verifying")
 
     def test_new_candidate_requires_new_checks_and_report(self):
@@ -2507,15 +2687,15 @@ class FactoryTests(unittest.TestCase):
         self.report()
         (self.root / "code.py").write_text("print('new candidate')\n")
         commit(self.root)
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.call("complete", expected=2)
         self.cp("--reconcile", "--phase", "verifying")
         self.assertEqual(self.state()["checks"][0]["id"], old)
         self.report()
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.call("complete", expected=2)
         self.cp("--phase", "verifying")
         self.check()
         self.report()
-        self.call("complete", "--run", self.run_id)
+        self.call("complete")
 
     def test_input_configuration_output_and_report_tampering(self):
         self.start()
@@ -2526,7 +2706,7 @@ class FactoryTests(unittest.TestCase):
             data = path.read_bytes()
             path.write_bytes(data + b"\n")
             self.assertTrue(self.call("resume", "--run", self.run_id)["mismatches"])
-            self.call("complete", "--run", self.run_id, expected=2)
+            self.call("complete", expected=2)
             path.write_bytes(data)
             self.cp("--phase", "verifying")
         state = self.state()
@@ -2534,7 +2714,7 @@ class FactoryTests(unittest.TestCase):
             path = self.directory / artifact["path"]
             data = path.read_bytes()
             path.write_bytes(data + b"tampered")
-            self.call("complete", "--run", self.run_id, expected=2)
+            self.call("complete", expected=2)
             path.write_bytes(data)
             self.cp("--phase", "verifying")
 
@@ -2543,7 +2723,7 @@ class FactoryTests(unittest.TestCase):
         self.check()
         self.report()
         self.check()
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.call("complete", expected=2)
         self.assertIsNone(self.state()["active_verifier"])
 
     def test_development_check_needs_all_configured_checks_and_a_matching_report(self):
@@ -2561,7 +2741,7 @@ class FactoryTests(unittest.TestCase):
         self.assert_completion_refused("Verifier required-check set differs.")
         self.cp("--phase", "verifying")
         self.report()
-        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_reconciliation_requires_fresh_evidence_for_the_full_changed_configuration(self):
         self.start()
@@ -2572,7 +2752,7 @@ class FactoryTests(unittest.TestCase):
         mismatches = self.call("resume", "--run", self.run_id)["mismatches"]
         self.assertIn("Required checks differ from current configuration.", mismatches)
         reason = "Accepted the additional project check"
-        self.call("checkpoint", "--run", self.run_id, "--reconcile", "--reason", reason)
+        self.call("checkpoint", "--reconcile", "--reason", reason)
         state = self.state()
         self.assertEqual(state["required_check_ids"], ["second", "unit"])
         self.assertNotIn("required_check_reason", state)
@@ -2589,7 +2769,7 @@ class FactoryTests(unittest.TestCase):
         self.assert_completion_refused("Missing current verifier report.")
         self.cp("--phase", "verifying")
         self.report()
-        self.assertEqual(self.call("complete", "--run", self.run_id)["phase"], "complete")
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_reconciliation_of_unchanged_inputs_preserves_fingerprint_but_invalidates_evidence(self):
         self.start()
@@ -2605,7 +2785,7 @@ class FactoryTests(unittest.TestCase):
                                             sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         self.assertEqual(old, computed)
         self.report()
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.call("complete", expected=2)
 
     def test_timeout_and_unavailable_command_never_pass(self):
         child = "import time; from pathlib import Path; time.sleep(0.5); Path('.agent/runs/leaked-child').write_text('survived')"
@@ -2616,7 +2796,7 @@ class FactoryTests(unittest.TestCase):
         time.sleep(0.6)
         self.assertFalse((self.root / ".agent/runs/leaked-child").exists())
         self.report()
-        self.call("complete", "--run", self.run_id, expected=2)
+        self.call("complete", expected=2)
         config = json.loads((self.root / ".agent/project.json").read_text())
         config["checks"][0]["argv"] = ["/nonexistent/neumann-fixture-command"]
         (self.root / ".agent/project.json").write_text(json.dumps(config))
@@ -2626,16 +2806,18 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.state()["checks"][-1]["outcome"], "unavailable")
 
     def test_real_interruption_requires_explicit_reconciliation_and_no_replay(self):
-        self.change_command("from pathlib import Path; import time; Path('.agent/runs/side-effect').write_text('once'); time.sleep(20)")
+        self.change_command("from pathlib import Path; import time; "
+                            "run, = Path('.agent/runs').glob('*/run.json'); "
+                            "run.with_name('side-effect').write_text('once'); time.sleep(20)")
         self.start()
         worker = subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root),
-                                   "check", "--run", self.run_id, "--id", "unit"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                   "check", "--id", "unit"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         child = None
         try:
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 checks = self.state()["checks"]
-                if checks and checks[-1]["pid"] and (self.root / ".agent/runs/side-effect").exists():
+                if checks and checks[-1]["pid"] and (self.directory / "side-effect").exists():
                     child = checks[-1]["pid"]
                     break
                 time.sleep(0.02)
@@ -2654,7 +2836,7 @@ class FactoryTests(unittest.TestCase):
             child = None
             self.cp("--reconcile", "--ack-stopped")
             self.assertEqual(self.state()["checks"][-1]["outcome"], "interrupted")
-            self.assertEqual((self.root / ".agent/runs/side-effect").read_text(), "once")
+            self.assertEqual((self.directory / "side-effect").read_text(), "once")
             self.assertEqual(len(self.state()["checks"]), 1)
             self.cp("--phase", "cancelled")
             replacement = self.call(*self.start_args())

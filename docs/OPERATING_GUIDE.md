@@ -270,12 +270,13 @@ Omit `--role-settings` to use the current defaults. For a one-run override,
 resolve `role-settings --role coordinator --overrides "$OVERRIDES"` and pass
 the output file to `start --role-settings` in the same chat.
 
-On return, read `resume` and record the chat with
-`checkpoint --session-role coordinator`. For example, if the runtime reports
-a model but no effort, use the following command.
+On return, run `resume` to inspect the handoff. If you are taking over from
+another chat, explicitly register through `checkpoint --session-role coordinator`
+with a reason. If the runtime reports a model but no effort, use the following
+command.
 
 ```sh
-python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
+python3 "$FACTORY/neumann-factory" checkpoint \
   --reason 'Resumed in an existing chat' --session-role coordinator \
   --runtime codex --model gpt-6-luna
 ```
@@ -481,8 +482,8 @@ a base containing the project attachment when creating a worktree for a parallel
 run. Record the base commit, accepted project commit, shared target branch,
 feature branch and worktree path.
 
-Set `PROJECT` to the feature worktree. Use the ID returned by `start` to
-build, check, verify and [pause and resume](#pause-resume-and-repair) there. Each
+Set `PROJECT` to the feature worktree. Start the run, build, check, verify
+and [pause and resume](#pause-resume-and-repair) in that worktree. Each
 worktree has its own ignored `.agent/runs/`, with separate assignments and
 evidence. For self-hosting, point `FACTORY` to a separate stable checkout of
 Neumann Factory at the run's pinned framework revision. Keep it at that revision
@@ -755,7 +756,10 @@ accepted revision, identify the path and resolve the discrepancy with the user
 before starting the run. Keep `tasks.md` as editable delivery guidance and leave
 the shared project configuration as it stands.
 
-The example saves the returned `run_id` in `RUN` for subsequent commands.
+The example saves the returned `run_id` in `RUN` for inspection and evidence.
+`launch`, `checkpoint`, `check`, `complete` and plain `resume` select the
+checkout's sole active run, including a blocked run. The helper refuses
+delivery when it cannot safely identify that run.
 The run starts in `building` with a generated history entry naming the accepted
 change. No Builder has been launched. Open the returned
 `handoff` path to review the saved assignment and dispatch the Builder directly
@@ -767,8 +771,8 @@ Coordinator identity automatically. Use `checkpoint` to record observations
 when returning to a run.
 
 Use the [host runtime](#fresh-sessions-in-the-installed-runtime) for Codex or
-[`launch --run "$RUN" --role builder`](#dispatch-a-claude-code-worker) for Claude
-Code. After an interruption, run `resume --run "$RUN"` and resolve any
+[`launch --role builder`](#dispatch-a-claude-code-worker) for Claude
+Code. After an interruption, run `resume` and resolve any
 mismatches before dispatching through either runtime. Claude Code's `launch`
 also rechecks revision-bound files before starting a new worker.
 
@@ -777,7 +781,7 @@ effective Factory revision and reads its committed definitions. The executing
 helper must match the committed helper at the run's recorded revision. The run
 keeps that revision for the rest of delivery.
 
-You can run `check --run "$RUN" --id unit` on its own during development.
+You can run `check --id unit` on its own during development.
 Completion requires eligible passing results for every configured check.
 Supply `--reason` with every `checkpoint`. If the configuration changes,
 `checkpoint --reconcile` adopts the full current list of checks and
@@ -786,12 +790,12 @@ invalidates earlier results and approval.
 After the builder returns, commit only the assignment files and record the return:
 
 ```sh
-python3 "$FACTORY/neumann-factory" resume --run "$RUN"
-python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
+python3 "$FACTORY/neumann-factory" resume
+python3 "$FACTORY/neumann-factory" checkpoint \
   --reconcile --reason 'Integrated and committed the accepted assignment' \
   --report-kind builder --report /path/to/builder-return.txt --phase verifying \
   --next 'Capture required checks, then obtain a fresh verifier'
-python3 "$FACTORY/neumann-factory" check --run "$RUN" --id unit
+python3 "$FACTORY/neumann-factory" check --id unit
 ```
 
 Repeat `check` for each remaining configured ID. Commands execute as argument
@@ -808,10 +812,10 @@ It must list the latest captured evidence ID for every required check. Import th
 original report bytes, then complete:
 
 ```sh
-python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
+python3 "$FACTORY/neumann-factory" checkpoint \
   --reason 'Fresh verifier assessed this candidate and these inputs' \
   --report-kind verifier --report /path/to/verifier.json
-python3 "$FACTORY/neumann-factory" complete --run "$RUN"
+python3 "$FACTORY/neumann-factory" complete
 ```
 
 Any subsequent check clears the active verifier. Changes to candidate, documents,
@@ -842,9 +846,9 @@ python3 "$MATCHING_FACTORY/neumann-factory" --project "$PROJECT" resume --run "$
 
 Set `MATCHING_FACTORY` to a new absolute worktree path and `FRAMEWORK_REV` to
 the required commit. For a fresh launch, use `role-settings --role coordinator`
-in place of `resume --run "$RUN"`. For a saved run, keep the same project
-checkout and run ID for subsequent checkpoints and checks. Updating local
-`main`, changing the installation policy or reconciling project inputs leaves
+in place of `resume --run "$RUN"`. Keep using the same project checkout
+for delivery. Updating local `main`, changing the installation policy or
+reconciling project inputs leaves
 the run's Factory revision and role choices fixed.
 
 ### Resume a run
@@ -854,9 +858,14 @@ Before pausing, checkpoint completed work in `--reason`, blockers via repeated
 `--session-role`, `--session-id`, `--runtime`, `--model` and `--effort`.
 Missing observations stay unknown.
 
-`resume --run ID` compares current facts and regenerates `handoff.md` without
-changing `run.json` or rerunning anything. Read the handoff, current canonical
-documents and actual checkout. Resolve reported mismatches before dispatching a
+`resume` compares current facts for the active run and regenerates `handoff.md`
+without changing `run.json` or rerunning anything. Use `resume --run ID` to
+inspect a specific run, including one that completed or was cancelled.
+If the helper identifies a different Coordinator, inspect the handoff and
+register the takeover with `checkpoint --session-role coordinator --reason ...`
+before issuing delivery commands. Delivery can proceed with unknown runtime
+identity. Read the handoff, current canonical documents and actual checkout.
+Resolve reported mismatches before dispatching a
 worker, including when returning before the first Builder dispatch. If a command
 is unfinished, confirm its process and descendants stopped before acknowledging
 it with `checkpoint --reconcile --ack-stopped --reason ...`.
@@ -867,7 +876,7 @@ If a selected file changes, agree the revision with the user, commit the revised
 files, and explicitly name their new project commit.
 
 ```sh
-python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
+python3 "$FACTORY/neumann-factory" checkpoint \
   --reconcile --accepted-revision "$REVISED_PROJECT_COMMIT" \
   --reason 'Accepted revised success example' --phase verifying
 ```
@@ -957,7 +966,7 @@ repair rules and obtain the scope decision if the old run hit its limit.
 ## Dispatch a Claude Code worker
 
 The Coordinator uses `launch` for delivery roles assigned to Claude Code.
-It requires an existing run and subscription sign-in. The command applies
+A fresh dispatch requires an active run and subscription sign-in. It applies
 the selected role's saved model and effort automatically. For roles assigned
 to Codex, use the host or native CLI as described above.
 
@@ -965,7 +974,7 @@ This example explicitly selects the Verifier and supplies a focused brief and
 read permissions.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch \
   --role verifier --brief /path/to/review.md \
   --tools Read --allowed-tools Read
 ```
@@ -1009,7 +1018,7 @@ the returned `capture_directory` and import the finished invocation from that
 directory. You can include the report flags in the same checkpoint.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint --run "$RUN" \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint \
   --reason 'Record the Verifier session' --session-capture "$CAPTURE/invocation.json"
 ```
 
@@ -1095,7 +1104,7 @@ explicitly, pass both publication options. An explicit destination uses
 metadata tracing unless it also specifies the native plugin.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch \
   --role verifier \
   --langsmith-profile "$EU_PROFILE" --langsmith-eu-project "$TRACING_PROJECT"
 ```
@@ -1124,7 +1133,7 @@ path, pass the path explicitly. A relative path starts in the directory
 where you invoke `launch`.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch \
   --role verifier --langsmith-native-plugin "$LANGSMITH_PLUGIN_DIR"
 ```
 
@@ -1158,7 +1167,7 @@ Factory progress. To retry nesting an eligible capture after the job stops,
 reuse the recorded turn and span IDs.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch \
   --nest-dispatch "$CLAUDE_SESSION_ID"
 ```
 
@@ -1166,12 +1175,14 @@ To submit a saved capture or retry a failed submission, supply the destination
 and the captured session ID.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch --run "$RUN" \
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" launch \
   --publish-session "$CLAUDE_SESSION_ID" \
   --langsmith-profile "$EU_PROFILE" --langsmith-eu-project "$TRACING_PROJECT"
 ```
 
-Both commands read the existing capture without starting another worker.
+Both commands find the unique capture by Claude session ID in the selected
+checkout, including after its original run ends or is replaced. They reuse
+the existing capture without starting another worker.
 Publication reuses its trace and session IDs. The capture's `langsmith.json`
 records the submission status separately from the worker's exit status.
 For a previously submitted summary trace, this can add observed activity spans
@@ -1197,7 +1208,8 @@ The coordinator invokes all state-changing helper commands, including checks.
 Builders and reviewers write isolated reports. The verifier inspects captured
 checks; when it needs another command, it asks the coordinator to capture it.
 Uncaptured test claims cannot satisfy completion. A checkout-wide lock serializes
-helper writes; there is one active run and one builder per checkout.
+helper writes and run selection. The helper releases it before starting a
+worker or retrying a trace. Each checkout has one active run and one Builder.
 
 The coordinator commits only assignment files. Never automatically stage, reset,
 clean or stash unrelated work. Ignored test output is allowed; unignored output

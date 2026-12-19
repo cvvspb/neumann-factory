@@ -29,7 +29,6 @@ class ChangePaths(argparse.Action):
 
 
 def add_launch_arguments(parser):
-    parser.add_argument("--run", required=True, help="Existing Factory run ID")
     parser.add_argument("--tools", default="", help="Claude built-in tools to expose (default: none)")
     parser.add_argument("--allowed-tools", action="append", help="Claude tool permission rule (repeatable)")
     parser.add_argument("--role", choices=RUN_ROLES,
@@ -40,8 +39,8 @@ def add_launch_arguments(parser):
     parser.add_argument("--langsmith-native-plugin", type=Path,
                         help="For this run, load an explicit trusted LangSmith plugin and export conversation content")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--publish-session", type=uuid.UUID, help="Publish an existing Claude capture")
-    mode.add_argument("--nest-dispatch", type=uuid.UUID, help="Retry nesting a published capture under Codex")
+    mode.add_argument("--publish-session", type=uuid.UUID, help="Publish a capture by Claude session ID")
+    mode.add_argument("--nest-dispatch", type=uuid.UUID, help="Retry Codex nesting by Claude session ID")
     mode.add_argument("--local-only", action="store_true", help="Capture this dispatch with factory tracing off")
 
 
@@ -80,9 +79,9 @@ def parser():
     begin.add_argument("--assignment", required=True, help="Nonempty Builder assignment file.")
     begin.add_argument("--role-settings", type=Path, metavar="FILE",
                        help="Resolved JSON from role-settings --role coordinator.")
-    add_launch_arguments(sub.add_parser("launch", help="Launch a Claude Code worker or retry tracing a capture."))
-    cp = sub.add_parser("checkpoint")
-    cp.add_argument("--run", required=True)
+    add_launch_arguments(sub.add_parser("launch", allow_abbrev=False,
+                                       help="Launch a Claude Code worker or retry tracing a capture."))
+    cp = sub.add_parser("checkpoint", allow_abbrev=False)
     cp.add_argument("--reason", required=True)
     cp.add_argument("--phase", choices=sorted(PHASES - {"complete"}))
     cp.add_argument("--next")
@@ -100,11 +99,10 @@ def parser():
     cp.add_argument("--report-kind", choices=["builder", "verifier", "observer"])
     cp.add_argument("--report")
     cp.add_argument("--report-session-id", metavar="ID", help="Bind a report to a recorded producing session.")
-    command = sub.add_parser("check")
-    command.add_argument("--run", required=True)
+    command = sub.add_parser("check", allow_abbrev=False)
     command.add_argument("--id", required=True)
-    sub.add_parser("resume").add_argument("--run", required=True)
-    sub.add_parser("complete").add_argument("--run", required=True)
+    sub.add_parser("resume", allow_abbrev=False).add_argument("--run", help="Inspect this run by ID.")
+    sub.add_parser("complete", allow_abbrev=False)
     cp.add_argument("--session-id", default="unknown")
     for field in ROLE_FIELDS:
         cp.add_argument("--" + field, default="unknown", help=f"Runtime-observed {field}, if available.")
@@ -120,11 +118,11 @@ def execute_record_command(args, root):
     with lock_checkout(root):
         if args.command == "start":
             return Run.create(root, framework, args)
-        run = Run.open(root, framework, args.run)
-        if args.command == "check":
-            return run.execute_check(args.id)
+        run = Run.open(root, framework, args.run if args.command == "resume" else None)
         if args.command == "resume":
             return run.refresh_handoff()
+        if args.command == "check":
+            return run.execute_check(args.id)
         with run.observe_updates() as receipt:
             if args.command == "checkpoint":
                 changes = Checkpoint(**{f.name: getattr(args, f.name) for f in fields(Checkpoint)})

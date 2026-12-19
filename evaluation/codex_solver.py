@@ -265,7 +265,8 @@ def prompt(args, checks, launch=None):
             f"using argv [\"python3\", {json.dumps(str(checks.client))}]. "
             "Commit the brief and attachment separately from delivery using the normal workflow. "
             "Use the committed brief revision as the accepted project revision for start. "
-            "Use the run_id returned by start in subsequent run commands. "
+            "Keep subsequent run commands in the same target checkout and use the pinned Factory's "
+            "command syntax. "
         )
         if launch:
             _, selection = launch

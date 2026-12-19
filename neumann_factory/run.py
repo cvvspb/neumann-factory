@@ -48,11 +48,13 @@ class Checkpoint:
 
 @contextmanager
 def lock_checkout(root):
-    """Serialise writes within one checkout for the lifetime of a CLI command."""
+    """Serialise selection and run-state writes within one checkout."""
     verify_run_storage(root)
     directory = local(root, ".agent/runs")
     directory.mkdir(parents=True, exist_ok=True)
-    with local(root, ".agent/runs/.coordinator.lock").open("a") as lock:
+    lock_path = local(directory, ".coordinator.lock")
+    require(not lock_path.exists() or lock_path.is_file(), "Invalid Coordinator lock: " + str(lock_path))
+    with lock_path.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -66,10 +68,76 @@ def lock_checkout(root):
 def load_run(root, run_id):
     """Load a run for reading and check that it belongs to this checkout."""
     run = local(root, ".agent/runs/" + slug(run_id))
-    state = read_json(local(run, "run.json"))
-    require(isinstance(state, dict) and state.get("run_id") == run_id, "Invalid run record.")
-    require(state["checkout_root"] == str(root), "Run belongs to another checkout. Start a new run there.")
+    record = local(run, "run.json")
+    require(record.is_file(), "Missing or invalid run record: " + str(record))
+    try:
+        state = read_json(record)
+    except ValueError as error:
+        raise Refused(f"Invalid run record {record}: {error}") from error
+    require(isinstance(state, dict) and state.get("run_id") == run_id, "Invalid run record: " + str(record))
+    require(state.get("checkout_root") == str(root), "Run belongs to another checkout. Inspect " + str(record))
+    phase = state.get("phase")
+    require(isinstance(phase, str) and phase in PHASES
+            and isinstance(state.get("project_id"), str) and state["project_id"]
+            and all(isinstance(state.get(key), list)
+                    and all(isinstance(item, dict) and field in item for item in state[key])
+                    for key, field in (("checks", "outcome"), ("sessions", "role"), ("assignments", "id")))
+            and state["assignments"]
+            and all(isinstance(item.get("session_id"), str) and isinstance(item.get("thread_id", "unknown"), str)
+                    and isinstance(item.get("observed", {}), dict) for item in state["sessions"]),
+            "Incomplete or invalid run record: " + str(record))
     return run, state
+
+
+def run_directories(root):
+    """Enumerate records in the selected checkout while holding its lock."""
+    for entry in sorted(local(root, ".agent/runs").iterdir()):
+        if entry.name == ".coordinator.lock":
+            continue
+        directory = local(root, ".agent/runs/" + slug(entry.name))
+        require(directory.is_dir(), "Unexpected entry in run storage: " + str(directory))
+        yield directory
+
+
+def select_active_run(root):
+    active = []
+    for directory in run_directories(root):
+        run, state = load_run(root, directory.name)
+        if state["phase"] not in TERMINAL:
+            active.append((run, state))
+        else:
+            require(not has_unfinished_checks(state),
+                    "Terminal run has unfinished checks; inspect the record and workers: " + run.name)
+    require(active, "No active run in this checkout. Use resume --run ID to inspect a saved run.")
+    require(len(active) == 1, "Multiple active runs in this checkout; inspect with resume --run ID: "
+            + ", ".join(run.name for run, _ in active))
+    return active[0]
+
+
+def find_trace_capture(root, session_id):
+    matches = []
+    for run in run_directories(root):
+        directory = local(run, "artifacts/claude-" + session_id)
+        if directory.exists():
+            matches.append((run, directory))
+    require(matches, "No saved capture for Claude session " + session_id + " in this checkout.")
+    require(len(matches) == 1, "Multiple saved captures for Claude session " + session_id + " in this checkout.")
+    run, directory = matches[0]
+    _, state = load_run(root, run.name)
+    manifest = local(directory, "invocation.json")
+    require(manifest.is_file(), "Missing or invalid capture record: " + str(manifest))
+    record = read_json(manifest)
+    require(isinstance(record, dict) and record.get("project_root") == str(root)
+            and record.get("project_id") == state["project_id"] and record.get("run_id") == state["run_id"]
+            and record.get("claude_session_id") == session_id and record.get("worker_role")
+            and record.get("finished_at"),
+            "Capture must be finished and match the original checkout, project, run and Claude worker session.")
+    require(any(record.get("assignment_id") == assignment["id"]
+                and record.get("assignment_sha256") == assignment["sha256"]
+                and type(record.get("attempt")) is int and 1 <= record["attempt"] <= assignment["attempt"]
+                for assignment in state["assignments"]),
+            "Capture does not match an assignment and attempt of the original run.")
+    return run, directory, record
 
 
 def lookup_role_settings(args, root, framework):
@@ -79,8 +147,9 @@ def lookup_role_settings(args, root, framework):
         require(args.run is None, f"Open {args.role.capitalize()} directly with role-settings --role {args.role}, "
                 "without --run.")
         roles = (args.role,)
-    if args.run:
+    if args.run is not None:
         require(args.overrides is None, "A saved run keeps its role choices; overrides require a new run.")
+        verify_run_storage(root)
         _, state = load_run(root, args.run)
         selections = state.get("role_settings")
         revision = state["framework_revision"]
@@ -95,16 +164,18 @@ def lookup_role_settings(args, root, framework):
 
 
 def launch_session(project, args):
-    """Read one run snapshot without taking the Coordinator's write lock."""
-    run, state = load_run(project, args.run)
+    """Select under the checkout lock and launch or retry after releasing it."""
     if args.nest_dispatch or args.publish_session:
-        return retry_trace(project, run, args)
-    require(state["phase"] not in TERMINAL, "Run has already ended.")
-    if state.get("accepted_revision"):
-        read_change_inputs(project, state)
-    verify_dispatch_sources(state)
-    assignment = state["assignments"][-1]
-    saved = _read_saved_assignment(run, assignment)
+        with lock_checkout(project):
+            run, directory, record = find_trace_capture(project, str(args.nest_dispatch or args.publish_session))
+        return retry_trace(project, run, directory, record, args)
+    with lock_checkout(project):
+        run, state = select_active_run(project)
+        session.require_current_coordinator(state)
+        if state.get("accepted_revision"):
+            read_change_inputs(project, state)
+        verify_dispatch_sources(state)
+        saved = _read_saved_assignment(run, state["assignments"][-1])
     return session.launch(project, run, state, saved, args)
 
 
@@ -141,23 +212,19 @@ class Run:
         self.evidence = Evidence(directory, state)
 
     @classmethod
-    def open(cls, root, framework, run_id):
-        """Load the saved state and enforce checkout ownership."""
-        return cls(root, framework, *load_run(root, run_id))
+    def open(cls, root, framework, run_id=None):
+        """Load an explicitly named run or select the checkout's active run."""
+        snapshot = select_active_run(root) if run_id is None else load_run(root, run_id)
+        return cls(root, framework, *snapshot)
 
     @classmethod
     def create(cls, root, framework, args):
         """Pin the agreement, assignment and role choices and write the initial handoff."""
-        for directory in local(root, ".agent/runs").iterdir():
-            if directory.is_dir():
-                require(not directory.is_symlink(), "Symlink in run storage: " + str(directory))
-                existing = directory / "run.json"
-                require(existing.exists(), "Unfinished run directory needs inspection: " + str(directory))
-                previous = read_json(existing)
-                require(not has_unfinished_checks(previous),
-                        "Earlier run has unfinished checks; inspect the record and workers before replacement: " + directory.name)
-                require(previous.get("phase") in TERMINAL,
-                        "Another run is active: " + directory.name)
+        for directory in run_directories(root):
+            _, previous = load_run(root, directory.name)
+            require(not has_unfinished_checks(previous),
+                    "Earlier run has unfinished checks; inspect the record and workers before replacement: " + directory.name)
+            require(previous["phase"] in TERMINAL, "Another run is active: " + directory.name)
         require(len(args.change) == 1 or args.accepted_revision,
                 "Additional binding files require --accepted-revision from the project handoff.")
         agreement = {"change": args.change[0]}
@@ -175,7 +242,7 @@ class Run:
         current = read_candidate(root)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
         builder = selections["builder"]
-        dispatch = (f"Run `launch --run {run_id} --role builder`."
+        dispatch = ("Run `launch --role builder`."
                     if builder["runtime"] == "claude-code"
                     else "Use the Codex host or CLI with the saved Builder model and effort.")
         run = local(root, ".agent/runs/" + run_id)
@@ -193,7 +260,7 @@ class Run:
                  "blockers": [], "checks": [], "reports": [],
                  "next_action": "Dispatch the Builder directly using the saved assignment and pinned Builder role. "
                                 f"{dispatch} "
-                                f"After an interruption, run `resume --run {run_id}` and resolve "
+                                "After an interruption, run `resume` and resolve "
                                 "any mismatches before dispatch.",
                  "active_verifier": None, "history": []}
         session.record_coordinator(state)
@@ -206,7 +273,8 @@ class Run:
     def commit_checkpoint(self, args: Checkpoint):
         """Apply all requested updates in order under one lock and save one checkpoint."""
         run, state = self.directory, self._state
-        require(state["phase"] not in TERMINAL, "Terminal run; use resume to inspect or start a new bounded run.")
+        if args.session_role != "coordinator":
+            session.require_current_coordinator(state)
         if args.phase != "cancelled" and args.session_role != "coordinator":
             session.require_coordinator_session(run, state)
         require(not (args.repair and args.new_assignment), "Repair and new assignment are separate checkpoints.")
@@ -297,6 +365,7 @@ class Run:
     def execute_check(self, check_id: str):
         """Check workflow preconditions before capturing a configured command."""
         run, state = self.directory, self._state
+        session.require_current_coordinator(state)
         session.require_coordinator_session(run, state)
         require(state["phase"] in {"building", "verifying"}, "Checks require building or verifying phase.")
         problems = self._find_mismatches()
@@ -317,20 +386,19 @@ class Run:
         return self.evidence.validate_for_completion()
 
     def complete_if_verified(self):
-        """Revalidate prior completion or save the first completion or blocker."""
+        """Save completion or a verification blocker for the active run."""
         state = self._state
-        require(state["phase"] in {"verifying", "complete"}, "Completion requires the verifying phase.")
+        session.require_current_coordinator(state)
+        require(state["phase"] == "verifying", "Completion requires the verifying phase.")
         try:
             report_id = self._verify_completion()
         except Refused as error:
-            if state["phase"] != "complete":
-                state.update(phase="blocked", blockers=[str(error)],
-                             next_action="Inspect the blocker; reconcile changes, capture required checks, and obtain a fresh verifier.")
-                self._save("completion-blocked", str(error))
+            state.update(phase="blocked", blockers=[str(error)],
+                         next_action="Inspect the blocker; reconcile changes, capture required checks, and obtain a fresh verifier.")
+            self._save("completion-blocked", str(error))
             raise
-        if state["phase"] != "complete":
-            state.update(phase="complete", blockers=[], next_action="Accepted result verified. Stop this bounded run.")
-            self._save("complete", "Current candidate, accepted inputs, required checks and verifier hashes agree.")
+        state.update(phase="complete", blockers=[], next_action="Accepted result verified. Stop this bounded run.")
+        self._save("complete", "Current candidate, accepted inputs, required checks and verifier hashes agree.")
         return {"run_id": state["run_id"], "phase": "complete", "candidate_commit": state["candidate"]["commit"],
                 "verifier_report": report_id}
 

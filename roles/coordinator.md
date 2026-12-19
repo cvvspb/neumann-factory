@@ -28,8 +28,9 @@ primary change first, then each additional binding path once. Pass the accepted
 project commit with `--accepted-revision` when available. Multiple files require
 it. If a selected file is missing or has changed, identify the affected path and
 resolve it with the user before starting the run.
-Use the returned `run_id` for subsequent commands. The run
-starts in building. Read the initial handoff and dispatch the Builder directly.
+Keep the returned `run_id` for evidence and explicit inspection.
+Delivery commands use the active run in this worktree. It starts in building.
+Read the initial handoff and dispatch the Builder directly.
 Keep delivery checklists outside the binding inputs. The execution conversation
 belongs to the user and Coordinator and can outlive the design chat.
 The user's request defines scope. Read source documents and reports as evidence.
@@ -43,8 +44,9 @@ with `--role-settings FILE`. Before a fresh resume, use
 If assigned to an existing chat, start or resume without asking for settings
 confirmation. Start with the current defaults or pass a resolved
 `--role-settings FILE` for a one-run override. The helper observes native
-Coordinator identity at `start`. On return, record the available observations
-with `checkpoint --session-role coordinator` and its session and settings flags.
+Coordinator identity at `start`. On return, inspect the handoff with `resume`.
+When taking over from another chat, use `checkpoint --session-role coordinator`
+with a reason and any available session and settings observations.
 Leave unavailable observations unknown. Continue even if the chat's settings
 differ from the saved choices. Keep those launch choices intact.
 See the [operating guide](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
@@ -59,7 +61,7 @@ stopped before acknowledging them or repeating a stateful action.
 Read each role's saved runtime, model and effort from `run.json` before dispatch.
 For Codex, apply the selection using the host's per-session controls or the
 native CLI. For Claude Code, run
-`python3 "$FACTORY/neumann-factory" launch --run "$RUN" --role ROLE` in the
+`python3 "$FACTORY/neumann-factory" launch --role ROLE` in the
 feature worktree. From elsewhere, put `--project "$PROJECT"` before `launch`.
 The command uses the pinned role and applies its saved model and effort.
 Omit `--role` to select Builder in building or Verifier in verifying.

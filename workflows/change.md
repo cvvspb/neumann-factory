@@ -66,14 +66,15 @@ mandatory, block the dependent step and continue independent work.
    `checkpoint --session-role coordinator`.
    Continue if the chat's settings are unknown or differ from the saved choices.
    See [role settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
-   Use the returned `run_id` in subsequent commands. The run starts in building.
+   Keep the returned `run_id` for evidence and explicit inspection. Delivery
+   commands use the active run in this worktree. It starts in building.
    Its handoff includes the saved assignment and dispatch instructions.
 3. Dispatch a fresh Builder directly using the pinned role snapshot, assignment
-   and saved role settings. After an interruption, run `resume --run RUN` and
+   and saved role settings. After an interruption, run `resume` and
    resolve mismatches before dispatch, even if the Builder has yet to start.
    For Codex, use the host or native CLI.
    For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
-   use `launch --run RUN` to select the Builder in building
+   use `launch` to select the Builder in building
    and import the capture separately with `checkpoint --session-capture FILE`.
    Record the return as a claim. Only the Coordinator writes run state. Record
    available runtime observations separately from the launch settings. A
@@ -91,7 +92,7 @@ mandatory, block the dependent step and continue independent work.
    unfinished check and confirm its process has stopped before acknowledging it.
 5. `checkpoint --phase verifying`, run all required `check` commands, and give a
    fresh verifier its pinned role, saved launch settings, review task, candidate
-   and authoritative inputs. In verifying, `launch --run RUN` selects the
+   and authoritative inputs. In verifying, `launch` selects the
    Claude Code Verifier when that is the saved runtime.
    Save the Verifier's JSON through
    `checkpoint --report-kind verifier --report ...` with its session evidence.
@@ -100,7 +101,7 @@ mandatory, block the dependent step and continue independent work.
    assignments. The run ceiling cannot be reset; reaching it needs a human scope
    decision. Repeated failure/conflicting evidence can
    trigger the advisory observer. Give it its own pinned role and bounded
-   question. Use `launch --run RUN --role observer` if the saved Observer
+   question. Use `launch --role observer` if the saved Observer
    runtime is Claude Code. A fresh Claude dispatch from a blocked run requires
    an explicit delivery role. At the limit, stop blocked. A materially changed
    assignment requires an explicit recorded reason to reset the budget. Observer
@@ -128,8 +129,10 @@ mandatory, block the dependent step and continue independent work.
    Stop after the applicable delivery steps.
 
 When pausing a run, checkpoint completed work and next action. A fresh
-Coordinator reads its pinned role, `resume`, handoff, applicable instructions
-and canonical documents. It must not automatically replay commands or trust
-stale completion. `run.json` is the sole operational authority. `handoff.md` is
-a regenerated view. Checks are trusted local commands, not a security sandbox.
+Coordinator reads its pinned role, runs `resume` in the worktree, and reads the
+handoff, applicable instructions and canonical documents. Register a takeover
+from another chat with `checkpoint --session-role coordinator` and a reason.
+The Coordinator must not automatically replay commands or trust stale
+completion. `run.json` is the sole operational authority. `handoff.md` is a
+regenerated view. Checks are trusted local commands, not a security sandbox.
 Ignored output is local and needs explicit backup.

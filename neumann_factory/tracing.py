@@ -11,16 +11,19 @@ from .common import FACTORY_ROOT, Refused, encoded, git, require, runtime_identi
 LANGSMITH_PLUGIN = FACTORY_ROOT / "tracing/langsmith.py"
 
 
-def retry_trace(project, run, args):
+def retry_trace(project, run, directory, record, args):
     """Load the optional bundled adapter only for an explicit retry."""
     require(tracing_plugin(project, run, legacy_request=True) == "langsmith",
             "This retry needs the LangSmith tracing plugin selected in this checkout.")
+    ignored = git(project, "check-ignore", "-q", "--no-index",
+                  str(directory.relative_to(project)) + "/", ok=False)
+    require(ignored.returncode == 0, "The capture directory must be ignored by Git.")
     spec = importlib.util.spec_from_file_location("langsmith_adapter", LANGSMITH_PLUGIN)
     adapter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adapter)
     if args.nest_dispatch:
-        return adapter.nest_dispatch(project, run, args.nest_dispatch)
-    return adapter.publish_saved_capture(project, args)
+        return adapter.nest_dispatch(project, run, directory, record)
+    return adapter.publish_saved_capture(directory, record, args)
 
 
 def select_worker_plugin(project, run, args):

@@ -1,6 +1,7 @@
 """Launch and capture workers, record observations and link reports to the producing session."""
 import json
 from pathlib import Path
+import uuid
 
 from . import claude
 from .common import FACTORY_ROOT, Refused, digest, intact, local, now, require, runtime_identity, slug
@@ -104,6 +105,33 @@ def require_coordinator_session(run, state):
         raise Refused(problem + " Record a fresh Coordinator using the saved settings.")
 
 
+def require_current_coordinator(state):
+    """Compare native threads first, falling back to independently known sessions."""
+    runtime, session_id, thread_id = runtime_identity()
+    current = _find_latest_session(state, "coordinator")
+    if runtime is None or current is None:
+        return
+    saved_thread = current.get("thread_id", "unknown")
+    saved_runtime = (current.get("observed") or current).get("runtime")
+    try:
+        saved_session = str(uuid.UUID(current["session_id"]))
+    except ValueError:
+        saved_session = None
+    if saved_runtime in {"codex", "claude-code"} and runtime != saved_runtime and (
+        saved_thread != "unknown" or saved_session
+    ):
+        different = True
+    elif thread_id and saved_thread != "unknown":
+        different = thread_id != saved_thread
+    elif session_id and saved_session:
+        different = saved_session not in (session_id, thread_id)
+    else:
+        return
+    require(not different, f"Active run {state['run_id']} records a different Coordinator. "
+            "Inspect the handoff with resume, then explicitly take over with "
+            "checkpoint --session-role coordinator --reason REASON.")
+
+
 def _import_session(run, state, args):
     path = args.session_capture
     if path:
@@ -138,12 +166,19 @@ def _import_session(run, state, args):
         return _describe_launch(state, role, session_id, values, **evidence)
     if args.session_role:
         evidence = {"launch_failure": args.launch_failure} if args.launch_failure and state.get("role_settings") else {}
+        observed = get_observed_settings(args)
+        observed_id = args.session_id
         if args.session_role == "coordinator":
             runtime, session_id, thread_id = runtime_identity()
-            if (thread_id and args.runtime in ("unknown", runtime)
-                    and args.session_id.lower() in ("unknown", session_id, thread_id)):
-                evidence["thread_id"] = thread_id
-        return _describe_launch(state, args.session_role, args.session_id, get_observed_settings(args), **evidence)
+            if runtime and args.runtime in ("unknown", runtime) and args.session_id.lower() in (
+                "unknown", session_id, thread_id,
+            ):
+                observed["runtime"] = runtime
+                if observed_id.lower() == "unknown":
+                    observed_id = session_id or observed_id
+                if thread_id:
+                    evidence["thread_id"] = thread_id
+        return _describe_launch(state, args.session_role, observed_id, observed, **evidence)
     require(not args.launch_failure, "--launch-failure requires --session-role.")
     return None
 
