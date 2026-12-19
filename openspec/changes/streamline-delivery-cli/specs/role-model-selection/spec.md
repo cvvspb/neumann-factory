@@ -106,9 +106,34 @@ in the launch instructions and use host evidence for observations.
 - **WHEN** the runtime reports a model identity but no effort for a session with explicit settings
 - **THEN** the session record includes the selected runtime, requested model and effort, reported model and unknown observed effort
 
+### Requirement: Resolve Explorer independently of a delivery run
+
+The Factory SHALL support `roles explorer` before opening
+an Explorer chat, using the existing runtime, model and effort precedence,
+validation, pin and launch rules. Explorer SHALL have its own configurable
+entry. It SHALL remain outside the roles stored or dispatched by delivery.
+
+#### Scenario: Explore an unattached checkout
+
+- **WHEN** the caller resolves Explorer for a Git project without Factory configuration or overrides
+- **THEN** the result includes the shipped Explorer runtime, concrete model, effort, sources and launch arguments
+- **AND** no attachment or run is created
+
+#### Scenario: Override only Explorer's effort
+
+- **WHEN** a caller overrides only Explorer's effort in a project with an Explorer default
+- **THEN** the selection retains the applicable runtime and model and uses the requested effort for this launch
+- **AND** neither the saved defaults nor the Designer's launch changes
+
+#### Scenario: Keep delivery independent of exploration
+
+- **WHEN** a Coordinator starts or resumes a run after Explorer becomes available
+- **THEN** the delivery role set, snapshots, preflight and resume behaviour remain compatible with existing runs
+- **AND** a request to resolve Explorer from a saved run is refused with guidance to open it directly
+
 ### Requirement: Resolve Architect independently of delivery
 
-The Factory SHALL support `role-settings --role architect` with its own
+The Factory SHALL support `roles architect` with its own
 settings, existing precedence, validation, revision selection and launch
 arguments. Only an explicit direct lookup SHALL select Architect. Delivery
 preflight, snapshots, worker dispatch, report submission, resume and evaluation
@@ -190,10 +215,34 @@ For fresh role resolution and new runs, the Factory SHALL honour an installation
 
 ## ADDED Requirements
 
+### Requirement: Look up role settings with an optional positional role
+
+The Factory SHALL support `roles [ROLE] [--overrides FILE | --run ID]` as
+a read-only lookup. The positional role SHALL select the native launch
+arguments to include. The Factory SHALL preserve settings, field sources,
+revision selection and role scope for each lookup.
+
+#### Scenario: Inspect fresh choices
+
+- **WHEN** the caller runs `roles` with optional caller overrides
+- **THEN** the result includes the selected Factory revision and all delivery role settings with sources
+- **AND** `roles coordinator` with the same inputs additionally returns the selected role and its native launch arguments
+
+#### Scenario: Inspect a saved choice
+
+- **WHEN** the caller runs `roles verifier --run ID` for a saved run in this checkout
+- **THEN** the result uses the saved revision and delivery selections and includes the native Verifier arguments without refreshing the handoff
+- **AND** the lookup rejects caller overrides for a saved run
+
+#### Scenario: Reject obsolete or invalid lookups
+
+- **WHEN** a caller uses the former `role-settings` command, `roles --role ROLE`, an unknown role or multiple positional roles
+- **THEN** the CLI reports a usage error without launching a session or changing project or run state
+
 ### Requirement: Resolve optional caller overrides at run start
 
 The Factory SHALL accept an optional `start --overrides FILE` with the same
-partial `roles` JSON and validation as `role-settings --overrides FILE`.
+partial `roles` JSON and validation as `roles --overrides FILE`.
 Startup SHALL resolve the delivery roles using the current defaults and
 caller overrides, save the resulting values and sources, and require no
 prior lookup or generated selection file. Subsequent operations SHALL use

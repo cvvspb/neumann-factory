@@ -58,7 +58,7 @@ The Factory SHALL use the checkout's sole active run for `dispatch`, `report`,
 `integrate`, `repair`, `cancel`, `complete` and unqualified `resume`. Among
 these commands only `resume` SHALL accept `--run ID`. The Factory SHALL
 retain generated run IDs, checkout ownership checks, evidence identity and
-explicit lookups via `resume --run ID` and `role-settings --run ID`.
+explicit lookups via `resume --run ID` and `roles --run ID`.
 
 #### Scenario: Work in a linked worktree
 

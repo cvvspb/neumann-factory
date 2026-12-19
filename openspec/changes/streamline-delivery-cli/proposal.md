@@ -23,6 +23,8 @@ to resume and review.
   explicit failure evidence, producer validation and independent verification.
 - Remove `--reason` from all three lifecycle commands. Generate history
   automatically and allow an optional explanation on `cancel [REASON]`.
+- **BREAKING** Rename `role-settings` to `roles` and take the optional
+  role as a positional argument. Preserve fresh and saved lookups.
 - **BREAKING** Replace `start --role-settings FILE` with optional
   `start --overrides FILE`. Resolve the original caller overrides and current
   defaults at startup and save the result for the run. Launchers no longer
@@ -34,7 +36,7 @@ to resume and review.
 ### Modified Capabilities
 
 - `accepted-run-inputs` defines delivery, recovery, evidence and completion.
-- `role-model-selection` defines startup overrides, dispatch returns and native reporting.
+- `role-model-selection` defines role lookups, startup overrides, dispatch returns and native reporting.
 
 ## Impact
 
