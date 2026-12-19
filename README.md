@@ -13,6 +13,20 @@ If you're deciding what to refactor, [ask Architect to review the design](docs/O
 It shows where callers need to know too much, compares alternative interfaces
 and suggests how to check whether the next change gets easier.
 
+## Economy of attention
+
+You often see the next change most clearly while you're thinking through the
+first. You jot it down, then implement, verify and merge the first change.
+When you come back, the note reminds you what you wanted to do. You may
+still have to reconstruct the understanding that made it seem obvious.
+
+With [background delivery](docs/OPERATING_GUIDE.md#keep-the-conversation-open-during-delivery),
+you can follow that thought while it's fresh. When the Designer sums up
+which invoices the CSV should include, you can reply, “Go. Should the
+filename tell me which filters I used?” The Coordinator takes the agreed
+change through to a local merge while you explore that question with the
+Designer in the same conversation.
+
 ## Why give coding agents constraints?
 
 A coding agent can make a reasonable guess about an ambiguous request, write a
