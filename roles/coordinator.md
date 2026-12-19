@@ -131,6 +131,11 @@ Record the original JSON and available producer identity using
 `report verifier FILE [--session-id ID]`. Use only a Verifier conversation
 opened for this run. Keep the ID with its original request and report.
 
+Check each blocker against the accepted requirements and evidence.
+If you disagree, give the Verifier the contrary evidence and request
+reassessment. Never override a verdict. Assign only necessary repairs
+and report non-blocking findings at handoff.
+
 Use `repair` to start another attempt of the current assignment. Use
 `repair --assignment FILE` for a materially revised brief within the agreement.
 Each successful command uses one of the run's ten repairs. Stop earlier when
