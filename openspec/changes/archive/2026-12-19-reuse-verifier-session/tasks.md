@@ -14,4 +14,4 @@
 
 - [x] 3.1 Exercise Verifier failure followed by repair and a new pass, stale and delayed returns, multiple reviews, interruption, scope isolation and fallback in temporary fixtures. Distinguish any live observations from fixtures.
 - [x] 3.2 Exercise both roles in temporary projects across repairs and revised assignments. Check producer and attempt isolation, safe fallback, interrupted work, repeated imports and preserved evidence.
-- [ ] 3.3 Capture the required project checks and independent verification. Follow the shared archive and local landing procedure after the prerequisites land.
+- [x] 3.3 Capture the required project checks and independent verification. Follow the shared archive and local landing procedure after the prerequisites land.
