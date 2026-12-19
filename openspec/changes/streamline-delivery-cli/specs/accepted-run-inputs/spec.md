@@ -58,7 +58,14 @@ The Factory SHALL use the checkout's sole active run for `dispatch`, `report`,
 `integrate`, `repair`, `cancel`, `complete` and unqualified `resume`. Among
 these commands only `resume` SHALL accept `--run ID`. The Factory SHALL
 retain generated run IDs, checkout ownership checks, evidence identity and
-explicit lookups via `resume --run ID` and `roles --run ID`.
+explicit inspection via `resume --run ID`. Resume SHALL return the saved
+`framework_revision` and `role_settings` as top-level fields.
+
+#### Scenario: Recover the saved launch choices
+
+- **WHEN** a caller uses `resume` after the installation's local main or the role defaults change
+- **THEN** the response includes the run's recorded Factory revision and role settings with their sources, even when reporting a helper mismatch
+- **AND** inspection leaves the saved run unchanged
 
 #### Scenario: Work in a linked worktree
 

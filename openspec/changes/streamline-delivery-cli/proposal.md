@@ -24,7 +24,9 @@ to resume and review.
 - Remove `--reason` from all three lifecycle commands. Generate history
   automatically and allow an optional explanation on `cancel [REASON]`.
 - **BREAKING** Rename `role-settings` to `roles` and take the optional
-  role as a positional argument. Preserve fresh and saved lookups.
+  role as a positional argument. Resolve fresh settings only. Remove
+  `--run` from the lookup and return the saved `framework_revision` alongside
+  the saved role settings on `resume`.
 - **BREAKING** Replace `start --role-settings FILE` with optional
   `start --overrides FILE`. Resolve the original caller overrides and current
   defaults at startup and save the result for the run. Launchers no longer

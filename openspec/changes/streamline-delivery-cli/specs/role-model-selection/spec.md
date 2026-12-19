@@ -129,7 +129,7 @@ entry. It SHALL remain outside the roles stored or dispatched by delivery.
 
 - **WHEN** a Coordinator starts or resumes a run after Explorer becomes available
 - **THEN** the delivery role set, snapshots, preflight and resume behaviour remain compatible with existing runs
-- **AND** a request to resolve Explorer from a saved run is refused with guidance to open it directly
+- **AND** `roles explorer` resolves fresh settings independently of any saved run
 
 ### Requirement: Resolve Architect independently of delivery
 
@@ -152,8 +152,13 @@ SHALL retain their existing role sets.
 
 #### Scenario: Refuse a run-based review
 
-- **WHEN** a caller requests Architect with `--run`
-- **THEN** the helper refuses with direct launch guidance and leaves any saved run unchanged
+- **WHEN** a caller requests `roles architect --run ID`
+- **THEN** the CLI rejects the removed option and leaves the saved run unchanged
+
+#### Scenario: Review a checkout with a saved run
+
+- **WHEN** a caller requests `roles architect` in a checkout with a saved run
+- **THEN** the helper resolves fresh Architect settings and leaves the saved run unchanged
 
 ### Requirement: Capture initial Coordinator identity automatically
 
@@ -213,14 +218,26 @@ For fresh role resolution and new runs, the Factory SHALL honour an installation
 - **WHEN** the policy is invalid or ambiguous, local main is unavailable under latest, or the executing helper differs from the selected commit
 - **THEN** the helper explains the failure without silently substituting a different revision
 
+### Requirement: Preserve the Factory revision throughout delivery
+
+A saved run SHALL keep its recorded Factory revision for subsequent launches within that run, resume, integration, verification and completion. Existing checks on helper identity and changes to project inputs SHALL remain effective.
+
+#### Scenario: Update the installation with a run in progress
+
+- **GIVEN** a run started at Factory revision B
+- **WHEN** local main advances to C or the operator changes the installation policy
+- **THEN** the run continues against B using a matching helper and its saved settings
+- **AND** integrating a project change does not switch the run to C or back to an older project pin
+- **AND** existing runs created before the policy was introduced retain their recorded revision
+
 ## ADDED Requirements
 
 ### Requirement: Look up role settings with an optional positional role
 
-The Factory SHALL support `roles [ROLE] [--overrides FILE | --run ID]` as
-a read-only lookup. The positional role SHALL select the native launch
-arguments to include. The Factory SHALL preserve settings, field sources,
-revision selection and role scope for each lookup.
+The Factory SHALL support `roles [ROLE] [--overrides FILE]` as a read-only
+lookup of fresh settings independent of any saved run. The positional role
+SHALL select the native launch arguments to include. The Factory SHALL
+preserve field sources, revision selection and role scope for each lookup.
 
 #### Scenario: Inspect fresh choices
 
@@ -228,15 +245,15 @@ revision selection and role scope for each lookup.
 - **THEN** the result includes the selected Factory revision and all delivery role settings with sources
 - **AND** `roles coordinator` with the same inputs additionally returns the selected role and its native launch arguments
 
-#### Scenario: Inspect a saved choice
+#### Scenario: Resolve fresh choices during an active run
 
-- **WHEN** the caller runs `roles verifier --run ID` for a saved run in this checkout
-- **THEN** the result uses the saved revision and delivery selections and includes the native Verifier arguments without refreshing the handoff
-- **AND** the lookup rejects caller overrides for a saved run
+- **WHEN** the caller runs `roles verifier` after the Verifier defaults change
+- **THEN** the lookup uses the current defaults without refreshing the handoff
+- **AND** `resume` returns the run's saved Verifier settings and Factory revision
 
 #### Scenario: Reject obsolete or invalid lookups
 
-- **WHEN** a caller uses the former `role-settings` command, `roles --role ROLE`, an unknown role or multiple positional roles
+- **WHEN** a caller uses the former `role-settings` command, `roles --role ROLE`, `roles --run ID`, an unknown role or multiple positional roles
 - **THEN** the CLI reports a usage error without launching a session or changing project or run state
 
 ### Requirement: Resolve optional caller overrides at run start
