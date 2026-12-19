@@ -168,7 +168,7 @@ def dispatch_session(project, args):
     if args.nest_dispatch or args.publish_session:
         with lock_checkout(project):
             run, directory, record = find_trace_capture(project, str(args.nest_dispatch or args.publish_session))
-        return retry_trace(project, run, directory, record, args)
+        return retry_trace(project, run, directory, record, nest=args.nest_dispatch is not None)
     with lock_checkout(project):
         run, state = select_active_run(project)
         session.require_current_coordinator(state)

@@ -1005,10 +1005,9 @@ independent work.
 
 Ordinary dispatch leaves startup to Claude Code. The Factory omits
 `--safe-mode` and preserves an inherited `CLAUDE_CODE_SAFE_MODE`. This applies
-with Factory tracing off, with `--local-only`, in metadata mode and when
-tracing preparation fails. Only the explicitly selected
-[native LangSmith plugin](#link-a-dispatch-to-eu-langsmith) uses the
-dedicated plugin startup described below.
+with Factory tracing off, in metadata mode and when tracing preparation
+fails. A [native LangSmith plugin](#link-a-dispatch-to-eu-langsmith) selected
+through repository settings uses the dedicated plugin startup described below.
 
 The Verifier and Observer prompts point to a local `review.diff` with
 committed changes from the run's starting commit to dispatch HEAD and tracked
@@ -1053,17 +1052,13 @@ Run and dispatch commands use one consumer selected in the target checkout's loc
 | Off, including existing runs and Factory-selected native hooks | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin off` |
 | Restore the checkout's previous defaults | `git -C "$PROJECT" config --local --unset neumannFactory.tracingPlugin` |
 
-An explicit selection takes precedence over saved LangSmith options and
-applies to subsequent saved-capture publication and nesting commands. With
-the setting unset, existing LangSmith settings, receipts and command-line
-publication options still apply. Without any configuration the Factory
-exports no traces.
-
-Use `--local-only` to skip Factory tracing for one dispatch and keep its
-capture local. Both `off` and `--local-only` control only Factory tracing.
-Claude Code still communicates with its model provider. Independently
-configured hooks and plugins can still run and send data under their own
-settings.
+An explicit selection takes precedence over saved LangSmith settings and
+applies to fresh dispatches and both saved-capture commands. With the
+selection unset, existing LangSmith settings and Factory run receipts can
+still select the bundled adapter. Without configuration the Factory exports
+no traces. Set the selection to `off` to disable Factory tracing for the
+checkout. Claude Code still communicates with its model provider, and
+independently configured hooks and plugins can still run and send data.
 
 ### Write a tracing plugin
 
@@ -1121,7 +1116,7 @@ can upload prompt, response, and tool content.
 
 ### Link a dispatch to EU LangSmith
 
-Use an authenticated EU LangSmith CLI profile. Set both defaults in the target
+Use an authenticated EU LangSmith CLI profile. Set both values in the target
 checkout's local Git configuration to submit traces on routine dispatches.
 
 ```sh
@@ -1129,14 +1124,11 @@ git -C "$PROJECT" config --local neumannFactory.langsmithEuProject "$TRACING_PRO
 git -C "$PROJECT" config --local neumannFactory.langsmithProfile "$EU_PROFILE"
 ```
 
-Use `--local-only` to skip Factory tracing for one dispatch. To select a destination
-explicitly, pass both publication options. An explicit destination uses
-metadata tracing unless it also specifies the native plugin.
+With the bundled adapter selected and no native plugin configured,
+dispatch publishes metadata using those settings.
 
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
-  --role verifier \
-  --langsmith-profile "$EU_PROFILE" --langsmith-eu-project "$TRACING_PROJECT"
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch --role verifier
 ```
 
 The trace uses a **Factory Claude dispatch** parent with dispatch and outcome
@@ -1158,14 +1150,10 @@ plugin directory in its local Git configuration:
 git -C "$PROJECT" config --local neumannFactory.langsmithNativePlugin "$LANGSMITH_PLUGIN_DIR"
 ```
 
-To select native tracing for one dispatch or override the configured plugin
-path, pass the path explicitly. A relative path starts in the directory
-where you invoke `dispatch`.
-
-```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
-  --role verifier --langsmith-native-plugin "$LANGSMITH_PLUGIN_DIR"
-```
+This opt-in applies to ordinary dispatch commands whenever the bundled
+adapter is selected. A relative plugin path resolves from the target checkout
+root. To return to metadata-only tracing, unset
+`neumannFactory.langsmithNativePlugin` in local Git configuration.
 
 For this opt-in, the Factory clears `CLAUDE_CODE_SAFE_MODE` for the worker,
 passes the selected plugin directory, disables other settings sources and
@@ -1203,18 +1191,21 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
   --nest-dispatch "$CLAUDE_SESSION_ID"
 ```
 
-To submit a saved capture or retry a failed submission, supply the destination
-and the captured session ID.
+To submit a saved capture or retry a failed submission, supply the captured
+session ID.
 
 ```sh
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
-  --publish-session "$CLAUDE_SESSION_ID" \
-  --langsmith-profile "$EU_PROFILE" --langsmith-eu-project "$TRACING_PROJECT"
+  --publish-session "$CLAUDE_SESSION_ID"
 ```
 
 Both commands find the unique capture by Claude session ID in the selected
 checkout, including after its original run ends or is replaced. They reuse
-the existing capture without starting another worker.
+the existing capture without starting another worker. Nesting uses the
+destination recorded in the original publication receipt. Publication needs
+both the configured EU LangSmith project and profile. If either differs from
+the receipt, restore the original settings before retrying publication.
+
 Publication reuses its trace and session IDs. The capture's `langsmith.json`
 records the submission status separately from the worker's exit status.
 For a previously submitted summary trace, this can add observed activity spans

@@ -12,7 +12,7 @@ import uuid
 from .common import RUNTIME_IDENTITY_ENV, Refused, atomic, git, local, now, require, runtime_identity
 from .project import verify_run_storage
 from .role import get_requested_settings, build_runtime_arguments, find_setting_mismatches
-from .tracing import LANGSMITH_PLUGIN, observe, select_worker_plugin, tracing_call
+from .tracing import LANGSMITH_PLUGIN, observe, tracing_call, tracing_plugin
 
 BUILT_IN_TOOLS = {
     "Agent", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Skill",
@@ -240,12 +240,8 @@ def notify_worker(project, plugin, directory, record, kind, env):
         return {}
 
 
-def prepare_langsmith(project, args, directory, record, env, originator):
-    options = {key: str(value) if value is not None else None for key, value in (
-        ("langsmith_eu_project", args.langsmith_eu_project), ("langsmith_profile", args.langsmith_profile),
-        ("langsmith_native_plugin", args.langsmith_native_plugin),
-    )}
-    request = {"options": options, "dispatch": worker_observation(directory, record, "worker_dispatched"),
+def prepare_langsmith(project, directory, record, env, originator):
+    request = {"dispatch": worker_observation(directory, record, "worker_dispatched"),
                "originator": originator}
     reply = tracing_call(project, [sys.executable, str(LANGSMITH_PLUGIN), "--prepare"],
                          request, 3, reply=True)
@@ -347,9 +343,9 @@ def _record_role_observations(directory, record, description):
               file=sys.stderr)
 
 
-def capture(project, run, args, *, role_name, role_settings, prompt, identity, starting_commit):
+def capture(project, run, *, role_name, role_settings, prompt, identity, starting_commit):
     """Execute a prepared dispatch, save its capture and return the CLI exit code."""
-    plugin = select_worker_plugin(project, run, args)
+    plugin = tracing_plugin(project, run)
     session_id = str(uuid.uuid4())
     directory = local(run, "artifacts/claude-" + session_id)
     verify_run_storage(project)
@@ -400,7 +396,7 @@ def capture(project, run, args, *, role_name, role_settings, prompt, identity, s
     if plugin == "langsmith":
         try:
             native_options, trace_env, env, native_capture, native_identity = prepare_langsmith(
-                project, args, directory, record, env, originator)
+                project, directory, record, env, originator)
             command.extend(native_options)
             identity.update(native_identity)
             record.update(native_capture)
@@ -426,7 +422,7 @@ def capture(project, run, args, *, role_name, role_settings, prompt, identity, s
             write_event(events, identity, "worker_outcome", record["finished_at"],
                         invocation_record=str(manifest.relative_to(run)), **outcome)
             summary = {"capture_directory": str(directory), **record}
-            if plugin and select_worker_plugin(project, run, args) == plugin:
+            if plugin and tracing_plugin(project, run) == plugin:
                 summary.update(notify_worker(project, plugin, directory, record, "worker_outcome", trace_env))
             print(json.dumps(summary, indent=2))
     status = record["exit_status"]

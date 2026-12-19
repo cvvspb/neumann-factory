@@ -11,9 +11,9 @@ from .common import FACTORY_ROOT, Refused, encoded, git, require, runtime_identi
 LANGSMITH_PLUGIN = FACTORY_ROOT / "tracing/langsmith.py"
 
 
-def retry_trace(project, run, directory, record, args):
+def retry_trace(project, run, directory, record, *, nest):
     """Load the optional bundled adapter only for an explicit retry."""
-    require(tracing_plugin(project, run, legacy_request=True) == "langsmith",
+    require(tracing_plugin(project, run, retry=True) == "langsmith",
             "This retry needs the LangSmith tracing plugin selected in this checkout.")
     ignored = git(project, "check-ignore", "-q", "--no-index",
                   str(directory.relative_to(project)) + "/", ok=False)
@@ -21,24 +21,16 @@ def retry_trace(project, run, directory, record, args):
     spec = importlib.util.spec_from_file_location("langsmith_adapter", LANGSMITH_PLUGIN)
     adapter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adapter)
-    if args.nest_dispatch:
+    if nest:
         return adapter.nest_dispatch(project, run, directory, record)
-    return adapter.publish_saved_capture(directory, record, args)
+    return adapter.publish_saved_capture(project, directory, record)
 
 
-def select_worker_plugin(project, run, args):
-    """Resolve the current tracing choice for a worker dispatch or its outcome."""
-    if args.local_only:
-        return None
-    legacy_request = bool(args.langsmith_eu_project or args.langsmith_native_plugin)
-    return tracing_plugin(project, run, legacy_request)
-
-
-def tracing_plugin(root, run, legacy_request=False):
+def tracing_plugin(root, run, *, retry=False):
     setting = git(root, "config", "--local", "--get", "neumannFactory.tracingPlugin", ok=False)
     if setting.returncode == 1:
-        # The existing settings and run receipt predate explicit plugin selection.
-        if legacy_request or (run / "langsmith-run.json").is_file() or git(
+        # Saved operations and receipts predate explicit plugin selection.
+        if retry or (run / "langsmith-run.json").is_file() or git(
             root, "config", "--local", "--get-regexp", r"^neumannfactory\.langsmith", ok=False
         ).stdout:
             return "langsmith"

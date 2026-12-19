@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """EU LangSmith tracing plugin and its opt-in native Claude integration."""
-import argparse
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
@@ -121,13 +120,7 @@ def start_run_trace(root, run, state):
     enabled = git(root, "config", "--local", "--bool", "--get", "neumannFactory.langsmithRunTracing", ok=False)
     if enabled.stdout.strip() != b"true":
         return None
-    settings = {}
-    for option, key in (("project", "langsmithEuProject"), ("profile", "langsmithProfile")):
-        result = git(root, "config", "--local", "--get", "neumannFactory." + key, ok=False)
-        if result.returncode != 0 or not result.stdout.strip():
-            print("Factory tracing needs both the EU LangSmith project and profile.", file=sys.stderr)
-            return None
-        settings[option] = result.stdout.decode().strip()
+    settings = trace_destination(root, required=True)
     identity = str(uuid.uuid4())
     receipt = {**settings, "trace_id": identity, "coordinator_chat_id": chat_id,
                "dotted_order": dotted_segment(datetime.fromisoformat(state["created_at"]), identity)}
@@ -172,7 +165,8 @@ def validate_dispatch(directory, record):
     """Confirm worker identity before either submitting a trace or trusting a saved receipt."""
     before, after = [json.loads(line) for line in local(directory, "events.jsonl").read_bytes().splitlines()]
     identity = ("project_root", "project_id", "run_id", "assignment_id", "attempt", "assignment_sha256",
-                "dispatch_id", "claude_session_id", "worker_role", "coordinator_chat_id", "coordinator_turn_id")
+                "dispatch_id", "claude_session_id", "worker_role", "coordinator_chat_id", "coordinator_turn_id",
+                "coordinator_trace_id")
     for event, kind, when in ((before, "worker_dispatched", record["started_at"]),
                               (after, "worker_outcome", record["finished_at"])):
         require(isinstance(event, dict) and event["event"] == kind and event["timestamp"] == when
@@ -181,28 +175,46 @@ def validate_dispatch(directory, record):
     require(after["exit_status"] == record["exit_status"], "The recorded exit status differs.")
 
 
-def publish_eu_trace(args, directory, record, observation):
+def validate_trace_receipt(receipt, record, destination):
+    require(isinstance(receipt, dict) and receipt.get("trace_id") == record["dispatch_id"]
+            and receipt.get("claude_session_id") == record["claude_session_id"]
+            and receipt.get("trace_start_time") == record["started_at"],
+            "The trace receipt belongs to a different dispatch.")
+    require(receipt.get("api_url") == EU_LANGSMITH_API
+            and all(receipt.get(key) == destination[key] for key in ("project", "profile")),
+            "The configured EU LangSmith destination does not match the trace receipt. "
+            "Restore the original project and profile.")
+
+
+def publish_eu_trace(destination, directory, record, observation):
     validate_dispatch(directory, record)
+    # Serialize receipt validation and publication on the stable event file.
+    with local(directory, "events.jsonl").open("rb") as events:
+        try:
+            fcntl.flock(events, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise Refused("Another publication is active for this capture.") from error
+        return submit_eu_trace(destination, directory, record, observation)
+
+
+def submit_eu_trace(destination, directory, record, observation):
     receipt_path = local(directory, "langsmith.json")
     receipt = {
-        "api_url": EU_LANGSMITH_API, "project": args.langsmith_eu_project,
-        "profile": args.langsmith_profile, "trace_id": record["dispatch_id"],
+        "api_url": EU_LANGSMITH_API, **destination, "trace_id": record["dispatch_id"],
         "trace_start_time": record["started_at"], "claude_session_id": record["claude_session_id"],
     }
     enrich_existing = False
     if receipt_path.is_file():
         previous = read_json(receipt_path)
-        require(isinstance(previous, dict) and previous.get("trace_id") == record["dispatch_id"]
-                and previous.get("claude_session_id") == record["claude_session_id"],
-                "The trace receipt belongs to a different dispatch.")
-        if previous.get("status") == "submitted" and all(previous.get(k) == v for k, v in receipt.items()):
+        validate_trace_receipt(previous, record, destination)
+        if previous.get("status") == "submitted":
             if previous.get("activity_spans_version") == 1:
                 return previous
             enrich_existing = True
 
     try:
         runs = langsmith_runs({**observation, "langsmith_native_plugin": record.get("langsmith_native_plugin")},
-                             args.langsmith_eu_project)
+                             destination["project"])
         if enrich_existing:
             runs = runs[2:]
             if not runs:
@@ -213,7 +225,7 @@ def publish_eu_trace(args, directory, record, observation):
         for key in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "LANGSMITH_WORKSPACE_ID"):
             env.pop(key, None)
         sent = subprocess.run([
-            "langsmith", "--profile", args.langsmith_profile, "--api-url", EU_LANGSMITH_API,
+            "langsmith", "--profile", destination["profile"], "--api-url", EU_LANGSMITH_API,
             "api", "runs/batch", "-X", "POST", "--input", "-",
         ], input=json.dumps(payload).encode(), env=env, stdout=subprocess.DEVNULL,
            stderr=subprocess.DEVNULL, timeout=30)
@@ -229,27 +241,24 @@ def publish_eu_trace(args, directory, record, observation):
     return receipt
 
 
-def load_langsmith_defaults(project, args):
-    if args.local_only or args.langsmith_eu_project:
-        return
+def langsmith_setting(project, name):
+    key = "neumannFactory." + name
+    setting = git(project, "config", "--local", "--get", key, ok=False)
+    require(setting.returncode in (0, 1), f"Could not read the project Git setting {key}.")
+    if setting.returncode == 1:
+        return None
+    value = setting.stdout.decode().strip()
+    require(value, f"The project Git setting {key} is empty.")
+    return value
 
-    for key, option in (
-        ("neumannFactory.langsmithEuProject", "langsmith_eu_project"),
-        ("neumannFactory.langsmithProfile", "langsmith_profile"),
-        ("neumannFactory.langsmithNativePlugin", "langsmith_native_plugin"),
-    ):
-        if getattr(args, option) is not None:
-            continue
-        setting = git(project, "config", "--local", "--get", key, ok=False)
-        require(setting.returncode in (0, 1), f"Could not read the project Git setting {key}.")
-        if setting.returncode == 0:
-            value = setting.stdout.decode().strip()
-            require(value, f"The project Git setting {key} is empty.")
-            setattr(args, option, value)
-    require(
-        bool(args.langsmith_eu_project) == bool(args.langsmith_profile),
-        "Set both neumannFactory.langsmithEuProject and neumannFactory.langsmithProfile, or use --local-only.",
-    )
+
+def trace_destination(project, *, required=False):
+    name = langsmith_setting(project, "langsmithEuProject")
+    profile = langsmith_setting(project, "langsmithProfile")
+    if not required and name is None and profile is None:
+        return {}
+    require(name and profile, "Set both neumannFactory.langsmithEuProject and neumannFactory.langsmithProfile.")
+    return {"project": name, "profile": profile}
 
 
 def nesting_context(project, identity, originator):
@@ -400,7 +409,7 @@ def nest_dispatch(project, run, directory, record):
         copies = None
         retry_submission_at = 0
         while time.monotonic() < deadline:
-            if tracing_plugin(project, run, legacy_request=True) != "langsmith":
+            if tracing_plugin(project, run, retry=True) != "langsmith":
                 save("paused")
                 return 1
             try:
@@ -443,24 +452,26 @@ def queue_nesting(directory, record, receipt):
         print("Could not start Codex trace nesting.", file=sys.stderr)
 
 
-def publish_saved_capture(directory, record, args):
+def publish_saved_capture(project, directory, record):
+    destination = trace_destination(project, required=True)
     observation = worker_observation(directory, record, "worker_outcome")
-    receipt = publish_eu_trace(args, directory, record, observation)
+    receipt = publish_eu_trace(destination, directory, record, observation)
     queue_nesting(directory, record, receipt)
     print(json.dumps({"capture_directory": str(directory), "langsmith": receipt}, indent=2))
     return 0 if receipt["status"] == "submitted" else 1
 
 
 def prepare_dispatch(project, request):
-    args = argparse.Namespace(local_only=False, **request["options"])
-    load_langsmith_defaults(project, args)
+    destination = trace_destination(project)
+    native = langsmith_setting(project, "langsmithNativePlugin")
     settings = {"argv": [], "remove_env": [], "worker_env": {}, "capture": {}, "identity": {},
-                "plugin_env": {"NEUMANN_LANGSMITH_EU_PROJECT": args.langsmith_eu_project or "",
-                               "NEUMANN_LANGSMITH_PROFILE": args.langsmith_profile or ""}}
-    if not args.langsmith_native_plugin:
+                # Keep the outcome publication bound to the same destination as native startup.
+                "plugin_env": {"NEUMANN_LANGSMITH_EU_PROJECT": destination.get("project", ""),
+                               "NEUMANN_LANGSMITH_PROFILE": destination.get("profile", "")}}
+    if native is None:
         return settings
-    require(args.langsmith_eu_project and args.langsmith_profile, "Native tracing needs an EU project and profile.")
-    plugin = Path(args.langsmith_native_plugin).expanduser().resolve()
+    require(destination, "Native tracing needs an EU project and profile.")
+    plugin = (project / Path(native).expanduser()).resolve()
     manifest = plugin / ".claude-plugin/plugin.json"
     require(manifest.is_file() and read_json(manifest).get("name") == "langsmith-tracing",
             "Provide the installed LangSmith tracing plugin directory.")
@@ -474,7 +485,7 @@ def prepare_dispatch(project, request):
         remove_env=["CLAUDE_CODE_SAFE_MODE", "CC_LANGSMITH_API_KEY", "LANGSMITH_API_KEY",
                     "LANGCHAIN_API_KEY", "LANGSMITH_AGENT_ID", "LANGSMITH_WORKSPACE_ID"],
         worker_env=dict(TRACE_TO_LANGSMITH="true", LANGSMITH_ENDPOINT=EU_LANGSMITH_API,
-                        LANGSMITH_PROFILE=args.langsmith_profile, CC_LANGSMITH_PROJECT=args.langsmith_eu_project,
+                        LANGSMITH_PROFILE=destination["profile"], CC_LANGSMITH_PROJECT=destination["project"],
                         CC_LANGSMITH_PARENT_DOTTED_ORDER=order, CC_LANGSMITH_RUNS_ENDPOINTS="[]",
                         CC_LANGSMITH_METADATA=json.dumps({
                             "thread_id": session, "claude_session_id": session,
@@ -594,14 +605,14 @@ def main():
     elif kind in {"run_checkpoint", "run_completed"}:
         receipt = sync_run_trace(run, event)
     elif kind == "worker_outcome" and not event.get("interrupted"):
-        args = argparse.Namespace(langsmith_eu_project=os.environ.get("NEUMANN_LANGSMITH_EU_PROJECT"),
-                                  langsmith_profile=os.environ.get("NEUMANN_LANGSMITH_PROFILE"))
-        if not args.langsmith_eu_project:
+        destination = {"project": os.environ.get("NEUMANN_LANGSMITH_EU_PROJECT"),
+                       "profile": os.environ.get("NEUMANN_LANGSMITH_PROFILE")}
+        if not all(destination.values()):
             return
         session = str(uuid.UUID(event["worker_session_id"]))
         directory = local(run, "artifacts/claude-" + session)
         record = read_json(local(directory, "invocation.json"))
-        receipt = publish_eu_trace(args, directory, record, event)
+        receipt = publish_eu_trace(destination, directory, record, event)
         queue_nesting(directory, record, receipt)
     else:
         return

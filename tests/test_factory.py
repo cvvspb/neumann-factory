@@ -1,5 +1,4 @@
 """Risk tests against real temporary Git checkouts and subprocesses; no model mocks."""
-from argparse import Namespace
 import fcntl
 import hashlib
 import json
@@ -15,7 +14,7 @@ from textwrap import dedent
 import time
 import unittest
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SOURCE = Path(__file__).resolve().parents[1]
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
@@ -444,7 +443,7 @@ class FactoryTests(unittest.TestCase):
 
     def test_active_commands_reject_removed_run_flags(self):
         self.create_run()
-        for command, args in (("dispatch", ("--local-only",)), ("checkpoint", ("--reason", "fixture")),
+        for command, args in (("dispatch", ()), ("checkpoint", ("--reason", "fixture")),
                               ("check", ("--id", "unit")), ("complete", ())):
             with self.subTest(command=command):
                 refused = self.call(command, *args, "--run", self.run_id, expected=2)
@@ -455,7 +454,7 @@ class FactoryTests(unittest.TestCase):
                 self.assertIn("unrecognized arguments: " + flag, refused.stderr)
 
     def test_active_commands_refuse_zero_or_multiple_runs(self):
-        commands = (("resume",), ("check", "--id", "unit"), ("dispatch", "--local-only"),
+        commands = (("resume",), ("check", "--id", "unit"), ("dispatch",),
                     ("checkpoint", "--reason", "fixture"), ("complete",))
         for args in commands:
             self.assertIn("No active run", self.call(*args, expected=2).stderr)
@@ -488,7 +487,7 @@ class FactoryTests(unittest.TestCase):
         before = active.read_bytes()
         sibling = self.runs / "sibling"
         sibling.symlink_to(self.directory, target_is_directory=True)
-        self.assertIn("Symlink", self.dispatch("--local-only", expected=2).stderr)
+        self.assertIn("Symlink", self.dispatch(expected=2).stderr)
         sibling.unlink()
         sibling.mkdir()
         record = sibling / "run.json"
@@ -509,7 +508,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.call("resume", "--run", self.run_id)["run_id"], self.run_id)
         git(self.root, "add", "--force", str(record))
         for args in (("resume", "--run", self.run_id), ("role-settings", "--run", self.run_id),
-                     ("dispatch", "--local-only")):
+                     ("dispatch",)):
             self.assertIn("Execution files are already tracked", self.call(*args, expected=2).stderr)
 
     def test_project_refuses_missing_checkout_and_explicit_subdirectory(self):
@@ -726,7 +725,7 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("neumann_factory/role.py", self.check(expected=2).stderr)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
             self.fixture_executable("claude")
-            dispatch = self.dispatch("--local-only", expected=2)
+            dispatch = self.dispatch(expected=2)
         self.assertIn("neumann_factory/role.py", dispatch.stderr)
         self.assertFalse((self.directory / "artifacts").exists())
         self.assertEqual(self.state(), original)
@@ -973,7 +972,7 @@ class FactoryTests(unittest.TestCase):
         for role in STANDALONE_ROLES:
             with self.subTest(role=role):
                 self.assertIn("invalid choice", self.cp("--session-role", role, expected=2).stderr)
-                self.assertIn("invalid choice", self.dispatch("--role", role, "--local-only", expected=2).stderr)
+                self.assertIn("invalid choice", self.dispatch("--role", role, expected=2).stderr)
                 self.assertEqual(self.call("role-settings", "--role", role)["role_settings"][role]["effort"], "low")
         self.assertEqual(self.state(), state)
         for saved in (selection["role_settings"], None):
@@ -1127,7 +1126,7 @@ class FactoryTests(unittest.TestCase):
                 state_file = self.directory / "run.json"
                 before = state_file.read_bytes()
                 with patch.dict(os.environ, common | {identity: first}):
-                    for command in (("dispatch", "--local-only"), ("checkpoint", "--reason", "Delayed"),
+                    for command in (("dispatch",), ("checkpoint", "--reason", "Delayed"),
                                     ("checkpoint", "--reason", "Delayed cancellation", "--phase", "cancelled"),
                                     ("check", "--id", "unit"), ("complete",)):
                         refused = self.call(*command, expected=2)
@@ -1210,7 +1209,7 @@ class FactoryTests(unittest.TestCase):
         self.fixture_executable("claude")
         env = dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"],
                    FACTORY_FIXTURE_EXIT="0", FACTORY_OBSERVED_EFFORT="low")
-        launch = self.dispatch("--role", "coordinator", "--local-only", env=env, expected=2)
+        launch = self.dispatch("--role", "coordinator", env=env, expected=2)
         capture = Path(json.loads(launch.stdout)["capture_directory"]) / "invocation.json"
         blocked = self.cp("--session-capture", str(capture), expected=2)
         self.assertIn("effort: requested high, observed low", json.loads(blocked.stdout)["session_problem"])
@@ -1269,7 +1268,7 @@ class FactoryTests(unittest.TestCase):
         self.fixture_executable("claude")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_FIXTURE_EXIT": "0"}):
-            record = self.invoke("dispatch", "--local-only", "--brief", brief.name, cwd=nested)
+            record = self.invoke("dispatch", "--brief", brief.name, cwd=nested)
         capture = Path(record["capture_directory"])
         self.assertEqual(capture.parent, self.directory.resolve() / "artifacts")
         self.assertEqual(record["project_root"], str(self.root.resolve()))
@@ -1285,7 +1284,7 @@ class FactoryTests(unittest.TestCase):
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0",
                "FACTORY_EXPECTED_MODEL": settings["model"], "FACTORY_EXPECTED_EFFORT": settings["effort"]}
         with patch.dict(os.environ, env):
-            record = json.loads(self.dispatch("--local-only", expected=0).stdout)
+            record = json.loads(self.dispatch(expected=0).stdout)
         self.assertEqual(record["worker_role"], "verifier")
         self.assertEqual(record["requested"], settings)
         self.assertEqual((self.directory / "run.json").read_bytes(), before)
@@ -1312,7 +1311,7 @@ class FactoryTests(unittest.TestCase):
         self.fixture_executable("claude")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_FIXTURE_EXIT": "0"}):
-            record = self.call("dispatch", "--local-only")
+            record = self.call("dispatch")
         diff = (Path(record["capture_directory"]) / "review.diff").read_text()
         committed, working_tree = diff.split("Tracked working-tree changes relative to dispatch HEAD")
         self.assertIn(f"from run start {base} to dispatch HEAD {head}", committed)
@@ -1330,7 +1329,7 @@ class FactoryTests(unittest.TestCase):
             file.write("\n# local edit\n")
         self.fixture_executable("claude")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
-            result = self.dispatch("--role", "verifier", "--local-only", helper=helper, expected=2)
+            result = self.dispatch("--role", "verifier", helper=helper, expected=2)
         self.assertIn("Helper differs from selected Factory revision", result.stderr)
         self.assertIn("(neumann-factory)", result.stderr)
         self.assertFalse((self.directory / "artifacts").exists())
@@ -1340,7 +1339,7 @@ class FactoryTests(unittest.TestCase):
         self.fixture_executable("claude")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_FIXTURE_EXIT": "0"}):
-            result = self.dispatch("--role", "verifier", "--local-only", expected=0)
+            result = self.dispatch("--role", "verifier", expected=0)
         capture = Path(json.loads(result.stdout)["capture_directory"]) / "invocation.json"
         self.cp("--repair")
         before = (self.directory / "run.json").read_bytes()
@@ -1365,19 +1364,19 @@ class FactoryTests(unittest.TestCase):
                                 ("--coordinator-chat-id", chat), ("--tools", "Read"),
                                 ("--allowed-tools", "Read")):
                 with self.subTest(flag=flag, value=value):
-                    refused = self.dispatch("--local-only", flag, value, expected=2)
+                    refused = self.dispatch(flag, value, expected=2)
                     self.assertIn("unrecognized arguments: " + flag, refused.stderr)
                     self.assertEqual(refused.stdout, "")
-            obsolete = self.call("launch", "--local-only", expected=2)
+            obsolete = self.call("launch", expected=2)
             self.assertIn("invalid choice: 'launch'", obsolete.stderr)
-            worker = self.dispatch("--role", "worker", "--local-only", expected=2)
+            worker = self.dispatch("--role", "worker", expected=2)
             self.assertIn("invalid choice: 'worker'", worker.stderr)
-            wrong_runtime = self.dispatch("--role", "builder", "--local-only", expected=2)
+            wrong_runtime = self.dispatch("--role", "builder", expected=2)
             self.assertIn("builder: saved runtime is codex", wrong_runtime.stderr)
             self.assertEqual(state_file.read_bytes(), before)
             self.cp("--phase", "blocked", "--blocker", "Need another assessment")
             before = state_file.read_bytes()
-            blocked = self.dispatch("--local-only", expected=2)
+            blocked = self.dispatch(expected=2)
             self.assertIn("Select a named Factory role with --role in the blocked phase", blocked.stderr)
             self.assertEqual(blocked.stdout, "")
             self.assertEqual(state_file.read_bytes(), before)
@@ -1389,7 +1388,7 @@ class FactoryTests(unittest.TestCase):
         self.fixture_executable("claude")
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0",
                "FACTORY_EXPECTED_MODEL": "claude-opus-5-5", "FACTORY_EXPECTED_EFFORT": "high"}
-        launch = ("--role", "verifier", "--local-only")
+        launch = ("--role", "verifier")
         with patch.dict(os.environ, env):
             with patch.dict(os.environ, {"FACTORY_RESPONSE_MODEL": "claude-sonnet-5", "FACTORY_OBSERVED_EFFORT": "low"}):
                 failure = self.dispatch(*launch, expected=2)
@@ -1795,7 +1794,7 @@ class FactoryTests(unittest.TestCase):
         claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
         claude.chmod(0o700)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
-            refused = self.dispatch("--role", "builder", "--local-only", expected=2)
+            refused = self.dispatch("--role", "builder", expected=2)
         self.assertIn(delta.name, refused.stderr)
         self.assertFalse(marker.exists())
         self.assertFalse((self.directory / "artifacts").exists())
@@ -1843,7 +1842,7 @@ class FactoryTests(unittest.TestCase):
         def prompt(role, *args):
             with patch.dict(os.environ, {"FACTORY_EXPECTED_MODEL": settings[role]["model"],
                                          "FACTORY_EXPECTED_EFFORT": settings[role]["effort"]}):
-                record = json.loads(self.dispatch("--local-only", *args, expected=0, helper=helper).stdout)
+                record = json.loads(self.dispatch(*args, expected=0, helper=helper).stdout)
             self.assertEqual(record["worker_role"], role)
             self.assertEqual(record["requested"], {key: settings[role][key] for key in ("runtime", "model", "effort")})
             supplied = (Path(record["capture_directory"]) / record["prompt"]).read_bytes()
@@ -1895,7 +1894,7 @@ class FactoryTests(unittest.TestCase):
         self.start()
         entry = next(item for item in self.state()["inputs"] if item["source"] == "roles/verifier.md")
         (self.directory / entry["path"]).write_text("Altered role")
-        result = self.dispatch("--local-only", expected=2)
+        result = self.dispatch(expected=2)
         self.assertIn("Pinned role has changed: roles/verifier.md", result.stderr)
         self.assertFalse((self.directory / "artifacts").exists())
 
@@ -1915,9 +1914,9 @@ class FactoryTests(unittest.TestCase):
                                      "FACTORY_FIXTURE_EXIT": "0"}):
             with lock_path.open() as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.assertIn("Another helper is active", self.dispatch("--local-only", expected=2).stderr)
+                self.assertIn("Another helper is active", self.dispatch(expected=2).stderr)
                 self.assertFalse((self.directory / "artifacts").exists())
-            result = json.loads(self.dispatch("--local-only", expected=0).stdout)
+            result = json.loads(self.dispatch(expected=0).stdout)
         self.assertEqual(result["run_id"], self.run_id)
 
     def test_claude_capture_links_dispatch_and_outcome_to_the_saved_assignment(self):
@@ -1955,7 +1954,6 @@ class FactoryTests(unittest.TestCase):
                 output.write(sys.stdin.read())
             """))
         langsmith.chmod(0o700)
-        export_args = ["--langsmith-eu-project", "fixture-project", "--langsmith-profile", "fixture-eu"]
         git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
         git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
         dispatch_ids = set()
@@ -1967,8 +1965,9 @@ class FactoryTests(unittest.TestCase):
                            LANGSMITH_API_KEY="fixture-key", LANGSMITH_ENDPOINT="https://api.smith.langchain.com")
                 with patch.dict(os.environ, env):
                     self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
-                capture_args = [] if exit_status == 0 else ["--local-only"]
-                result = self.dispatch(*capture_args, expected=exit_status, cwd=self.framework, env=env)
+                if exit_status:
+                    git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "off")
+                result = self.dispatch(expected=exit_status, cwd=self.framework, env=env)
                 summary = json.loads(result.stdout)
                 directory = Path(summary["capture_directory"])
                 self.assertEqual(directory.parent, self.directory.resolve() / "artifacts")
@@ -2025,7 +2024,7 @@ class FactoryTests(unittest.TestCase):
                     self.assertEqual(tool["extra"]["metadata"]["result_capture_line"], 4)
                     self.assertEqual(worker["outputs"]["usage"], {"input_tokens": 42})
                     self.assertEqual(summary["langsmith"]["status"], "submitted")
-                    publish = [*export_args, "--publish-session", worker["id"]]
+                    publish = ["--publish-session", worker["id"]]
                     retry_env = {**env, "CODEX_THREAD_ID": original_chat}
                     published_manifest = manifest
                     capture_bytes = manifest.read_bytes()
@@ -2063,16 +2062,119 @@ class FactoryTests(unittest.TestCase):
         self.start()
         replacement = (self.directory / "run.json").read_bytes()
         uploaded_path.unlink()
+        git(self.root, "config", "--local", "--unset", "neumannFactory.tracingPlugin")
         self.dispatch(*publish, expected=0, env=retry_env)
         self.assertEqual(json.loads(uploaded_path.read_bytes())["post"], [model, tool])
         self.assertEqual(published_manifest.read_bytes(), capture_bytes)
         self.assertEqual((self.directory / "run.json").read_bytes(), replacement)
+
+    def test_saved_publication_uses_only_the_configured_destination(self):
+        self.start()
+        claude = self.fixture_executable("claude")
+        os.symlink(shutil.which("git"), self.area / "git")
+        cli = self.area / "langsmith"
+        cli.write_text(f"#!{sys.executable}\n" + dedent("""\
+            import json
+            import os
+            from pathlib import Path
+            import sys
+
+            assert sys.argv[1:] == ["--profile", "fixture-eu", "--api-url",
+                "https://eu.api.smith.langchain.com", "api", "runs/batch", "-X", "POST", "--input", "-"]
+            with Path(__file__).with_name("posts.jsonl").open("a") as log:
+                print(json.dumps(json.load(sys.stdin)), file=log)
+            sys.exit(int(os.environ.get("FIXTURE_LANGSMITH_EXIT", "0")))
+            """))
+        cli.chmod(0o700)
+        posts = self.area / "posts.jsonl"
+        env = {"PATH": str(self.area), "FACTORY_FIXTURE_EXIT": "17"}
+        with patch.dict(os.environ, env):
+            summary = json.loads(self.dispatch(expected=17).stdout)
+            directory = Path(summary["capture_directory"])
+            capture = {path.name: path.read_bytes() for path in directory.iterdir()}
+            self.assertNotIn("langsmith.json", capture)
+            self.assertNotIn("langsmith", summary)
+            claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(self.area / 'called')!r}).touch()\n")
+            session = summary["claude_session_id"]
+            publish = ("--publish-session", session)
+            receipt = directory / "langsmith.json"
+            self.assertIn("Set both", self.dispatch(*publish, expected=2).stderr)
+            project_key = "neumannFactory.langsmithEuProject"
+            profile_key = "neumannFactory.langsmithProfile"
+            git(self.root, "config", "--local", project_key, "fixture-project")
+            self.assertIn("Set both", self.dispatch(*publish, expected=2).stderr)
+            git(self.root, "config", "--local", profile_key, "   ")
+            self.assertIn("is empty", self.dispatch(*publish, expected=2).stderr)
+            git(self.root, "config", "--local", profile_key, "fixture-eu")
+            self.assertFalse(receipt.exists())
+            self.assertFalse(posts.exists())
+
+            with (directory / "events.jsonl").open("rb") as events:
+                fcntl.flock(events, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertIn("Another publication", self.dispatch(*publish, expected=2).stderr)
+                self.assertFalse(receipt.exists())
+                self.assertFalse(posts.exists())
+
+            with patch.dict(os.environ, {"FIXTURE_LANGSMITH_EXIT": "23"}):
+                attempted = self.dispatch(*publish, expected=1)
+            self.assertIn("EU LangSmith submission failed", attempted.stderr)
+            failed = receipt.read_bytes()
+            self.assertEqual(json.loads(failed)["status"], "failed")
+            first_post = posts.read_bytes()
+
+            for key, original in ((project_key, "fixture-project"), (profile_key, "fixture-eu")):
+                with self.subTest(key=key):
+                    git(self.root, "config", "--local", key, "other")
+                    self.assertIn("destination does not match", self.dispatch(*publish, expected=2).stderr)
+                    git(self.root, "config", "--local", key, original)
+                    self.assertEqual(receipt.read_bytes(), failed)
+                    self.assertEqual(posts.read_bytes(), first_post)
+
+            for field in ("trace_id", "claude_session_id", "trace_start_time", "api_url"):
+                with self.subTest(field=field):
+                    receipt.write_text(json.dumps({**json.loads(failed), field: "other"}))
+                    changed = receipt.read_bytes()
+                    result = self.dispatch(*publish, expected=2)
+                    self.assertIn("destination does not match" if field == "api_url" else "different dispatch",
+                                  result.stderr)
+                    self.assertEqual(receipt.read_bytes(), changed)
+                    self.assertEqual(posts.read_bytes(), first_post)
+            receipt.write_bytes(failed)
+
+            result = json.loads(self.dispatch(*publish, expected=0).stdout)["langsmith"]
+            self.assertEqual(result["status"], "submitted")
+            self.assertEqual(result["trace_id"], summary["dispatch_id"])
+            self.assertEqual(result["claude_session_id"], session)
+            self.assertEqual(result["project"], "fixture-project")
+            self.assertEqual(result["profile"], "fixture-eu")
+            self.assertEqual(posts.read_bytes(), first_post * 2)
+            self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir() if path != receipt}, capture)
+            self.assertEqual(list(directory.parent.iterdir()), [directory])
+            self.assertFalse((self.area / "called").exists())
+
+            receipt_bytes = receipt.read_bytes()
+            for flag in (("--langsmith-eu-project", "other"), ("--langsmith-profile", "other"),
+                         ("--langsmith-native-plugin", "other"), ("--local-only",)):
+                for operation in ((), publish, ("--nest-dispatch", session)):
+                    with self.subTest(flag=flag, operation=operation):
+                        result = self.dispatch(*operation, *flag, expected=2)
+                        self.assertIn("unrecognized arguments: " + flag[0], result.stderr)
+                        self.assertEqual(result.stdout, "")
+            self.assertFalse((self.area / "called").exists())
+            self.assertEqual(list(directory.parent.iterdir()), [directory])
+            self.assertEqual(receipt.read_bytes(), receipt_bytes)
+            self.assertFalse((directory / "codex-nesting.json").exists())
+            self.assertEqual(posts.read_bytes(), first_post * 2)
 
     def test_background_nesting_retries_through_the_factory_dispatch_command(self):
         self.start()
         self.check()
         self.report()
         self.call("complete")
+        os.symlink(shutil.which("git"), self.area / "git")
+        fixture_path = patch.dict(os.environ, {"PATH": str(self.area)})
+        fixture_path.start()
+        self.addCleanup(fixture_path.stop)
         adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
         session = "00000000-0000-4000-8000-000000000010"
         chat = "00000000-0000-4000-8000-000000000011"
@@ -2096,12 +2198,16 @@ class FactoryTests(unittest.TestCase):
                                    "dispatch", "--nest-dispatch", session])
 
         git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
+        git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
+        git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
         directory.mkdir(parents=True)
         manifest = directory / "invocation.json"
         manifest.write_text(json.dumps(record))
-        (directory / "langsmith.json").write_text(json.dumps({
+        publication = directory / "langsmith.json"
+        publication.write_text(json.dumps({
             "status": "submitted", "trace_id": dispatch, "api_url": adapter["EU_LANGSMITH_API"],
-            "claude_session_id": session,
+            "claude_session_id": session, "trace_start_time": record["started_at"],
+            "project": "fixture-project", "profile": "fixture-eu",
         }))
         (directory / "events.jsonl").write_text("".join(
             json.dumps({**record, "event": kind, "timestamp": record[when]}) + "\n"
@@ -2111,7 +2217,7 @@ class FactoryTests(unittest.TestCase):
         receipt.write_text(json.dumps({
             "status": "submitted", "coordinator_trace_id": parent, "worker_trace_id": dispatch,
         }))
-        capture_bytes, receipt_bytes = manifest.read_bytes(), receipt.read_bytes()
+        capture_bytes, receipt_bytes, publication_bytes = (path.read_bytes() for path in (manifest, receipt, publication))
         self.start()
         self.cp("--phase", "cancelled")
         self.start()
@@ -2122,6 +2228,15 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(manifest.read_bytes(), capture_bytes)
         self.assertEqual(receipt.read_bytes(), receipt_bytes)
         self.assertEqual(list(directory.parent.glob("claude-*")), [directory])
+        # Nesting uses the recorded destination even if the checkout defaults change or disappear.
+        for key in ("langsmithEuProject", "langsmithProfile", "tracingPlugin"):
+            git(self.root, "config", "--local", "--unset", "neumannFactory." + key)
+        self.dispatch("--nest-dispatch", session, expected=0)
+        git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "other")
+        git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "other-eu")
+        self.dispatch("--nest-dispatch", session, expected=0)
+        self.assertEqual(receipt.read_bytes(), receipt_bytes)
+        self.assertEqual(publication.read_bytes(), publication_bytes)
         receipt.write_text(json.dumps({"status": "submitted", "worker_trace_id": str(uuid.uuid4()),
                                        "coordinator_trace_id": parent}))
         self.assertIn("different dispatch", self.dispatch("--nest-dispatch", session, expected=2).stderr)
@@ -2145,6 +2260,29 @@ class FactoryTests(unittest.TestCase):
                 manifest.write_text(json.dumps(record | {field: value}))
                 self.assertIn("match the original", self.dispatch("--nest-dispatch", session, expected=2).stderr)
                 self.assertEqual(receipt.read_bytes(), receipt_bytes)
+
+        manifest.write_bytes(capture_bytes)
+        receipt.write_text(json.dumps({**json.loads(receipt_bytes), "status": "failed"}))
+        project_id = str(uuid.uuid4())
+        nested_id = str(uuid.uuid4())
+        url = "https://eu.smith.langchain.com/trace/" + dispatch
+        cloud = Mock(side_effect=[json.dumps(result) for result in (
+            {"session_id": project_id}, {"session_id": project_id}, {"url": url},
+            {"runs": []}, [{"run_id": nested_id}],
+        )])
+        nest = adapter["nest_dispatch"]
+        with patch.dict(nest.__globals__, {"langsmith_cli": cloud,
+                                           "worker_children": Mock(return_value=[{"id": nested_id}])}):
+            self.assertEqual(nest(self.root, directory.parent.parent, directory, record), 0)
+        self.assertEqual([request.args[0] for request in cloud.call_args_list], ["fixture-eu"] * 5)
+        self.assertEqual(cloud.call_args_list[0].args[2], "runs/" + parent)
+        self.assertEqual(cloud.call_args_list[1].args[2], "runs/" + dispatch)
+        self.assertIn("fixture-project", cloud.call_args_list[2].args)
+        self.assertEqual(json.loads(receipt.read_bytes()), {
+            "status": "submitted", "coordinator_trace_id": parent, "worker_trace_id": dispatch,
+            "nested_run_id": nested_id, "span_count": 1,
+        })
+        self.assertEqual(publication.read_bytes(), publication_bytes)
 
     def test_nesting_binds_the_active_full_desktop_turn(self):
         from neumann_factory.claude import coordinator_context
@@ -2233,29 +2371,6 @@ class FactoryTests(unittest.TestCase):
         parent["extra"]["metadata"]["ls_tracing_mode"] = "metadata"
         with self.assertRaises(capture["Refused"]):
             make(original, record, parent, project, url)
-
-    def test_native_tracing_defaults_are_project_local_and_respect_overrides(self):
-        load = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))["load_langsmith_defaults"]
-        plugin = self.area / "installed-plugin"
-        git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
-        git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
-        git(self.root, "config", "--local", "neumannFactory.langsmithNativePlugin", str(plugin))
-
-        def defaults(**overrides):
-            args = Namespace(**{"local_only": False, "langsmith_eu_project": None,
-                                "langsmith_profile": None, "langsmith_native_plugin": None,
-                                **overrides})
-            load(self.root, args)
-            return args
-
-        configured = defaults()
-        self.assertEqual(configured.langsmith_native_plugin, str(plugin))
-        self.assertEqual(configured.langsmith_eu_project, "fixture-project")
-        self.assertEqual(configured.langsmith_profile, "fixture-eu")
-        self.assertIsNone(defaults(local_only=True).langsmith_native_plugin)
-        self.assertIsNone(defaults(langsmith_eu_project="other", langsmith_profile="other-eu").langsmith_native_plugin)
-        override = self.area / "other-plugin"
-        self.assertEqual(defaults(langsmith_native_plugin=override).langsmith_native_plugin, override)
 
     def test_factory_trace_exists_before_dispatch_and_links_without_changing_worker_thread(self):
         cli = self.area / "langsmith"
@@ -2364,13 +2479,17 @@ class FactoryTests(unittest.TestCase):
                     self.assertEqual(summary["exit_status"], 17)
                     self.assertIn("PRIVATE_FIXTURE_RESULT", (Path(summary["capture_directory"]) / "stdout.jsonl").read_text())
             append("event_msg", type="task_started", turn_id=turn)
-            local = json.loads(self.dispatch("--local-only", expected=17).stdout)
+            git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "off")
+            local = json.loads(self.dispatch(expected=17).stdout)
             self.assertEqual((local["coordinator_chat_id"], local["coordinator_turn_id"]), (chat, turn))
             self.assertNotIn(local["claude_session_id"], {chat, root_session})
             with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "00000000-0000-4000-8000-000000000024"}):
-                ambiguous = json.loads(self.dispatch("--local-only", expected=17).stdout)
+                ambiguous = json.loads(self.dispatch(expected=17).stdout)
                 self.assertNotIn("coordinator_chat_id", ambiguous)
                 self.assertNotIn("coordinator_turn_id", ambiguous)
+            git(self.root, "config", "--local", "neumannFactory.tracingPlugin", str(recorder))
+            for operation in ("--publish-session", "--nest-dispatch"):
+                self.assertIn("selected", self.dispatch(operation, local["claude_session_id"], expected=2).stderr)
             self.cp("--phase", "cancelled", "--next", "PRIVATE_FIXTURE_NEXT")
         raw = (self.area / "observations.jsonl").read_text()
         for private in ("PRIVATE_FIXTURE", self.assignment.read_text().strip(), "requested-alias",
@@ -2445,15 +2564,15 @@ class FactoryTests(unittest.TestCase):
                            ("langsmithCodexNesting", "true"), ("tracingPlugin", "off")):
             git(self.root, "config", "--local", "neumannFactory." + key, value)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "CLAUDE_CODE_SAFE_MODE": "1", "FACTORY_EXPECTED_SAFE_MODE": "1",
                                      "FACTORY_FIXTURE_EXIT": "17"}):
             self.cp("--next", "Verify with tracing disabled")
             result = self.dispatch(expected=17)
             self.assertIn("verifier Claude Code with model claude-opus-5-5 and effort high", result.stderr)
             self.assertNotIn("Tracing", result.stderr)
             session = json.loads(result.stdout)["claude_session_id"]
-            for retry in (["--publish-session", session, "--langsmith-eu-project", "saved", "--langsmith-profile", "saved"],
-                          ["--nest-dispatch", session]):
-                self.assertIn("selected", self.dispatch(*retry, expected=2).stderr)
+            for operation in ("--publish-session", "--nest-dispatch"):
+                self.assertIn("selected", self.dispatch(operation, session, expected=2).stderr)
             self.assertFalse(self.call("resume", "--run", self.run_id)["mismatches"])
             self.assertTrue(self.check()["eligible"])
             self.report()
@@ -2464,11 +2583,13 @@ class FactoryTests(unittest.TestCase):
     def test_missing_native_plugin_falls_back_to_ordinary_dispatch(self):
         self.start()
         self.fixture_executable("claude")
+        for key, value in (("langsmithEuProject", "fixture"), ("langsmithProfile", "eu"),
+                           ("langsmithNativePlugin", str(self.area / "missing-native"))):
+            git(self.root, "config", "--local", "neumannFactory." + key, value)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "CLAUDE_CODE_SAFE_MODE": "1", "FACTORY_EXPECTED_SAFE_MODE": "1",
                                      "FACTORY_FIXTURE_EXIT": "17"}):
-            result = self.dispatch("--langsmith-native-plugin", str(self.area / "missing-native"),
-                                   "--langsmith-eu-project", "fixture", "--langsmith-profile", "eu", expected=17)
+            result = self.dispatch(expected=17)
         self.assertIn("LangSmith tracing", result.stderr)
         self.assertEqual(json.loads(result.stdout)["exit_status"], 17)
 
@@ -2486,6 +2607,7 @@ class FactoryTests(unittest.TestCase):
             {**settings, "worker_env": {"bad=name": "value"}},
         ]
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
+                                     "CLAUDE_CODE_SAFE_MODE": "1", "FACTORY_EXPECTED_SAFE_MODE": "1",
                                      "FACTORY_FIXTURE_EXIT": "17"}):
             for reply in malformed:
                 with self.subTest(reply=reply):
@@ -2497,12 +2619,12 @@ class FactoryTests(unittest.TestCase):
     def test_native_dispatch_uses_existing_checkout_opt_in(self):
         self.start()
         self.fixture_executable("claude")
-        native = self.area / "native/.claude-plugin/plugin.json"
+        native = self.root / "native/.claude-plugin/plugin.json"
         native.parent.mkdir(parents=True)
         native.write_text('{"name":"langsmith-tracing"}')
         plugin = str(native.parents[1].resolve())
         for key, value in (("langsmithEuProject", "fixture"), ("langsmithProfile", "eu"),
-                           ("langsmithNativePlugin", plugin)):
+                           ("langsmithNativePlugin", "native")):
             git(self.root, "config", "--local", "neumannFactory." + key, value)
         eu = self.area / "langsmith"
         eu.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.read()\n")
@@ -2510,18 +2632,12 @@ class FactoryTests(unittest.TestCase):
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_NATIVE_PLUGIN": plugin, "FACTORY_FIXTURE_EXIT": "17",
                                      "CLAUDE_CODE_SAFE_MODE": "1", "LANGSMITH_API_KEY": "unused"}):
-            result = self.dispatch(expected=17)
+            nested = self.root / "src"
+            nested.mkdir()
+            result = self.dispatch(expected=17, cwd=nested)
         summary = json.loads(result.stdout)
         self.assertTrue(summary["langsmith_native_plugin"])
         self.assertEqual(summary["langsmith"]["status"], "submitted")
-
-        nested = self.root / "src"
-        override = nested / "native"
-        shutil.copytree(plugin, override)
-        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
-                                     "FACTORY_NATIVE_PLUGIN": str(override.resolve()), "FACTORY_FIXTURE_EXIT": "0"}):
-            explicit = self.invoke("dispatch", "--langsmith-native-plugin", "native", cwd=nested)
-        self.assertTrue(explicit["langsmith_native_plugin"])
 
     def test_one_active_run_cancellation_and_no_fake_complete_transition(self):
         self.start()

@@ -29,7 +29,7 @@ def dispatch_worker(project, run, state, assignment, args):
     role_name, role_settings = select_worker(state, args.role)
     instructions = read_instructions(run, state, role_name)
     prompt = _build_worker_prompt(project, run, state, role_name, instructions, assignment, args.brief_path)
-    return claude.capture(project, run, args, role_name=role_name, role_settings=role_settings,
+    return claude.capture(project, run, role_name=role_name, role_settings=role_settings,
                           prompt=prompt, identity=_capture_identity(state), starting_commit=state["starting_commit"])
 
 

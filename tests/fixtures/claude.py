@@ -41,6 +41,11 @@ if native_plugin:
     assert os.environ["TRACE_TO_LANGSMITH"] == "true" and os.environ["CC_LANGSMITH_PROJECT"] == "fixture"
     assert os.environ["LANGSMITH_ENDPOINT"] == "https://eu.api.smith.langchain.com"
     assert os.environ["LANGSMITH_PROFILE"] == "eu" and "LANGSMITH_API_KEY" not in os.environ
+    parent, child = os.environ["CC_LANGSMITH_PARENT_DOTTED_ORDER"].split(".")
+    assert parent.endswith(dispatch["dispatch_id"]) and child.endswith(session)
+    metadata = json.loads(os.environ["CC_LANGSMITH_METADATA"])
+    assert metadata["thread_id"] == metadata["claude_session_id"] == session
+    assert all(metadata[key] == dispatch[key] for key in ("dispatch_id", "run_id", "assignment_id", "attempt"))
 else:
     assert flags <= {"--verbose", "--output-format", "--session-id", "--permission-prompts", "--model", "--effort"}
     assert os.environ.get("CLAUDE_CODE_SAFE_MODE") == os.environ.get("FACTORY_EXPECTED_SAFE_MODE")
