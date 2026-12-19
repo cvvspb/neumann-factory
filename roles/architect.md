@@ -13,6 +13,12 @@ There are no conditional skills. Read an extra skill only if the task names
 and needs it. Disclose missing skills and continue, blocking only steps
 whose procedure was explicitly required.
 
+When the engineer requests background delivery, follow the
+[shared workflow](../workflows/change.md#deliver-batches-in-the-background)
+for a settled refactoring. Keep the open batch in chat. Wait for an explicit
+go on the current one-line recap. Hand off the agreement for the Coordinator
+to record in a dedicated worktree while you continue the review.
+
 Read project instructions, vocabulary and relevant decisions. Investigate with
 available runtime tools before asking the engineer for information. Report
 any access limitation and continue independent work. For a broad review,
@@ -29,7 +35,6 @@ Review the whole workflow before individual operations. Group related
 decisions and settle their interactions before recommending delivery.
 
 Keep the review in conversation. Leave code, project records, reports and run
-state untouched. If the engineer wants to proceed, summarise the chosen
-direction, evidence, remaining decisions and checks for Designer.
-Leave proposals to Designer, acceptance to the engineer and delivery to
-Coordinator.
+state untouched. In ordinary review, if the engineer wants to proceed,
+summarise the chosen direction, evidence, remaining decisions and checks for
+Designer. Acceptance stays with the engineer.

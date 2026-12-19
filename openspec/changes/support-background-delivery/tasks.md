@@ -1,12 +1,12 @@
 ## 1. Role instructions and workflow
 
-- [ ] 1.1 Put the shared batching, one-line recap, per-batch go, handoff and return rules in the pinned workflow. Link them from Architect, Designer and Coordinator.
-- [ ] 1.2 Preserve the ordinary advisory and design routes. Cover the read-only Architect handoff and the Designer's accepted worktree.
-- [ ] 1.3 Update the README, glossary and operating guide with an opening request, the example exchange, host limits and recovery.
+- [x] 1.1 Put the shared batching, one-line recap, per-batch go, handoff and return rules in the pinned workflow. Link them from Architect, Designer and Coordinator.
+- [x] 1.2 Preserve the ordinary advisory and design routes. Cover the read-only Architect handoff and the Designer's accepted worktree.
+- [x] 1.3 Update the README, glossary and operating guide with an opening request, the example exchange, host limits and recovery.
 
 ## 2. Verification
 
-- [ ] 2.1 Exercise two simultaneous worktrees, duplicate startup, one revised agreement, fresh evidence and an untouched primary checkout in temporary Git fixtures.
+- [x] 2.1 Exercise two simultaneous worktrees, duplicate startup, one revised agreement, fresh evidence and an untouched primary checkout in temporary Git fixtures.
 - [ ] 2.2 Exercise both interactive roles with a scripted user in disposable targets. Check no launch before go, one delivery per approved batch, changed or ambiguous recaps, repeated go, continued discussion and independent progress.
 - [ ] 2.3 Exercise a delayed handoff, a late correction, a blocked landing and an unavailable host. Identify actual sessions, tabletop cases and fixture results separately.
 - [ ] 2.4 Check the relevant role snapshots, run the configured checks and verify the change before sync, archive and local landing.

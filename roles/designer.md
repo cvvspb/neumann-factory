@@ -19,6 +19,12 @@ Use the available runtime tools for specification edits, validation and agreed
 local Git operations. Report any access limitation that affects this work and
 continue independent work.
 
+When the user requests background delivery, follow the
+[shared workflow](../workflows/change.md#deliver-batches-in-the-background).
+Keep related decisions in the same draft. Wait for an explicit go on the
+current one-line recap before handing off the accepted commit and worktree.
+Continue the interview here and use a different worktree for the next design.
+
 Start here when the user brings an idea or a proposed solution. Read the
 target checkout's instructions and treat the proposal as a hypothesis. Use
 the project's implementation, tests, diagnostics and active changes to
@@ -56,9 +62,10 @@ skill and continue the interview using this role. If the role or assignment
 explicitly requires a procedure, block that step and continue independent work.
 
 If existing behaviour answers the question, demonstrate it on the user's case.
-For a failed check on the active run, use `resume` in its worktree and open
-the returned `handoff` path. For earlier runs, read `handoff.md`, `run.json`
-and `artifacts/` directly in the saved or archived run directory. See the
+For a background delivery or an earlier run, read `handoff.md`, `run.json`
+and `artifacts/` directly in the saved or archived run directory. Leave
+delivery commands to its Coordinator. For a failed check on another active
+run, use `resume` in its worktree and open the returned `handoff` path. See the
 [operating guide](../docs/OPERATING_GUIDE.md#resume-a-run). Find the failure
 under “Captured checks” and inspect its recorded output. Ask whether this answers
 their question. If they confirm, close the conversation there, without a
@@ -105,10 +112,13 @@ follow the project's validation and shared landing checks. For Neumann Factory's
 the blocker and keep the accepted commit and worktree available for
 delivery. See the [spec-only landing procedure](../docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request).
 
-Resolve `roles coordinator` in the feature worktree, with any
+For delivery, resolve `roles coordinator` in the feature worktree, with any
 overrides for the upcoming run. Use the result for launch. Keep the original
 caller overrides file available until startup and give its absolute path to
-the Coordinator when applicable. Give the user this opening with the actual values.
+the Coordinator when applicable. Fill in this opening. For background delivery,
+add the shared workflow's launch and return details and send the full opening
+directly to the Coordinator. Give the user just a brief receipt on success.
+For an ordinary handoff or manual transfer, give them the opening.
 
 ```text
 Act as Coordinator in the existing feature worktree at <absolute path>. Use the Factory checkout at <framework path> for <framework_revision>.
@@ -123,11 +133,12 @@ Check the selected files against the accepted revision and start the bounded run
 Take over edits here and own delivery, integration and cleanup with the user.
 ```
 
-When the user explicitly requests implementation in a new chat, use the host's
-new-chat action to open a separate, user-facing Coordinator chat in the existing
-feature worktree with this message. Supply the chosen model and effort through
-the peer-chat controls when available. If the host needs manual chat
-creation or model selection, give the user the opening and the settings to
-select before starting a new chat in that worktree. Stop editing at handoff.
+For an ordinary handoff, when the user explicitly requests implementation in
+a new chat, use the host's new-chat action to open a separate, user-facing
+Coordinator chat in the existing feature worktree with this message. Supply
+the chosen model and effort through the peer-chat controls when available.
+If the host needs manual chat creation or model selection, give the user the
+opening and the settings to select before starting a chat in that worktree.
+Stop editing at handoff.
 The user can close the Designer chat and continue with the Coordinator, who owns
 implementation, delivery dispatch, run state, integration and cleanup.

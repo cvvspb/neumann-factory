@@ -47,7 +47,9 @@ explicitly ask. [Spec-only merge procedure](docs/OPERATING_GUIDE.md#merge-accept
 
 A fresh **Coordinator** takes over the same worktree with the agreed scope,
 exact spec paths and accepted Git revision. The helper checks the selected files
-against that revision before starting the run. You can close the design chat.
+against that revision before starting the run. You can close the design chat
+after an ordinary handoff or keep discussing the next change there with
+[background delivery](docs/OPERATING_GUIDE.md#keep-the-conversation-open-during-delivery).
 
 If you already have an accepted spec, you can go straight to the Coordinator.
 Supply the accepted revision, exact spec paths and a dedicated feature worktree
@@ -108,6 +110,18 @@ would to a colleague. [Choose role settings before launch](docs/OPERATING_GUIDE.
 > Use the Designer role from Neumann Factory at [Factory path]. When I filter
 > the invoice table, the CSV still includes paid invoices. Look at how export
 > works today and help me pin down what the file should contain.
+
+To keep the conversation open during delivery, add this request when opening
+Designer or Architect, or use it during an existing conversation.
+
+> Stay in this role. Group related decisions and show me one line per ready
+> batch. Wait for my “go” on each recap, then ask a background Coordinator to
+> implement, verify and land that batch on local `main`. Only interrupt for
+> decisions. Show the full picture when I ask.
+
+Use the manual opening if your host cannot start a background Coordinator.
+The [operating guide](docs/OPERATING_GUIDE.md#keep-the-conversation-open-during-delivery)
+shows the exchange and how to recover an uncertain handoff.
 
 For independent accepted changes in one project, use
 [parallel runs in separate Git worktrees](docs/OPERATING_GUIDE.md#run-independent-changes-in-parallel).

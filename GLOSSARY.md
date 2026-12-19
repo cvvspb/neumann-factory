@@ -25,6 +25,9 @@ _Avoid_: starting commit, candidate commit when referring to the agreement.
 **Design handoff**:
 The **Designer**’s transfer of the existing feature worktree to a fresh **Coordinator**, who takes over edits and starts the **Run** there. The brief identifies the absolute worktree path, feature and target branches, base commit, bounded outcome, **Accepted project revision**, primary change and exact additional binding paths. It includes any delivery guidance and spec landing revision.
 
+**Batch**:
+Related decisions that form one independently testable outcome that can land on its own. In **Background delivery**, a one-line recap identifies the ready batch and local target. The user's explicit “go” for that recap authorises one handoff through local landing.
+
 ### Who owns the work
 
 **Role**:
@@ -34,7 +37,7 @@ A defined set of responsibilities and limits on an agent’s authority. Two agen
 The **Role** an engineer opens directly to understand an existing system and predict the effects of a change. Exploration stays in conversation unless the engineer requests an artefact. It requires neither an **Accepted change** nor a **Run**.
 
 **Architect**:
-The **Role** that reviews modules and interfaces and advises whether a refactoring would make a likely change easier. Its recommendations stay in conversation and carry no authority to start a **Run**.
+The read-only **Role** that reviews modules and interfaces and advises whether a refactoring would make a likely change easier. It can hand an agreed **Batch** to a **Coordinator** in **Background delivery**.
 
 **Designer**:
 The optional **Role** that helps the user resolve an open design question. When a change is needed, the **Designer** drafts it in a dedicated feature worktree and records the user's acceptance on that branch before handoff.
@@ -54,6 +57,9 @@ The on-demand **Role** that investigates a specific discrepancy, such as repeate
 _Avoid_: monitor.
 
 ### How delivery is bounded
+
+**Background delivery**:
+An interactive **Architect** or **Designer** conversation continues while a fresh **Coordinator** delivers an approved **Batch** in a dedicated feature worktree. The **Coordinator** owns the worktree and **Run** through verification, local landing and cleanup. The original conversation relays observed progress and decisions when the host supports it.
 
 **Run**:
 One bounded delivery effort owned by a **Coordinator** in the **Target project**. A fresh **Coordinator** session can resume the same **Run**.

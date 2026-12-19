@@ -1,5 +1,9 @@
 # One bounded change
 
+If the user wants to continue a review or design conversation during delivery,
+use the [background handoff](#deliver-batches-in-the-background) below.
+The Coordinator still follows the delivery steps here.
+
 For a vague idea, begin in a Designer chat with [the Designer role](../roles/designer.md).
 Explore the current project. If existing behaviour answers the question, show
 the user and close on their confirmation without drafting a change or starting a
@@ -157,3 +161,123 @@ derives guidance from recorded progress and current observations. Investigate
 interrupted work before continuing. `run.json` is authoritative, and
 `handoff.md` is a regenerated view. Checks run trusted local commands.
 Ignored output is local and needs explicit backup.
+
+## Deliver batches in the background
+
+Use this route when the user asks Architect or Designer to stay in the
+conversation while a Coordinator delivers through local landing. Ordinary
+review, drafting, acceptance and direct Coordinator entry stay available.
+
+### Group decisions and wait for go
+
+Keep one batch for decisions that depend on each other, share a migration or
+would repeatedly rewrite the same interface and checks. Split when each
+outcome is independently testable and safe to land alone. Refresh the target
+and relevant in-flight changes, including shared files, before relying on the
+code for the next recommendation. Discuss dependent work freely and defer its
+recap until the prerequisite has landed and been checked. Revisit it on a
+relevant return or the next interaction.
+
+Start with the choices most likely to change this outcome and let the user
+redirect the discussion. Separate facts, options, agreed decisions, open
+questions and deferrals in Architect's chat or Designer's draft. Establish
+the acceptance example, binding decisions and any binding paths in the
+discussion. When ready, give one line naming the batch, scope, important
+exclusions and local target. Link the draft if available. Wait for an explicit
+“go” on that recap. It can confirm the agreement and
+authorise one handoff through local landing. Follow project acceptance and
+host permission requirements. Ask again only for a new decision or required
+approval.
+
+Continue independent discussion while waiting and after sending the handoff.
+If the user says go and asks a question, answer in the same turn without
+waiting for delivery.
+Agreement with a detail, spec acceptance, silence, a topic change and wrap-up
+leave the batch unsent. Mention unsent work at wrap-up. Keep a held batch
+unsent until the user releases it with a go. Refresh the recap and wait for a
+new go when the scope changes. Clarify which batch an ambiguous go refers to
+before sending anything. Keep track of the launch attempt in chat so a repeated
+go causes no second launch, including while startup is uncertain.
+
+### Transfer ownership once
+
+Resolve `roles coordinator` for the project and use the selected Factory
+revision, runtime, model and effort. Use the installed host to open a fresh,
+independently addressable Coordinator for each independent batch. Give it a
+self-contained opening with the project, Factory path and revision, bounded
+outcome and example, invariants, intentional changes, delegated choices,
+exclusions, checks, dependencies, local target and landing authority. Include
+the original override file path if used and the available channel for returning
+questions, holds and results to this conversation. Carry the user's preference
+for when to interrupt. Send the full brief directly to the Coordinator when
+the host supports it.
+
+- **Designer.** Follow normal acceptance and use the accepted commit and
+  exact binding paths. Send the existing dedicated worktree with its absolute
+  path, branches, base, accepted revision and delivery guidance in the
+  [Designer opening](../roles/designer.md). Stop editing there at handoff.
+  Use a different worktree for the next draft.
+- **Architect.** Stay read-only. The Coordinator creates a dedicated worktree
+  from the recorded target tip and records the agreement using the project's
+  usual spec process. Before `start`, establish the accepted revision and exact
+  primary and additional binding paths. Return any new decision or required
+  review of the written specs to the original chat before starting affected
+  work. Use Designer when the change still needs design.
+
+The Coordinator owns the handed-off worktree, run state, workers, verification,
+landing and cleanup. Preserve the primary checkout's branch and local work
+while preparing delivery and follow the existing project landing procedure.
+When the host cannot launch in the background or apply the settings, name the
+limitation. Once you know no launch occurred, give the user the same usable
+opening and settings for manual transfer. Respect host permissions for
+opening and messaging sessions. Say when the host cannot relay results or
+holds. Delivery after closing the original chat depends on the host.
+
+### Report progress and recover interrupted handoffs
+
+Keep a short reference in the original conversation for each batch, with its
+Coordinator identity, worktree and run ID when known. Give a brief handoff
+receipt and relay outcomes inline, including the integrated commit and any
+cleanup left. Let the Coordinator handle routine repairs. Interrupt only for
+decisions. Bring back significant choices and blockers with evidence, options,
+trade-offs and a recommendation. If combining with the target would break
+an accepted outcome, preserve the work and report the blocked landing even
+when verification has passed.
+
+Reconcile quietly on return. Surface only decisions the user needs to make
+unless they ask for status. Then give the full picture by batch, distinguishing
+observed launch, run progress, verification, landing and cleanup. Include
+pending work and uncertainty. Use host returns and interactions with the
+user. Do not add a queue, polling service or separate run record.
+
+On return, interruption or uncertain launch, reconcile the host session,
+actual worktrees, active or archived run records and target history. Architect
+and Designer inspect those records without operating the run. A complete
+run can still await landing. A missing worktree alone leaves the outcome
+unknown. Before retrying or opening a manual replacement, establish whether
+the original started and account for its session, workers and effects. Use
+the existing [takeover procedure](../docs/OPERATING_GUIDE.md#resume-a-run)
+for an active run after confirming the prior owner has stopped. Keep one owner
+and wait for evidence when ownership is uncertain.
+
+### Hold or revise an agreement
+
+Fold accepted revisions into the open draft before launch and refresh the
+recap. After handoff, keep compatible additions for a follow-up with its own
+recap and go. Send corrections to the current Coordinator. Request a hold
+immediately if the agreed delivery is now unacceptable. Check for the
+Coordinator's acknowledgement and inspect the target before reporting that
+landing stopped. While either is uncertain, report the hold as pending.
+
+On receipt, the Coordinator pauses affected work if landing is still pending,
+accounts for workers, preserves evidence and reports what stopped. Check for
+holds immediately before the final landing step and follow the existing
+landing checks and lock. If landing may already have occurred, inspect the
+target and report the actual outcome. Leave paused work held until the user
+gives direction.
+
+Correct an already landed change through a new change. For a revised agreement
+after handoff, keep the same owner and require a new recap and go. If the run
+started, the Coordinator accounts for workers, cancels and follows step 4
+with a new accepted revision, a linked run, fresh checks and a fresh verdict.
+Preserve the old inputs and evidence and honour the repair limit.

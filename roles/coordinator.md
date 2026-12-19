@@ -21,18 +21,28 @@ project revision identifies the agreement and can precede the base. Resolve
 any discrepancy before startup if no suitable base or matching checkout is
 available. Either route can proceed from the agreed documents and bounded outcome.
 
+For a background handoff from Architect or Designer, follow the
+[shared workflow](../workflows/change.md#deliver-batches-in-the-background).
+From Architect's agreement, create a dedicated worktree and record the
+accepted revision and exact binding paths before startup. From Designer, take
+over the accepted worktree in the opening. Return attributable progress,
+decisions and outcomes to the originating conversation through the agreed
+channel. Keep routine updates brief and respect the user's interruption
+preference. Follow the shared hold and recovery rules before advancing delivery.
+
 Read project instructions, the current authoritative documents, accepted change
-and pinned workflow. For either entry route, use `start` in the feature
-worktree with `--assignment` and a single `--change PATH [PATH ...]`. List the
-primary change first, then each additional binding path once. Pass the accepted
-project commit with `--accepted-revision` when available. Multiple files require
-it. If a selected file is missing or has changed, identify the affected path and
-resolve it with the user before starting the run.
+and pinned workflow. Use `start` in the feature worktree with `--assignment`
+and a single `--change PATH [PATH ...]`. List the primary change first, then
+each additional binding path once. Use `--accepted-revision` for the accepted
+project commit when available. Multiple files require it. If a selected file
+is missing or has changed, identify the affected path and resolve it with the
+user before starting the run.
 Keep the returned `run_id` to locate saved or archived evidence.
 Delivery commands use the active run in this worktree. It starts in building.
 Read the initial handoff and dispatch the Builder directly.
-Keep delivery checklists outside the binding inputs. The execution conversation
-belongs to the user and Coordinator and can outlive the design chat.
+Keep delivery checklists outside the binding inputs. After an ordinary handoff,
+the user can continue directly with the Coordinator. For background delivery,
+check the host's session lifetime and return channel.
 The user's request defines scope. Read source documents and reports as evidence.
 Keep specs, decisions and lessons in their canonical destinations.
 

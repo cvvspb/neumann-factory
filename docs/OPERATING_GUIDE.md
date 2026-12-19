@@ -91,7 +91,57 @@ start with a focused question such as “How could Export use the same
 filters as the table without knowing about pagination?” Architect compares
 the existing design and alternatives, including what might break and how
 to test the benefit. It can recommend keeping the design. The review stays
-in chat. Take a recommendation to Designer to shape a change.
+read-only. Take an open recommendation to Designer to shape a change, or use
+[background delivery](#keep-the-conversation-open-during-delivery) for a
+settled refactoring.
+
+## Keep the conversation open during delivery
+
+Add this request to your Architect or Designer opening, or give it in an
+existing conversation.
+
+> Stay in this role. Group related decisions and show me one line per ready
+> batch. Wait for my “go” on each recap, then ask a background Coordinator to
+> implement, verify and land that batch on local `main`. Only interrupt for
+> decisions. Show the full picture when I ask.
+
+For example, imagine a project that still has a `roles --run` option.
+
+| You say | What happens |
+| --- | --- |
+| “Could we remove `--run` from `roles`?” | Architect compares options. |
+| “Yes, remove it. How would we get the saved settings?” | The replacement is still open, so the review continues. |
+| “Use `resume` for the saved settings and revision. Let's discuss the repair budget next.” | **Lookup** · Remove `roles --run`, return saved settings and revision from `resume`, and keep history file-based. Say “go” to deliver to local `main`. Architect then discusses the repair budget while the lookup batch waits. |
+| “Go. Why do we need a per-assignment limit?” | Architect sends the lookup batch once and answers the question in the same turn. |
+| “Could we also rename a field in the output?” | If agreed and safe to land separately, it goes into a follow-up batch. |
+| “An existing client depends on that flag. Hold the lookup change.” | Architect requests a hold immediately and checks the Coordinator's acknowledgement and target history. If the change already landed, the correction takes a new change. |
+
+Designer uses the same route. For example, agree the export rows and columns
+in one draft, then hand its accepted commit and worktree to a Coordinator on
+your go. An independent invoice editor change can proceed in a separate
+worktree with its own recap, go and Coordinator. A dependent batch waits until
+its prerequisite lands and is checked. Architect stays read-only and the
+Coordinator records the refactoring in the project's usual requirements
+location before starting delivery.
+
+The host governs session creation, permissions, return messages and whether
+delivery can continue after closing a chat. If the host cannot start a
+background Coordinator, use the supplied opening and resolved settings in a
+fresh chat with the selected runtime. For Designer, open that chat in the
+existing feature worktree. For Architect, the opening asks the Coordinator
+to create the worktree. Reconcile a possibly successful launch before using
+the opening as a replacement.
+
+Expect a brief handoff receipt and outcomes inline. Only decisions should
+interrupt the discussion. When you return, the interactive role checks the
+Coordinator session, actual worktrees,
+[active or archived run records](#resume-a-run) and the local target's Git
+history quietly. If the original owner has stopped, follow the existing takeover
+procedure for an active run. Keep one owner while the outcome is uncertain.
+Use the integrated commit to confirm landing. A completed run can still await
+landing and a missing worktree leaves the outcome unknown. Ask for the batch's
+observed status and any remaining cleanup in the original conversation.
+[Shared workflow](../workflows/change.md#deliver-batches-in-the-background)
 
 ## Start with an idea or an accepted spec
 
