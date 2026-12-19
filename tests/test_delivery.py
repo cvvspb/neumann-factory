@@ -440,9 +440,9 @@ else:
                 assert "--role-overrides " + json.dumps(str(overrides)) in brief
                 assert "--coordinator-selection " + json.dumps(str(selection)) in brief
                 assert brief.endswith("fixture accepted brief\\n")
-                if os.environ.get("FIXTURE_COORDINATOR_MISMATCH"):
+                if mismatch := os.environ.get("FIXTURE_COORDINATOR_MISMATCH"):
                     print(json.dumps({"type": "thread.started", "thread_id": "fixture",
-                                      "model": "gpt-6.2-sol"}), flush=True)
+                                      **json.loads(mismatch)}), flush=True)
                 else:
                     helper = [sys.executable, str(root / "factory/neumann-factory"), "--project", str(workspace)]
                     config = workspace / ".agent/project.json"
@@ -502,10 +502,15 @@ else:
         self.assertEqual(state["role_settings"]["verifier"]["runtime"], "codex")
         self.assertEqual((metadata["requested_model"], metadata["requested_effort"]), ("gpt-6-luna", "medium"))
         self.assertIsNone(metadata["observed_model"])
-        mismatch, folder = driver("reported-mismatch", configured_env | {"FIXTURE_COORDINATOR_MISMATCH": "1"})
-        self.assertEqual(mismatch.returncode, 2, mismatch.stdout + mismatch.stderr)
-        self.assertIn("Coordinator reported a settings mismatch", mismatch.stderr)
-        self.assertEqual(resources.read_json(folder / "result.json")["settings_mismatch"], {"model": "gpt-6.2-sol"})
+        for field, value in (("model", "gpt-6.2-sol"), ("effort", "high")):
+            with self.subTest(field=field):
+                observation = {"reasoning_effort" if field == "effort" else field: value}
+                mismatch, folder = driver("mismatched-" + field, configured_env | {
+                    "FIXTURE_COORDINATOR_MISMATCH": json.dumps(observation),
+                })
+                self.assertEqual(mismatch.returncode, 2, mismatch.stdout + mismatch.stderr)
+                self.assertIn("Coordinator reported a settings mismatch", mismatch.stderr)
+                self.assertEqual(resources.read_json(folder / "result.json")["settings_mismatch"], {field: value})
 
     def test_bundled_scored_driver_pins_roles_and_preserves_mismatched_grade(self):
         factory_repo, revision = self.make_factory_fixture(scored=True)

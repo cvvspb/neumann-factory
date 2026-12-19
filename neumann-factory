@@ -68,7 +68,6 @@ def parser():
     lookup.add_argument("--role", choices=sorted(ROLE_DEFAULTS), help="Include this role's native CLI arguments.")
     lookup.add_argument("--overrides", type=Path, help="Caller role overrides JSON.")
     lookup.add_argument("--run", help="Use the resolved selections saved for this run.")
-    lookup.add_argument("--coordinator-open", action="store_true", help="Compare observations with the Coordinator selection.")
     begin = sub.add_parser("start")
     begin.add_argument("--run")
     begin.add_argument("--change", required=True)
@@ -81,12 +80,8 @@ def parser():
     begin.add_argument("--required")
     begin.add_argument("--reason")
     begin.add_argument("--role-overrides", type=Path, help="Caller role overrides JSON.")
-    open_mode = begin.add_mutually_exclusive_group()
-    open_mode.add_argument("--coordinator-selection", type=Path, metavar="FILE",
-                           help="Role settings JSON used to open a fresh Coordinator.")
-    open_mode.add_argument("--coordinator-open", action="store_true", help="Validate an already-open Coordinator.")
-    begin.add_argument("--coordinator-confirmed", type=Path, metavar="FILE",
-                       help="User-confirmed settings JSON for the already-open Coordinator alone.")
+    begin.add_argument("--coordinator-selection", type=Path, metavar="FILE",
+                       help="Role settings JSON used to open a fresh Coordinator.")
     add_launch_arguments(sub.add_parser("launch", help="Launch a Claude Code worker or retry tracing a capture."))
     cp = sub.add_parser("checkpoint")
     cp.add_argument("--run", required=True)
@@ -113,9 +108,8 @@ def parser():
     command.add_argument("--id", required=True)
     sub.add_parser("resume").add_argument("--run", required=True)
     sub.add_parser("complete").add_argument("--run", required=True)
-    for command in (lookup, begin, cp):
-        if command is not lookup:
-            command.add_argument("--session-id", default="unknown")
+    for command in (begin, cp):
+        command.add_argument("--session-id", default="unknown")
         for field in ROLE_FIELDS:
             command.add_argument("--" + field, default="unknown", help=f"Runtime-observed {field}, if available.")
     return p

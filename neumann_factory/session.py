@@ -80,7 +80,8 @@ def _find_session_problem(run, state, session):
     if session_id != "unknown":
         related = [item for item in state["sessions"] if item["role"] == role and item["session_id"] == session_id]
     for item in related:
-        if item.get("mismatches"):
+        # An interactive Coordinator reports observations. Captured dispatches must match their launch.
+        if item.get("mismatches") and (role != "coordinator" or item.get("capture")):
             return f"{role} session {session_id} reported a settings mismatch: " + "; ".join(item["mismatches"])
         if item.get("launch_failure"):
             return f"{role} session {session_id} failed with settings {item['requested']}: {item['launch_failure']}"
@@ -89,7 +90,7 @@ def _find_session_problem(run, state, session):
     return None
 
 
-def require_coordinator_settings(run, state):
+def require_coordinator_session(run, state):
     """Refuse a state change if the latest Coordinator session has an unresolved problem."""
     problem = _find_session_problem(run, state, _find_latest_session(state, "coordinator"))
     if problem:
@@ -174,12 +175,9 @@ def _resolve_producer(state, role, imported, session_id, report):
     return latest
 
 
-def record_coordinator(run, state, session_id, observations, confirmation):
+def record_coordinator(state, session_id, observations):
     """Retain the initial Coordinator observations, including mismatches."""
-    details = {"user_confirmed": confirmation} if confirmation else {}
-    session = _describe_launch(state, "coordinator", session_id, observations, **details)
-    state["sessions"].append(session)
-    return _find_session_problem(run, state, session)
+    state["sessions"].append(_describe_launch(state, "coordinator", session_id, observations))
 
 
 def record_launch(run, state, request):

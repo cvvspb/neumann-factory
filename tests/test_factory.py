@@ -604,10 +604,7 @@ class FactoryTests(unittest.TestCase):
             with self.subTest(role=role):
                 self.assertIn("invalid choice", self.cp("--session-role", role, expected=2).stderr)
                 self.assertIn("invalid choice", self.dispatch("--role", role, "--local-only", expected=2).stderr)
-                direct = ("role-settings", "--role", role)
-                refused = self.call(*direct, "--coordinator-open", expected=2)
-                self.assertIn(f"Open {role.capitalize()} directly", refused.stderr)
-                self.assertEqual(self.call(*direct)["role_settings"][role]["effort"], "low")
+                self.assertEqual(self.call("role-settings", "--role", role)["role_settings"][role]["effort"], "low")
         self.assertEqual(self.state(), state)
         for saved in (selection["role_settings"], None):
             if saved is None:
@@ -620,29 +617,78 @@ class FactoryTests(unittest.TestCase):
             self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
             self.assertEqual(self.state(), before)
 
-    def test_already_open_coordinator_requires_evidence_or_confirmation(self):
-        begin = ("start", "--run", "risk", "--change", "requirements.md", "--assignment",
-                 str(self.assignment), "--next", "Build R1", "--coordinator-open")
-        observations = ("--runtime", "codex", "--model", "gpt-6-luna")
-        result = self.call(*begin, *observations, expected=2)
-        self.assertIn("requested gpt-6.2-sol, observed gpt-6-luna", result.stderr)
-        self.assertIn("effort: requested high, observed unknown", result.stderr)
-        self.assertIn("open a fresh Coordinator", result.stderr)
-        self.assertFalse(self.directory.exists())
-        coordinator = {"runtime": "codex", "model": "gpt-6-luna", "effort": "medium"}
-        confirmation = self.role_file({"coordinator": coordinator}, "confirmation.json")
+    def test_cli_rejects_removed_coordinator_options(self):
+        start = ("start", "--change", "requirements.md", "--assignment", str(self.assignment), "--next", "Build")
+        for args in ((*start, "--coordinator-open"), (*start, "--coordinator-confirmed", "settings.json"),
+                     ("role-settings", "--coordinator-open"), ("role-settings", "--runtime", "codex"),
+                     ("role-settings", "--model", "gpt-6-luna"), ("role-settings", "--effort", "medium")):
+            with self.subTest(args=args):
+                self.assertIn("unrecognized arguments", self.call(*args, expected=2).stderr)
+        self.assertFalse((self.root / ".agent/runs").exists())
+
+    def test_interactive_coordinator_can_start_and_resume_with_unknown_settings(self):
+        self.start()
+        self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+        self.cp("--session-role", "coordinator", "--session-id", "resumed")
+        initial, resumed = self.state()["sessions"]
+        self.assertEqual((initial["session_id"], resumed["session_id"]), ("unknown", "resumed"))
+        for session in (initial, resumed):
+            self.assertEqual(session["role"], "coordinator")
+            self.assertEqual(session["observed"], dict.fromkeys(("runtime", "model", "effort"), "unknown"))
+            self.assertFalse(session["mismatches"])
+        self.check()
+        self.report()
+        self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
+
+    def test_interactive_coordinator_differences_do_not_change_choices_or_block_delivery(self):
         override = self.role_file({"builder": {"effort": "low"}})
-        self.call(*begin, *observations, "--coordinator-confirmed", confirmation, "--role-overrides", override)
-        saved = self.state()
-        session, = saved["sessions"]
-        self.assertEqual(session["user_confirmed"], coordinator)
-        self.assertEqual(session["requested"], coordinator)
-        self.assertEqual(session["observed"], coordinator | {"effort": "unknown"})
-        self.assertEqual(saved["role_settings"]["coordinator"]["sources"], dict.fromkeys(coordinator, "caller"))
-        self.assertEqual(saved["role_settings"]["builder"]["effort"], "low")
-        saved_args = ("role-settings", "--run", "risk", "--coordinator-open", *observations)
-        self.assertIn("resumed run uses its saved selection", self.call(*saved_args, expected=2).stderr)
-        self.assertEqual(self.call(*saved_args, "--effort", "medium")["role_settings"], saved["role_settings"])
+        selection = self.call("role-settings", "--role", "coordinator", "--overrides", override)
+        self.start("--role-overrides", override, "--session-id", "first", "--runtime", "codex", "--model", "gpt-6-luna")
+        initial, = self.state()["sessions"]
+        self.assertEqual(initial["session_id"], "first")
+        self.assertEqual(initial["requested"], {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"})
+        self.assertEqual(initial["observed"], {"runtime": "codex", "model": "gpt-6-luna", "effort": "unknown"})
+        self.assertEqual(initial["mismatches"], ["model: requested gpt-6.2-sol, observed gpt-6-luna"])
+        self.assertNotIn("user_confirmed", initial)
+        self.assertFalse(self.call("resume", "--run", "risk")["mismatches"])
+        self.cp("--session-role", "coordinator", "--session-id", "returning", "--runtime", "claude-code",
+                "--model", "claude-sonnet-5", "--effort", "medium")
+        current = self.state()["sessions"][-1]
+        self.assertEqual(current["requested"], initial["requested"])
+        self.assertEqual(current["observed"], {
+            "runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium",
+        })
+        self.assertEqual(self.call("role-settings", "--run", "risk", "--role", "coordinator"), selection)
+        self.cp("--next", "Capture checks")
+        self.check()
+        self.report(session_args=("--session-role", "verifier", "--session-id", "verified"))
+        self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
+        self.assertEqual(self.state()["role_settings"], selection["role_settings"])
+
+    def test_coordinator_launch_failure_still_blocks_progress(self):
+        self.start()
+        self.check()
+        self.report()
+        failure = self.cp("--session-role", "coordinator", "--session-id", "refused", "--effort", "low",
+                          "--launch-failure", "saved model unavailable", expected=2)
+        self.assertIn("saved model unavailable", json.loads(failure.stdout)["session_problem"])
+        self.assertIn("saved model unavailable", self.cp(expected=2).stderr)
+        self.assertIn("saved model unavailable", self.check(expected=2).stderr)
+        self.assertIn("saved model unavailable", self.call("complete", "--run", "risk", expected=2).stderr)
+        self.cp("--session-role", "coordinator", "--session-id", "retry", "--phase", "verifying", "--clear-blockers")
+        self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
+
+    def test_dispatched_coordinator_capture_still_requires_saved_settings(self):
+        settings = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
+        self.start("--role-overrides", self.role_file({"coordinator": settings}))
+        self.fixture_executable("claude")
+        env = dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"],
+                   FACTORY_FIXTURE_EXIT="0", FACTORY_OBSERVED_EFFORT="low")
+        launch = self.dispatch("--role", "coordinator", "--local-only", env=env, expected=2)
+        capture = Path(json.loads(launch.stdout)["capture_directory"]) / "invocation.json"
+        blocked = self.cp("--session-capture", str(capture), expected=2)
+        self.assertIn("effort: requested high, observed low", json.loads(blocked.stdout)["session_problem"])
+        self.assertIn("settings mismatch", self.check(expected=2).stderr)
 
     def test_fresh_coordinator_prelaunch_agreement_and_saved_repair_choices(self):
         override = self.role_file({"coordinator": {"effort": "medium"}, "builder": {"model": "gpt-6-luna"}})
@@ -650,16 +696,16 @@ class FactoryTests(unittest.TestCase):
         receipt.write_text(json.dumps(self.call("role-settings", "--role", "coordinator", "--overrides", override)))
         begin = ("start", "--run", "risk", "--change", "requirements.md", "--assignment",
                  str(self.assignment), "--next", "Build R1")
-        self.assertIn("open a fresh Coordinator", self.call(*begin, "--coordinator-open", expected=2).stderr)
         self.project_roles({"coordinator": {"runtime": "codex", "model": "gpt-6.2-astra"}})
         args = ("--role-overrides", override, "--coordinator-selection", str(receipt))
         self.assertIn("changed since pre-launch", self.call(*begin, *args, expected=2).stderr)
         self.assertFalse(self.directory.exists())
         receipt.write_text(json.dumps(self.call("role-settings", "--role", "coordinator", "--overrides", override)))
-        self.call(*begin, *args, "--session-id", "new-coordinator", "--runtime", "codex")
+        self.call(*begin, *args, "--session-id", "new-coordinator", "--runtime", "codex", "--effort", "high")
         saved = self.state()["role_settings"]
+        self.assertEqual(saved, json.loads(receipt.read_bytes())["role_settings"])
         self.assertEqual(self.state()["sessions"][0]["observed"], {
-            "runtime": "codex", "model": "unknown", "effort": "unknown",
+            "runtime": "codex", "model": "unknown", "effort": "high",
         })
         self.project_roles({"coordinator": {"runtime": "codex", "model": "gpt-6.2-sol"},
                             "builder": {"runtime": "codex", "model": "gpt-6.2-astra"}})
@@ -763,8 +809,8 @@ class FactoryTests(unittest.TestCase):
             first_capture = str(Path(first["capture_directory"]) / "invocation.json")
             blocked = self.cp("--session-capture", first_capture, expected=2)
             self.assertIn("reported a settings mismatch", json.loads(blocked.stdout)["session_problem"])
-            self.assertEqual(self.state()["sessions"][0]["requested"], first["requested"])
-            self.assertEqual(self.state()["sessions"][0]["observed"], first["observed"])
+            self.assertEqual(self.state()["sessions"][-1]["requested"], first["requested"])
+            self.assertEqual(self.state()["sessions"][-1]["observed"], first["observed"])
             self.check()
             self.assertIn("reported a settings mismatch", self.report(expected=2).stdout)
             self.assertIsNone(self.state()["active_verifier"])
@@ -778,7 +824,7 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(self.call("complete", "--run", "risk")["phase"], "complete")
 
     def test_separate_verifier_report_binds_to_the_producing_session_after_mismatch(self):
-        self.start()
+        self.start("--model", "gpt-6-luna")
         self.check()
         observations = ("--session-role", "verifier", "--runtime", "claude-code", "--effort", "high")
         self.cp(*observations, "--session-id", "mismatch", "--model", "claude-sonnet-5", expected=2)

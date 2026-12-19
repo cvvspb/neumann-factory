@@ -34,16 +34,15 @@ Keep specs, decisions and lessons in their canonical destinations.
 
 For a fresh launch, have the caller resolve `role-settings --role coordinator`
 before opening the chat. At `start`, pass the `--coordinator-selection` JSON
-used to open it and the same `--role-overrides` file, if supplied. Record runtime
-observations with `--runtime`, `--model` and `--effort` as available.
-For an already-open chat, compare the available observations before `start`.
-Use `start --coordinator-open` to check them. If they differ or are incomplete,
-show the difference and ask the user to confirm the app's complete current
-Coordinator choice for adoption with `--coordinator-confirmed`. If they cannot
-confirm, open a fresh chat using the intended settings. Use
-`role-settings --run RUN --role coordinator` before a fresh resume. An
-already-open chat resuming the run compares its known settings with that saved
-choice and opens a suitable fresh session if it cannot establish agreement.
+used to open it and the same `--role-overrides` file, if supplied. Before a
+fresh resume, use `role-settings --run RUN --role coordinator` for the saved
+launch settings.
+
+If assigned to an existing chat, start or resume without asking for settings
+confirmation. Record the available `--session-id`, `--runtime`, `--model` and
+`--effort` at `start` or on return with `checkpoint --session-role coordinator`.
+Leave unavailable observations unknown. Continue even if the chat's settings
+differ from the saved choices. Keep those launch choices intact.
 See the [operating guide](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
 
 Own one bounded run and one builder at a time. Use the helper as the sole writer
@@ -62,8 +61,8 @@ For the Verifier, use `--role verifier` with a focused review brief and the
 needed read permissions. Import the completed `invocation.json` in a separate
 `checkpoint --session-capture FILE`. For host launches, record
 runtime evidence with `checkpoint --session-role ROLE` and available observation
-flags. Missing observations stay unknown. A reported mismatch blocks that
-session's result. Preserve its evidence and record a suitable fresh session
+flags. Missing observations stay unknown. A reported worker mismatch blocks
+that worker's result. Preserve its evidence and record a suitable fresh session
 before relying on a replacement result. If an explicit setting is rejected,
 surface the role, setting and reason. Retry the saved settings when available.
 Changing them requires accounting for surviving workers, cancelling the old run,

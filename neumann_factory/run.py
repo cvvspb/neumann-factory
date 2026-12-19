@@ -77,9 +77,8 @@ def lookup_role_settings(args, root, framework):
     """Read saved choices for a run or resolve a fresh launch against the selected revision."""
     roles = role.RUN_ROLES
     if args.role is not None and args.role not in role.RUN_ROLES:
-        require(args.run is None and not args.coordinator_open,
-                f"Open {args.role.capitalize()} directly with role-settings --role {args.role}, "
-                "without --run or --coordinator-open.")
+        require(args.run is None, f"Open {args.role.capitalize()} directly with role-settings --role {args.role}, "
+                "without --run.")
         roles = (args.role,)
     if args.run:
         require(args.overrides is None, "A saved run keeps its role choices; overrides require a new run.")
@@ -93,8 +92,6 @@ def lookup_role_settings(args, root, framework):
         read_pinned_helper(framework, revision)
         caller = role.read_overrides(args.overrides, "caller overrides") if args.overrides else {}
         selections = role.resolve_roles(config.get("roles", {}), role.read_installation_defaults(framework), caller, roles)
-    if args.coordinator_open and selections:
-        role.verify_open_coordinator(selections["coordinator"], role.get_observed_settings(args))
     result = {"framework_revision": revision, "role_settings": selections}
     if args.role and selections:
         result["role"] = args.role
@@ -175,7 +172,7 @@ class Run:
         revision = select_framework_revision(framework, config)
         preflight = role.read_preflight(args.coordinator_selection, revision)
         _, entries, fingerprint = read_inputs(root, framework, agreement, revision, configuration)
-        selections, values, confirmed = role.resolve_for_start(framework, config, args, preflight)
+        selections = role.resolve_for_start(framework, config, args.role_overrides, preflight)
         required = _select_checks(config, args.required, args.reason)
         require(Path(args.assignment).read_bytes().strip(), "Empty assignment.")
         current = read_candidate(root)
@@ -194,15 +191,11 @@ class Run:
                  "repair_limit": config.get("repair_limit", 2), "run_repairs": 0,
                  "blockers": [], "next_action": args.next, "checks": [], "reports": [],
                  "active_verifier": None, "history": []}
-        problem = None
-        if args.coordinator_open or args.coordinator_selection:
-            problem = session.record_coordinator(run, state, args.session_id, values, confirmed)
+        session.record_coordinator(state, args.session_id, role.get_observed_settings(args))
         instance = cls(root, framework, run, state)
         instance._save("start", args.reason or "Bounded assignment accepted from " + args.change)
         result = {"run_id": run_id, "handoff": str(run / "handoff.md"), "accepted_input_fingerprint": fingerprint}
         result.update(observe_run(root, run, state, "run_started"))
-        if problem:
-            result.update(exit_code=2, session_problem=problem)
         return result
 
     def commit_checkpoint(self, args: Checkpoint):
@@ -210,7 +203,7 @@ class Run:
         run, state = self.directory, self._state
         require(state["phase"] not in TERMINAL, "Terminal run; use resume to inspect or start a new bounded run.")
         if args.phase != "cancelled" and args.session_role != "coordinator":
-            session.require_coordinator_settings(run, state)
+            session.require_coordinator_session(run, state)
         require(not (args.repair and args.new_assignment), "Repair and new assignment are separate checkpoints.")
         require(args.required is None or args.reconcile, "Changing required checks needs --reconcile.")
         require(args.accepted_revision is None or args.reconcile, "Updating the accepted revision needs --reconcile.")
@@ -302,7 +295,7 @@ class Run:
     def execute_check(self, check_id: str):
         """Check workflow preconditions before capturing a configured command."""
         run, state = self.directory, self._state
-        session.require_coordinator_settings(run, state)
+        session.require_coordinator_session(run, state)
         require(state["phase"] in {"building", "verifying"}, "Checks require building or verifying phase.")
         problems = self._find_mismatches()
         require(not problems, "; ".join(problems) + " Use checkpoint --reconcile.")
@@ -314,7 +307,7 @@ class Run:
         root, run, state = self.root, self.directory, self._state
         problems = self._find_mismatches()
         require(not problems, "; ".join(problems))
-        session.require_coordinator_settings(run, state)
+        session.require_coordinator_session(run, state)
         require(not read_candidate(root)["status"], "dirty_unrelated_tree: completion needs a clean committed candidate. "
                 "Preserve these paths and deliberately commit authorized work or start a new run in a clean checkout:\n" +
                 read_candidate(root)["status"])

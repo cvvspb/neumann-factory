@@ -59,8 +59,8 @@ private record. To save a view, specify the artefact and destination, for
 example “Save just the export sequence in `docs/export.md`.”
 
 Take a proposed change to the Designer or an accepted one to the Coordinator.
-Explorer opens independently of delivery. Omit `--run` and
-`--coordinator-open`. No attachment or run is created.
+Explorer opens independently of delivery. Omit `--run`. No attachment or
+run is created.
 
 ## Review modules and interfaces
 
@@ -78,8 +78,7 @@ once the Factory's local `main` includes the role. The project pin stays intact.
 
 Apply `role_settings.architect` in the host or pass `argv` to the selected
 runtime. Use the returned `framework_revision` for the role and both skills.
-As with Explorer, omit `--run` and `--coordinator-open`. No project attachment
-or delivery run is needed.
+As with Explorer, omit `--run`. No project attachment or delivery run is needed.
 
 > Use roles/architect.md from Neumann Factory at [Factory path], revision
 > [framework_revision]. I'm using Codex with gpt-6.2-sol at high effort.
@@ -254,23 +253,30 @@ requires Codex for the delivery roles. See the [evaluation guide](../evaluation/
 
 #### Already-open Coordinator
 
-If your Coordinator chat is already open, compare its **runtime observations**
-with the intended selection by supplying the available `--runtime`, `--model`
-and `--effort` to `start --coordinator-open`. Supply `--session-id` if
-available. The helper refuses to start when evidence differs or is incomplete.
-The user may confirm the app's complete current settings and adopt them for
-the Coordinator alone. Save that confirmation in a separate JSON file such as
-`{"roles":{"coordinator":{"runtime":"codex","model":"gpt-6-luna","effort":"medium"}}}`
-and pass `--coordinator-confirmed FILE` with `--coordinator-open`. Keep any
-runtime observation flags separate. An effort missing from runtime evidence
-stays unknown even when the user confirms it. If the user cannot confirm the
-complete choice, open a fresh Coordinator with the intended selection.
+You can start or resume a run in your current chat without confirming its
+settings. On `start`, supply `--session-id`, `--runtime`, `--model` and
+`--effort` when the runtime reports them. Omit any you cannot observe.
+If you assigned the role to an existing chat, omit `--coordinator-selection`.
 
-For a resumed run, use `role-settings --run RUN --role coordinator` before
-opening the fresh Coordinator. An already-open chat can add
-`--coordinator-open` and the available observation flags to that lookup. If
-agreement cannot be established, use the saved choice to open a fresh chat.
-Record its observations with `checkpoint --session-role coordinator`.
+On return, read `resume` and record the chat with
+`checkpoint --session-role coordinator`. For example, if the runtime reports
+a model but no effort, use the following command.
+
+```sh
+python3 "$FACTORY/neumann-factory" checkpoint --run "$RUN" \
+  --reason 'Resumed in an existing chat' --session-role coordinator \
+  --runtime codex --model gpt-6-luna
+```
+
+The session in `run.json` records the observed model and leaves effort
+unknown. Differences from the saved settings stay visible there and do
+not block interactive delivery. The saved launch choices for every role
+stay intact. Before opening a fresh Coordinator for that run, use
+`role-settings --run "$RUN" --role coordinator` to retrieve its saved choice.
+
+An explicit launch failure still blocks progress. A Coordinator dispatched
+through `launch` must match its saved settings, and a model-matched evaluation
+still rejects a different Coordinator model or effort.
 
 ### Load skills for a role or task
 
@@ -691,8 +697,8 @@ the shared project configuration as it stands. For a single accepted Markdown
 file, pass `--change` and `--accepted-revision` without `--binding-file`.
 
 Use the same `--role-overrides "$OVERRIDES"` when the pre-launch resolution
-used caller overrides. For an already-open Coordinator, use the open-chat
-procedure above. For a fresh session, supply available runtime observations and
+used caller overrides. For an [already-open Coordinator](#already-open-coordinator),
+omit `--coordinator-selection`. Record available runtime observations and
 the session ID at `start` or later through `checkpoint`.
 
 Immediately before dispatching a Builder through the host runtime, run the
@@ -781,7 +787,8 @@ the run's Factory revision and role choices fixed.
 
 Before pausing, checkpoint completed work in `--reason`, blockers via repeated
 `--blocker`, and a concrete `--next`. Record observable session information with
-`--session-role`, `--session-id`, `--runtime`, `--model`; unknown is the default.
+`--session-role`, `--session-id`, `--runtime`, `--model` and `--effort`.
+Missing observations stay unknown.
 
 `resume --run ID` compares current facts and regenerates `handoff.md` without
 changing `run.json` or rerunning anything. Read the handoff, current canonical
@@ -848,15 +855,16 @@ codex exec --json -C "$PROJECT" --sandbox read-only \
   --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" - < /path/to/fresh-review-brief.txt
 ```
 
-Start a new session for each role. A resumed Coordinator is a fresh session
-reading the saved run files. When opening a session manually, supply the same
-role and task pointers. Tool permissions remain the runtime's responsibility.
+Start a fresh session for each worker. A Coordinator can resume from the
+saved run files in a fresh or [existing chat](#already-open-coordinator).
+When opening a session manually, supply the same role and task pointers.
+Tool permissions remain the runtime's responsibility.
 
 Record the native session ID, requested settings and available runtime
 observations through `checkpoint --session-role ROLE --session-id ID` with
 `--runtime`, `--model` and `--effort` for fields the runtime reports. Leave flags
 for unavailable observations out. Keep any observed setting even when it differs.
-The helper records the disagreement and refuses to import that result. The
+For a worker, the helper records the disagreement and refuses that result. The
 Coordinator can record a fresh session using the saved selection, then import
 that session's report. Import the report together with its session evidence
 using `--report-kind ROLE --report FILE`. After a mismatch in the same

@@ -118,14 +118,6 @@ def find_setting_mismatches(selection, observations):
             for field in ROLE_FIELDS if observations[field] not in {"unknown", selection[field]}]
 
 
-def verify_open_coordinator(selection, observations):
-    differences = [f"{field}: requested {selection[field]}, observed {observations[field]}"
-                   for field in ROLE_FIELDS if observations[field] != selection[field]]
-    require(not differences, "Open Coordinator settings differ or are unknown (" + "; ".join(differences) +
-            "). Confirm the app's complete settings for a new run or open a fresh Coordinator "
-            "with the requested settings. A resumed run uses its saved selection.")
-
-
 def read_preflight(path, revision):
     """Reject an obsolete Coordinator selection before reading the selected sources."""
     if path is None:
@@ -135,28 +127,12 @@ def read_preflight(path, revision):
     return preflight
 
 
-def resolve_for_start(framework, config, args, preflight):
-    """Freeze settings for the run and reconcile the open or preselected Coordinator."""
-    caller = read_overrides(args.role_overrides, "caller overrides") if args.role_overrides else {}
+def resolve_for_start(framework, config, overrides, preflight):
+    """Freeze launch choices for the run and validate any pre-launch selection."""
+    caller = read_overrides(overrides, "caller overrides") if overrides else {}
     installation = read_installation_defaults(framework)
-    values = get_observed_settings(args)
-    confirmed = None
-    require(not args.coordinator_confirmed or args.coordinator_open,
-            "--coordinator-confirmed applies only to an already-open Coordinator.")
-    if args.coordinator_confirmed:
-        confirmation = read_overrides(args.coordinator_confirmed, "user-confirmed Coordinator settings",
-                                 require_runtime=True)
-        require(confirmation.keys() == {"coordinator"} and confirmation["coordinator"].keys() == set(ROLE_FIELDS),
-                "Confirm the complete runtime, model and effort for the Coordinator alone.")
-        confirmed = confirmation["coordinator"]
-        differences = find_setting_mismatches(confirmed, values)
-        require(not differences, "User-confirmed settings conflict with runtime observations (" +
-                "; ".join(differences) + "). Open a fresh Coordinator with the intended settings.")
-        caller = {**caller, "coordinator": confirmed}
     selections = resolve_roles(config.get("roles", {}), installation, caller)
-    if args.coordinator_open and confirmed is None:
-        verify_open_coordinator(selections["coordinator"], values)
-    if args.coordinator_selection:
+    if preflight is not None:
         require(preflight.get("role") == "coordinator"
                 and preflight.get("argv") == build_runtime_arguments(selections["coordinator"])
                 and isinstance(preflight.get("role_settings"), dict)
@@ -164,7 +140,7 @@ def resolve_for_start(framework, config, args, preflight):
                 and all(isinstance(entry, dict) and all(entry.get(field) == selections[role][field]
                           for field in ROLE_FIELDS) for role, entry in preflight["role_settings"].items()),
                 STALE_SELECTION)
-    return selections, values, confirmed
+    return selections
 
 
 def select_worker(state, args):
