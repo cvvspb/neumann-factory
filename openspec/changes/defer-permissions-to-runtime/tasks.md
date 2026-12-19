@@ -1,0 +1,10 @@
+## 1. Delegate permissions
+
+- [ ] 1.1 Simplify dispatch arguments for every role and preserve existing capture, review and tracing behaviour.
+- [ ] 1.2 Update affected role instructions, workflows, docs and fixtures. Keep duties distinct from runtime access.
+- [ ] 1.3 Cover each delivery role, default selection, rejected flags, unattended handling, unchanged tracing and evidence checks.
+
+## 2. Verify and integrate
+
+- [ ] 2.1 Run the full unit suite, strict OpenSpec validation and whitespace checks.
+- [ ] 2.2 Obtain a fresh independent review and distinguish live checks from fixtures.
