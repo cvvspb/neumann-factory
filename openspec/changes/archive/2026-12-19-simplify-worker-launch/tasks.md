@@ -6,4 +6,4 @@
 ## 2. Verification
 
 - [x] 2.1 Exercise blocked and ordinary phases, explicit roles, removed options, observation mismatches, automatic context and trace retries.
-- [ ] 2.2 Run all unit tests, strict OpenSpec validation and whitespace checks and obtain independent verification.
+- [x] 2.2 Run all unit tests, strict OpenSpec validation and whitespace checks and obtain independent verification.
