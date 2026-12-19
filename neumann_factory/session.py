@@ -231,10 +231,12 @@ def record_coordinator(state):
     ))
 
 
-def record_launch(run, state, request):
+def record_launch(run, state, request, *, expected_role=None):
     """Append a native observation or finished capture before evaluating that session."""
     session = _import_session(run, state, request)
     if session:
+        require(expected_role is None or session["role"] == expected_role,
+                f"This operation requires a {expected_role} session.")
         state["sessions"].append(session)
     return session, _find_session_problem(run, state, session)
 

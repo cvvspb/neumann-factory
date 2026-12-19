@@ -277,8 +277,9 @@ def prompt(args, checks, launch=None):
             )
         shared += (
             "Dispatch one fresh native Builder and a fresh native Verifier as the pinned workflow directs. "
-            "Only you write run state. Integrate the candidate, capture the required check with the helper, "
-            "obtain the Verifier's report and use the helper's completion gate. Preserve execution "
+            "Only you write run state. Review and commit the candidate, then use the pinned workflow's "
+            "integration step to enter verification. Capture the required check with the helper, obtain "
+            "the Verifier's report and use the helper's completion gate. Preserve execution "
             "records under .agent/runs and keep the target patch confined to the brief.\n\n"
         )
     return shared + args.brief.read_text()

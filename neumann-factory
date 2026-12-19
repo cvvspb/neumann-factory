@@ -17,7 +17,7 @@ if __name__ == "__main__":
 from neumann_factory.common import FACTORY_ROOT, Refused, checkout
 from neumann_factory.project import initialize
 from neumann_factory.role import ROLE_DEFAULTS, ROLE_FIELDS, RUN_ROLES
-from neumann_factory.run import PHASES, Checkpoint, Run, dispatch_session, lock_checkout, lookup_role_settings
+from neumann_factory.run import Checkpoint, ReturnEvidence, Run, dispatch_session, lock_checkout, lookup_role_settings
 
 
 class ChangePaths(argparse.Action):
@@ -32,6 +32,16 @@ def add_dispatch_arguments(parser):
                         help="Pinned delivery role (default: builder in building, verifier in verifying)")
     parser.add_argument("--brief", type=Path, dest="brief_path", metavar="FILE",
                         help="Use this role-specific task in place of the saved assignment")
+
+
+def add_return_arguments(parser):
+    parser.add_argument("--session-capture", type=Path, metavar="FILE", help="Import a completed Claude invocation.json.")
+    parser.add_argument("--launch-failure", help="Record a native launcher rejection.")
+    parser.add_argument("--session-id", default="unknown")
+    for field in ROLE_FIELDS:
+        parser.add_argument("--" + field, default="unknown", help=f"Runtime-observed {field}, if available.")
+    parser.add_argument("--report")
+    parser.add_argument("--report-session-id", metavar="ID", help="Bind a report to a recorded producing session.")
 
 
 def parser():
@@ -55,7 +65,6 @@ def parser():
                                           help="Dispatch a Claude Code worker."))
     cp = sub.add_parser("checkpoint", allow_abbrev=False)
     cp.add_argument("--reason", help="Optional human context for the generated checkpoint history.")
-    cp.add_argument("--phase", choices=sorted(PHASES - {"complete"}))
     blockers = cp.add_mutually_exclusive_group()
     blockers.add_argument("--blocker", action="append", help="Replace the blocker list (repeat for multiple blockers).")
     blockers.add_argument("--clear-blockers", action="store_true", help="Resolve the outstanding blockers.")
@@ -63,21 +72,23 @@ def parser():
     cp.add_argument("--accepted-revision", metavar="COMMIT",
                     help="With --reconcile, accept the selected files at this new project commit.")
     cp.add_argument("--ack-stopped", action="store_true")
-    cp.add_argument("--repair", action="store_true")
     cp.add_argument("--new-assignment")
     cp.add_argument("--session-role", choices=sorted(RUN_ROLES))
-    cp.add_argument("--session-capture", type=Path, metavar="FILE", help="Import a completed Claude invocation.json.")
-    cp.add_argument("--launch-failure", help="Record a native launcher rejection for the selected session role.")
     cp.add_argument("--report-kind", choices=["builder", "verifier", "observer"])
-    cp.add_argument("--report")
-    cp.add_argument("--report-session-id", metavar="ID", help="Bind a report to a recorded producing session.")
+    add_return_arguments(cp)
+    integrate = sub.add_parser("integrate", allow_abbrev=False,
+                               help="Adopt the reviewed clean commit and start verification.")
+    repair = sub.add_parser("repair", allow_abbrev=False, help="Start another attempt of the current assignment.")
+    cancel = sub.add_parser("cancel", allow_abbrev=False, help="End the active run and retain its records.")
+    for operation in (integrate, repair, cancel):
+        operation.add_argument("--reason", help="Optional human context for the generated history.")
+    add_return_arguments(integrate)
+    cancel.add_argument("--ack-stopped", action="store_true",
+                        help="Confirm unfinished check processes and their descendants have stopped.")
     command = sub.add_parser("check", allow_abbrev=False)
     command.add_argument("--id", required=True)
     sub.add_parser("resume", allow_abbrev=False).add_argument("--run", help="Inspect this run by ID.")
     sub.add_parser("complete", allow_abbrev=False)
-    cp.add_argument("--session-id", default="unknown")
-    for field in ROLE_FIELDS:
-        cp.add_argument("--" + field, default="unknown", help=f"Runtime-observed {field}, if available.")
     return p
 
 
@@ -99,6 +110,13 @@ def execute_record_command(args, root):
             if args.command == "checkpoint":
                 changes = Checkpoint(**{f.name: getattr(args, f.name) for f in fields(Checkpoint)})
                 result = run.commit_checkpoint(changes)
+            elif args.command == "integrate":
+                evidence = ReturnEvidence(**{f.name: getattr(args, f.name, f.default) for f in fields(ReturnEvidence)})
+                result = run.integrate(evidence, reason=args.reason)
+            elif args.command == "repair":
+                result = run.repair(reason=args.reason)
+            elif args.command == "cancel":
+                result = run.cancel(ack_stopped=args.ack_stopped, reason=args.reason)
             elif args.command == "complete":
                 result = run.complete_if_verified()
             else:

@@ -759,7 +759,8 @@ before starting the run. Keep `tasks.md` as editable delivery guidance and leave
 the shared project configuration as it stands.
 
 The example saves the returned `run_id` in `RUN` for inspection and evidence.
-`dispatch`, `checkpoint`, `check`, `complete` and plain `resume` select the
+`dispatch`, `checkpoint`, `integrate`, `repair`, `cancel`, `check`,
+`complete` and plain `resume` select the
 checkout's sole active run, including a blocked run. The helper refuses
 delivery when it cannot safely identify that run.
 The run starts in `building` with a generated history entry naming the accepted
@@ -785,20 +786,29 @@ keeps that revision for the rest of delivery.
 
 You can run `check --id unit` on its own during development.
 Completion requires eligible passing results for every configured check.
-Each `checkpoint` generates a description of what it recorded. Use the optional
-`--reason` to retain additional context locally. If the configuration changes,
+Each `checkpoint`, `integrate`, `repair` and `cancel` generates a history entry.
+Use the optional `--reason` to retain additional context locally. If the configuration changes,
 `checkpoint --reconcile` adopts the full current list of checks and
 invalidates earlier results and approval.
 
-After the builder returns, commit only the assignment files and record the return:
+After the Builder returns, review the work and commit only the authorised
+assignment files. Resolve and clear outstanding blockers. In building,
+`integrate` adopts the clean commit, including committed project guide edits
+outside the selected agreement, and starts verification. The Coordinator still
+owns review, Git commits, checks and worker dispatch.
 
 ```sh
-python3 "$FACTORY/neumann-factory" resume
-python3 "$FACTORY/neumann-factory" checkpoint \
-  --reconcile \
-  --report-kind builder --report /path/to/builder-return.txt --phase verifying
+python3 "$FACTORY/neumann-factory" integrate --report /path/to/builder-return.txt
 python3 "$FACTORY/neumann-factory" check --id unit
 ```
+
+Omit `--report` if the Builder claim is already recorded or the Coordinator is
+integrating an existing candidate without a report. To record native Builder
+provenance with integration, include the available `--session-id`, `--runtime`,
+`--model` and `--effort`, or import a finished Builder `--session-capture FILE`.
+Use `--report-session-id ID` to identify a previously recorded producing session.
+Candidate and guide changes invalidate superseded checks and approval. Changes
+to the selected agreement or project configuration require explicit reconciliation.
 
 Repeat `check` for each remaining configured ID. Commands execute as argument
 arrays in the configured project-relative directory with a finite timeout.
@@ -857,7 +867,8 @@ the run's Factory revision and role choices fixed.
 Before pausing, checkpoint completed work and set the current blocker list with
 one or more nonempty `--blocker` values. An active run with outstanding blockers
 keeps its building or verifying phase and shows blocked status in the handoff
-and `resume`. Configured checks and completion refuse while blockers remain.
+and `resume`. Integration, configured checks and completion require a cleared
+blocker list.
 Explicitly name a delivery role if dispatching to investigate. After resolving
 the blockers, use `checkpoint --clear-blockers`. The two blocker operations are
 mutually exclusive. Pausing and clearing alone preserve the phase, attempt,
@@ -866,7 +877,7 @@ Record observable session information with
 `--session-role`, `--session-id`, `--runtime`, `--model` and `--effort`.
 Missing observations stay unknown.
 
-`checkpoint` and `resume` derive `next_action` from run progress and current
+Lifecycle commands, `checkpoint` and `resume` derive `next_action` from run progress and current
 observations. The handoff shows recovery steps, outstanding required checks,
 when to obtain a fresh review, or when the evidence qualifies for `complete`.
 The Coordinator decides and runs each step.
@@ -878,8 +889,9 @@ register the takeover with `checkpoint --session-role coordinator`
 before issuing delivery commands. Delivery can proceed with unknown runtime
 identity. Read the handoff, current canonical documents and actual checkout.
 Resolve reported mismatches before dispatching a
-worker, including when returning before the first Builder dispatch. If a command
-is unfinished, confirm its process and descendants stopped before acknowledging
+worker, including when returning before the first Builder dispatch. Use
+`integrate` for reviewed, committed implementation work ready for verification.
+If a command is unfinished, confirm its process and descendants stopped before acknowledging
 it with `checkpoint --reconcile --ack-stopped`.
 The acknowledgment is a coordinator assertion, not a process-liveness detector.
 Old evidence remains available but ineligible after reconciliation. On a
@@ -890,24 +902,27 @@ files, and explicitly name their new project commit.
 ```sh
 python3 "$FACTORY/neumann-factory" checkpoint \
   --reconcile --accepted-revision "$REVISED_PROJECT_COMMIT" \
-  --reason 'Accepted revised success example' --phase verifying
+  --reason 'Accepted revised success example'
 ```
 
-The run keeps the earlier agreement and snapshots. Capture fresh required checks
+The run keeps the earlier agreement and snapshots. In building, run `integrate`
+when the candidate is ready. Capture fresh required checks
 and obtain a fresh verifier for the revised inputs. Verify an OpenSpec change
 against the active files across as many bounded runs as needed. Follow the
 project's sync and archive procedure once the whole change is accepted.
 
-`checkpoint --repair` returns verification to building and increments
-the assignment budget (default two). A materially revised assignment can use
-`--new-assignment FILE`. Identical briefs cannot reset the budget.
+`repair` starts another attempt of the current assignment in building after
+verification or a blocked result. It consumes one repair from the assignment
+budget (default two) and withdraws earlier evidence. Resolve and clear any
+remaining blockers before integrating. Use `checkpoint --new-assignment FILE`
+for a materially revised assignment. Identical briefs cannot reset the budget.
 Both paths count against the hard four-repair run ceiling. Reaching a limit saves
 a blocker while retaining the current phase. Clearing it leaves the repair
 limits in force. An observer does not reset limits. Import an advisory return via
 `--report-kind observer`; the helper never acts on its recommendations.
 
-Cancellation uses `checkpoint --phase cancelled` and
-preserves records. If checks are unfinished, cancellation requires `--ack-stopped`
+Use `cancel` to end an active run and preserve its records, including while
+blocked. If checks are unfinished, use `cancel --ack-stopped`
 after confirming workers and descendants stopped. Replacement runs are refused
 while any earlier run still records a running check.
 A new checkout needs a new run. Include the old run ID and the reason for
@@ -1044,9 +1059,10 @@ event record. The invocation retains the requested selection, the runtime's
 observations and any disagreement. The capture's exit status preserves the
 runtime's own outcome.
 
-The Coordinator updates run state in a separate checkpoint. Set `CAPTURE` to
-the returned `capture_directory` and import the finished invocation from that
-directory. You can include the report flags in the same checkpoint.
+The Coordinator imports a finished invocation after dispatch. Set `CAPTURE` to
+the returned `capture_directory`. Use `checkpoint` to import the invocation
+and optionally record a report. To import a Builder capture while adopting the
+reviewed commit, use `integrate --session-capture FILE`.
 
 ```sh
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" checkpoint \
@@ -1079,7 +1095,7 @@ Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with time
 
 | Event | Additional metadata |
 | --- | --- |
-| `run_started`, `run_checkpoint`, `run_completed` | Saved `phase` (`building` on `run_started`), `created_at`, `framework_revision`, `blocker_count` and the runtime's Coordinator chat ID when available. Active runs with a positive blocker count are blocked and keep their phase. Cancellation and saved completion blockers are checkpoints. Resume has no callback. |
+| `run_started`, `run_checkpoint`, `run_completed` | Saved `phase` (`building` on `run_started`), `created_at`, `framework_revision`, `blocker_count` and the runtime's Coordinator chat ID when available. Active runs with a positive blocker count are blocked and keep their phase. Integration, repair, cancellation and saved completion blockers emit `run_checkpoint`. Resume has no callback. |
 | `worker_dispatched` | `dispatch_id`, `worker_session_id`, `worker_role`, `runtime` (`claude-code`) and any observed Coordinator chat and turn IDs. The local dispatch record already exists. |
 | `worker_outcome` | The same worker identity, `started_at`, `duration_ms`, process `exit_status` (null if unavailable), `interrupted` when observed, and the stream metadata below. The local outcome has been saved. |
 

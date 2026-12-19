@@ -78,14 +78,15 @@ supplies a local Git diff to Verifier and Observer. The runtime controls
 tool availability and permissions for every session. Use available tools for
 the agreed lifecycle and integration steps. If required access is unavailable,
 record the limitation and continue independent work.
-Import the completed `invocation.json` in a separate
-`checkpoint --session-capture FILE`. For host launches, record
+Import the completed `invocation.json` with
+`checkpoint --session-capture FILE` or include a Builder capture with
+`integrate --session-capture FILE`. For host launches, record
 runtime evidence with `checkpoint --session-role ROLE` and available observation
 flags. Missing observations stay unknown. A reported worker mismatch blocks
 that worker's result. Preserve its evidence and record a suitable fresh session
 before relying on a replacement result. If an explicit setting is rejected,
 surface the role, setting and reason. Retry the saved settings when available.
-To change settings, account for surviving workers, cancel the old run and
+To change settings, account for surviving workers, end the old run with `cancel` and
 include its ID and the reason for replacement in the new run's assignment.
 Resolve the replacement choices with `role-settings --role coordinator` and
 pass the resulting file to `start --role-settings`.
@@ -99,15 +100,17 @@ the role and reason for reading it, and say if a procedure is mandatory. Use
 the shared Factory installation or name a skill in the target project. Carry
 decisions and references into handoffs. Keep skill bodies and previous roles'
 prompts out of briefs, and let later assignments start from their own defaults.
-Save the Builder's session identity when observable and record its return as a
-builder claim. Integrate and commit only authorised changes. Use `--reason`
-when the checkpoint needs additional context. The helper records what the
-checkpoint did. Reconcile any changes, enter `verifying` explicitly and run
-every configured check on the clean candidate. Launch a fresh Verifier with
+Review the work and commit only authorised changes. Run `integrate` on the
+clean candidate to enter `verifying`. Optionally record the Builder claim with
+`--report FILE` and include available native session observations or the finished
+Builder capture. Use `--reason` to add context to the generated history.
+Reconcile approved changes to the agreement or configuration explicitly.
+Run every configured check on the clean candidate. Launch a fresh Verifier with
 requirements and evidence before Builder explanations. All checks and the
 Verifier report must refer to this candidate and accepted inputs.
 
-Allow at most the configured repair cycles (default two) for this assignment and
+Use `repair` to start another attempt of the current assignment. Allow at most
+the configured repair cycles (default two) for this assignment and
 four repairs total per run, including re-entry through revised assignments.
 Record a materially revised assignment before resetting its budget.
 Renaming the same work leaves its budget in place. Invoke the advisory observer
@@ -123,7 +126,7 @@ pause the affected work and promptly give the user the evidence, viable options,
 cost of delay and your recommendation. Continue independent work where possible.
 Set the current blockers with repeated `--blocker` flags. The run keeps its
 building or verifying phase. Resolve the blockers and record `--clear-blockers`
-before running configured checks or attempting completion.
+before integrating, running configured checks or attempting completion.
 For a revised agreement, obtain the accepted project commit and use
 `checkpoint --reconcile --accepted-revision COMMIT` before fresh verification.
 

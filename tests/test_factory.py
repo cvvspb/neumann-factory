@@ -207,7 +207,7 @@ class FactoryTests(unittest.TestCase):
 
     def start(self, *extra, changes=()):
         self.create_run(*extra, changes=changes)
-        self.cp("--phase", "verifying")
+        self.call("integrate")
 
     def cp(self, *extra, expected=0):
         return self.call("checkpoint", *extra, expected=expected)
@@ -365,7 +365,7 @@ class FactoryTests(unittest.TestCase):
         updated = self.call("role-settings")
         self.assertEqual(updated["role_settings"]["builder"]["effort"], "low")
         self.assertEqual(self.call("role-settings", "--run", self.run_id), first)
-        self.cp("--phase", "cancelled")
+        self.call("cancel")
         self.create_run()
         self.user_defaults.unlink()
         self.assertEqual(self.call("role-settings"), shipped)
@@ -437,7 +437,7 @@ class FactoryTests(unittest.TestCase):
         (nested / "task.md").write_text("Build R1 from this worktree.")
         start_linked = ("start", "--change", "requirements.md", "--assignment", "task.md")
         earlier = self.invoke(*start_linked, cwd=nested)["run_id"]
-        self.invoke("checkpoint", "--phase", "cancelled", "--reason", "Replacing earlier run", cwd=nested)
+        self.invoke("cancel", "--reason", "Replacing earlier run", cwd=nested)
         linked_run = self.invoke(*start_linked, cwd=nested)
         state = json.loads((linked / ".agent/runs" / linked_run["run_id"] / "run.json").read_bytes())
         self.assertEqual(state["checkout_root"], str(linked.resolve()))
@@ -447,7 +447,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(list(self.runs.glob("*/")), [])
 
         self.create_run()
-        self.cp("--phase", "cancelled")
+        self.call("cancel")
         self.start()
         self.invoke("checkpoint", "--blocker", "Waiting in linked worktree", cwd=nested)
         resumed = self.invoke("resume", cwd=linked)
@@ -461,6 +461,7 @@ class FactoryTests(unittest.TestCase):
     def test_active_commands_reject_removed_run_flags(self):
         self.create_run()
         for command, args in (("dispatch", ()), ("checkpoint", ("--reason", "fixture")),
+                              ("integrate", ()), ("repair", ()), ("cancel", ()),
                               ("check", ("--id", "unit")), ("complete", ())):
             with self.subTest(command=command):
                 refused = self.call(command, *args, "--run", self.run_id, expected=2)
@@ -472,7 +473,8 @@ class FactoryTests(unittest.TestCase):
 
     def test_active_commands_refuse_zero_or_multiple_runs(self):
         commands = (("resume",), ("check", "--id", "unit"), ("dispatch",),
-                    ("checkpoint", "--reason", "fixture"), ("complete",))
+                    ("checkpoint", "--reason", "fixture"), ("integrate",), ("repair",),
+                    ("cancel",), ("complete",))
         for args in commands:
             self.assertIn("No active run", self.call(*args, expected=2).stderr)
         self.start()
@@ -481,7 +483,7 @@ class FactoryTests(unittest.TestCase):
         self.call("complete")
         completed = self.run_id
         self.create_run()
-        self.cp("--phase", "cancelled")
+        self.call("cancel")
         cancelled = self.run_id
         for args in commands:
             self.assertIn("No active run", self.call(*args, expected=2).stderr)
@@ -588,13 +590,15 @@ class FactoryTests(unittest.TestCase):
                 ("--required", ("--required", "unit")),
                 ("--required", ("--reconcile", "--required=unit")),
                 ("--next", ("--next", "Dispatch an extra Builder")),
-                ("--next", ("--phase", "cancelled", "--next=Override cancellation"))):
+                ("--phase", ("--phase", "verifying")),
+                ("--phase", ("--phase=cancelled",)),
+                ("--phase", ("--phase", "blocked")),
+                ("--repair", ("--reconcile", "--repair"))):
             with self.subTest(options=options):
                 refused = self.cp(*options, expected=2)
                 self.assertIn("unrecognized arguments: " + flag, refused.stderr)
                 self.assertEqual(saved_files(), before)
         for options, error in (
-                (("--phase", "blocked"), "invalid choice"),
                 (("--blocker", "Waiting", "--clear-blockers"), "not allowed with argument"),
                 (("--clear-blockers", "--blocker", "Waiting"), "not allowed with argument"),
                 (("--blocker", "Waiting", "--blocker", " \t"), "must be nonempty")):
@@ -608,7 +612,7 @@ class FactoryTests(unittest.TestCase):
         for phase in ("building", "verifying"):
             with self.subTest(phase=phase):
                 if phase == "verifying":
-                    self.cp("--phase", phase)
+                    self.call("integrate")
                     self.report()
                 before = self.state()
                 blocked = self.cp("--blocker", "Awaiting scope decision", "--blocker", "Waiting for review",
@@ -671,7 +675,7 @@ class FactoryTests(unittest.TestCase):
         self.assertIn(b"Dispatch the Builder directly", initial)
         self.assertIn(b"Use the Codex host or CLI", initial)
         self.assertIn(b"run `resume`", initial)
-        self.assertNotIn(b"checkpoint --phase building", initial)
+        self.assertNotIn(b"integrate", initial)
         resumed = self.call("resume")
         self.assertEqual(resumed["run_id"], started["run_id"])
         self.assertEqual(resumed["phase"], "building")
@@ -707,7 +711,7 @@ class FactoryTests(unittest.TestCase):
     def test_start_again_uses_a_distinct_run_id_for_the_same_change(self):
         self.create_run()
         first_id = self.run_id
-        self.cp("--phase", "cancelled")
+        self.call("cancel")
         self.create_run()
         self.assertNotEqual(self.run_id, first_id)
         self.assertEqual({path.name for path in self.runs.glob("*/")}, {first_id, self.run_id})
@@ -779,6 +783,169 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("Superseded the previous Verifier report", history)
         self.assertIn("candidate changed", updated["checks"][0]["invalidated_reason"])
         self.assert_next_action("`check --id unit`")
+
+    def test_integrate_committed_guides_and_builder_return_in_one_update(self):
+        self.create_run()
+        self.check()
+        before = self.state()
+        guide = self.root / "AGENTS.md"
+        guide.write_text("Preserve unrelated work and use the new command.\n")
+        builder = self.area / "builder.md"
+        builder.write_text("Updated the operating instructions.")
+        args = ("integrate", "--report", str(builder), "--session-id", "build-1",
+                "--runtime", "codex", "--reason", "Reviewed the guide")
+        self.assertIn("clean committed candidate", self.call(*args, expected=2).stderr)
+        self.assertEqual(self.state(), before)
+        commit(self.root)
+        head = git(self.root, "rev-parse", "HEAD")
+        self.assertIn("`integrate`", self.call("resume")["next_action"])
+        paths = sorted(self.directory.rglob("*"))
+        self.assertIn("--report-session-id requires --report",
+                      self.call("integrate", "--report-session-id", "build-1", expected=2).stderr)
+        self.assertEqual(self.state(), before)
+        for options, error in (
+                (("--report-session-id", "other-build"), "differs from the imported session"),
+                (("--report", str(self.area / "missing")), "No such file"),
+        ):
+            with self.subTest(options=options):
+                self.assertIn(error, self.call(*args, *options, expected=2).stderr)
+                self.assertEqual(self.state(), before)
+                self.assertEqual(sorted(self.directory.rglob("*")), paths)
+        integrated = self.call(*args)
+        state = self.state()
+        self.assertEqual(integrated["phase"], "verifying")
+        self.assertEqual(state["candidate"]["commit"], head)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
+        self.assertNotEqual(state["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
+        self.assertEqual(state["required_check_ids"], before["required_check_ids"])
+        self.assertEqual(len(state["checks"]), 1)
+        self.assertFalse(state["checks"][0]["eligible"])
+        self.assertIsNone(state["active_verifier"])
+        old_guide, = [item for item in before["inputs"] if item["source"] == "AGENTS.md" and item["role"] == "document"]
+        new_guide, = [item for item in state["inputs"] if item["source"] == "AGENTS.md" and item["role"] == "document"]
+        self.assertEqual((self.directory / old_guide["path"]).read_text(), "Preserve unrelated work.\n")
+        self.assertEqual((self.directory / new_guide["path"]).read_bytes(), guide.read_bytes())
+        report, = state["reports"]
+        self.assertEqual(report["classification"], "agent report; not a tool-captured check")
+        self.assertEqual((report["kind"], report["assignment_id"], report["attempt"]), ("builder", 1, 1))
+        self.assertEqual(state["sessions"][report["session_index"]]["session_id"], "build-1")
+        history = state["history"][-1]
+        self.assertEqual(history["event"], "integrate")
+        self.assertIn("Reviewed the guide", history["reason"])
+        self.assertEqual(len(state["history"]), len(before["history"]) + 1)
+        self.assert_next_action("`check --id unit`", checkpoint=integrated)
+
+    def test_integrate_refuses_changed_agreement_configuration_and_evidence(self):
+        self.create_run()
+        output = self.check()["outputs"][0]
+        before = self.state()
+        requirements = self.root / "requirements.md"
+        original = requirements.read_bytes()
+        requirements.write_text("Different acceptance criteria.\n")
+        commit(self.root)
+        self.assertIn("Accepted agreement", self.call("integrate", expected=2).stderr)
+        requirements.write_bytes(original)
+        self.config_path.write_bytes(self.config_path.read_bytes() + b"\n")
+        commit(self.root)
+        self.assertIn("configuration", self.call("integrate", expected=2).stderr)
+        self.cp("--reconcile")
+        self.assertEqual(self.state()["phase"], "building")
+        after_reconciliation = self.state()
+        self.assertEqual(after_reconciliation["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
+        self.assertNotEqual(after_reconciliation["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
+        fresh = self.check()["outputs"][0]
+        (self.directory / output["path"]).write_text("Superseded evidence.\n")
+        current = self.directory / fresh["path"]
+        data = current.read_bytes()
+        current.write_text("Altered evidence.\n")
+        before = self.state()
+        self.assertIn("Check output altered or missing", self.call("integrate", expected=2).stderr)
+        self.assertEqual(self.state(), before)
+        current.write_bytes(data)
+        self.call("integrate")
+        self.assertTrue(self.state()["checks"][-1]["eligible"])
+
+    def test_integrate_requires_guide_changes_in_the_candidate_commit(self):
+        guide = self.root / "local-guide.md"
+        guide.write_text("Initial guide.\n")
+        with (self.root / ".gitignore").open("a") as ignored:
+            ignored.write("/local-guide.md\n")
+        config = self.config | {"documents": [*self.config["documents"], guide.name]}
+        self.config_path.write_text(json.dumps(config))
+        commit(self.root)
+        self.create_run()
+        before = self.state()
+        guide.write_text("Updated guide.\n")
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        refused = self.call("integrate", expected=2)
+        self.assertIn("Project document change must be committed", refused.stderr)
+        self.assertIn(guide.name, refused.stderr)
+        self.assertEqual(self.state(), before)
+        git(self.root, "add", "--force", guide.name)
+        commit(self.root)
+        self.call("integrate")
+        self.assertNotEqual(self.state()["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
+
+    def test_integrate_does_not_adopt_candidate_for_failed_or_mismatched_builder(self):
+        self.create_run()
+        candidate = self.state()["candidate"]
+        builder = self.area / "builder.md"
+        builder.write_text("Builder claim.")
+        (self.root / "code.py").write_text("# new implementation\n")
+        commit(self.root)
+        args = ("integrate", "--report", str(builder))
+        for session_id, options, message in (
+                ("failed", ("--launch-failure", "launch denied"), "launch denied"),
+                ("mismatch", ("--effort", "low"), "reported a settings mismatch"),
+        ):
+            with self.subTest(session_id=session_id):
+                refused = self.call(*args, "--session-id", session_id, *options, expected=2)
+                self.assertIn(message, json.loads(refused.stdout)["session_problem"])
+                state = self.state()
+                self.assertEqual(state["phase"], "building")
+                self.assertEqual(state["candidate"], candidate)
+                self.assertEqual(state["reports"], [])
+                self.assertEqual(state["sessions"][-1]["session_id"], session_id)
+                self.assertIn(message, state["history"][-1]["reason"])
+        before = self.state()
+        self.assertIn("concrete --session-id", self.call(*args, "--runtime", "codex", expected=2).stderr)
+        self.assertEqual(self.state(), before)
+        self.call(*args, "--session-id", "retry", "--runtime", "codex")
+        state = self.state()
+        report, = state["reports"]
+        self.assertEqual(state["sessions"][report["session_index"]]["session_id"], "retry")
+
+    def test_integrate_validates_finished_builder_capture_and_attempt(self):
+        settings = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
+        self.create_run(*self.start_settings({"builder": settings}))
+        state = self.state()
+        assignment, = state["assignments"]
+        capture = self.directory / "artifacts/claude-build-1/invocation.json"
+        capture.parent.mkdir(parents=True)
+        record = {"claude_session_id": "build-1", "finished_at": state["created_at"],
+                  "project_id": state["project_id"], "project_root": state["checkout_root"], "run_id": self.run_id,
+                  "assignment_id": assignment["id"], "assignment_sha256": assignment["sha256"],
+                  "attempt": assignment["attempt"], "worker_role": "builder",
+                  "requested": settings, "observed": settings, "exit_status": 0}
+        builder = self.area / "builder.md"
+        builder.write_text("Builder claim.")
+        args = ("integrate", "--report", str(builder), "--session-capture", str(capture.resolve()))
+        for override, error in (
+                ({"attempt": 0}, "current run, assignment and attempt"),
+                ({"finished_at": None}, "must be finished"),
+                ({"worker_role": "verifier"}, "requires a builder session"),
+        ):
+            with self.subTest(override=override):
+                capture.write_text(json.dumps(record | override))
+                self.assertIn(error, self.call(*args, expected=2).stderr)
+                self.assertEqual(self.state(), state)
+        capture.write_text(json.dumps(record))
+        self.call(*args)
+        state = self.state()
+        report, = state["reports"]
+        provenance = state["sessions"][report["session_index"]]
+        self.assertEqual(provenance["capture"]["path"], str(capture.relative_to(self.directory)))
+        self.assertEqual(provenance["observed"], settings)
 
     def test_module_drift_is_visible_before_launch_and_during_a_pinned_run(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
@@ -1161,7 +1328,7 @@ class FactoryTests(unittest.TestCase):
                                  expected)
                 self.assertEqual((initial["observed"]["model"], initial["observed"]["effort"]),
                                  ("unknown", "unknown"))
-                self.cp("--phase", "cancelled")
+                self.call("cancel")
 
     def test_coordinator_threads_share_a_root_session_with_independent_failures(self):
         root_session = "00000000-0000-4000-8000-000000000001"
@@ -1180,7 +1347,7 @@ class FactoryTests(unittest.TestCase):
                 resumed = self.state()["sessions"][-1]
                 self.assertEqual((resumed["session_id"], resumed["thread_id"]), (root_session, second))
                 self.check()
-                self.cp("--phase", "cancelled")
+                self.call("cancel")
                 self.create_run()
                 separate, = self.state()["sessions"]
                 self.assertEqual((separate["session_id"], separate["thread_id"]), (root_session, second))
@@ -1192,14 +1359,15 @@ class FactoryTests(unittest.TestCase):
                 common = {"CODEX_SESSION_ID": root} if identity == "CODEX_THREAD_ID" else {}
                 with patch.dict(os.environ, common | {identity: first}):
                     self.start()
-                    self.cp("--phase", "cancelled")
+                    self.call("cancel")
                 with patch.dict(os.environ, common | {identity: second}):
                     self.start()
                 state_file = self.directory / "run.json"
                 before = state_file.read_bytes()
                 with patch.dict(os.environ, common | {identity: first}):
                     for command in (("dispatch",), ("checkpoint", "--reason", "Delayed"),
-                                    ("checkpoint", "--reason", "Delayed cancellation", "--phase", "cancelled"),
+                                    ("cancel", "--reason", "Delayed cancellation"),
+                                    ("integrate",), ("repair",),
                                     ("check", "--id", "unit"), ("complete",)):
                         refused = self.call(*command, expected=2)
                         self.assertIn("different Coordinator", refused.stderr)
@@ -1217,7 +1385,7 @@ class FactoryTests(unittest.TestCase):
                     self.check()
                 with patch.dict(os.environ, common | {identity: second}):
                     self.assertIn("different Coordinator", self.check(expected=2).stderr)
-                self.cp("--phase", "cancelled")
+                self.call("cancel")
 
     def test_interactive_coordinator_can_start_and_resume_with_unknown_settings(self):
         defaults = self.call("role-settings")["role_settings"]
@@ -1274,7 +1442,7 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("saved model unavailable", self.cp(expected=2).stderr)
         self.assertIn("saved model unavailable", self.check(expected=2).stderr)
         self.assertIn("saved model unavailable", self.call("complete", expected=2).stderr)
-        self.cp("--session-role", "coordinator", "--session-id", "retry", "--phase", "verifying", "--clear-blockers")
+        self.cp("--session-role", "coordinator", "--session-id", "retry", "--clear-blockers")
         self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_dispatched_coordinator_capture_still_requires_saved_settings(self):
@@ -1309,14 +1477,17 @@ class FactoryTests(unittest.TestCase):
         self.project_roles({"coordinator": {"runtime": "codex", "model": "gpt-6.2-sol"},
                             "builder": {"runtime": "codex", "model": "gpt-6.2-astra"}})
         self.assertTrue(self.call("resume", "--run", self.run_id)["mismatches"])
-        self.cp("--reconcile", "--phase", "verifying")
-        self.cp("--repair")
+        self.assertIn("configuration", self.call("integrate", expected=2).stderr)
+        self.cp("--reconcile")
+        self.assertEqual(self.state()["phase"], "building")
+        self.call("integrate")
+        self.call("repair")
         self.assertEqual(self.call("role-settings", "--run", self.run_id, "--role", "builder")["argv"],
                          ["--model", "gpt-6-luna", "-c", 'model_reasoning_effort="high"'])
         self.assertEqual(self.call("role-settings", "--run", self.run_id)["role_settings"], saved)
         self.cp("--session-role", "builder", "--session-id", "repair-rejected",
                 "--launch-failure", "native launcher denied the saved model", expected=2)
-        self.call("checkpoint", "--phase", "cancelled", "--reason", "Builder exit confirmed")
+        self.call("cancel", "--reason", "Builder exit confirmed")
         cancelled = self.state()
         reason = f"Replace {self.run_id} after its Builder model was rejected and use the current defaults."
         self.assignment.write_text(reason + "\n" + self.assignment.read_text())
@@ -1415,7 +1586,7 @@ class FactoryTests(unittest.TestCase):
                                      "FACTORY_FIXTURE_EXIT": "0"}):
             result = self.dispatch("--role", "verifier", expected=0)
         capture = Path(json.loads(result.stdout)["capture_directory"]) / "invocation.json"
-        self.cp("--repair")
+        self.call("repair")
         before = (self.directory / "run.json").read_bytes()
         refused = self.cp("--session-capture", str(capture), expected=2)
         self.assertIn("current run, assignment and attempt", refused.stderr)
@@ -1723,11 +1894,21 @@ class FactoryTests(unittest.TestCase):
         for name, entry in files.items():
             self.assertIn(name, handoff)
             self.assertEqual((self.directory / entry["path"]).read_bytes(), (self.root / name).read_bytes())
+        binding = self.root / delta
+        original = binding.read_bytes()
+        binding.write_text("A changed acceptance example.\n")
+        commit(self.root)
+        denied = self.call("integrate", expected=2)
+        self.assertIn("differs from accepted revision", denied.stderr)
+        self.assertIn(delta, denied.stderr)
+        self.assertEqual(self.state(), state)
+        binding.write_bytes(original)
+        commit(self.root)
         (self.root / "tasks.md").write_text("[x] Build R1\n")
         self.assertEqual(self.call("resume", "--run", self.run_id)["mismatches"],
                          ["Candidate HEAD or working-tree contents changed."])
         commit(self.root)
-        self.cp("--reconcile", "--phase", "verifying")
+        self.call("integrate")
         self.assertEqual(state["accepted_input_fingerprint"], self.state()["accepted_input_fingerprint"])
         self.assertEqual(self.state()["accepted_revision"], accepted)
         self.check()
@@ -1934,7 +2115,7 @@ class FactoryTests(unittest.TestCase):
                                   changes=("requirements.md", "AGENTS.md"))
         handoff = Path(started["handoff"]).read_text()
         self.assertIn("dispatch --role builder", handoff)
-        self.assertNotIn("checkpoint --phase building", handoff)
+        self.assertNotIn("integrate", handoff)
         self.fixture_executable("claude")
         # Launch from just the CLI and package, without a Factory checkout or live roles.
         helper = self.copy_helper(self.area / "standalone")
@@ -1964,7 +2145,7 @@ class FactoryTests(unittest.TestCase):
             builder = prompt("builder")
             self.assertTrue(builder.endswith(self.assignment.read_bytes()))
             self.assertIn(b"assigned to your role (builder)", builder)
-            self.cp("--phase", "verifying")
+            self.call("integrate")
             default = prompt("verifier")
             self.assertTrue(default.endswith(self.assignment.read_bytes()))
             self.assertIn(b"assigned to your role (verifier)", default)
@@ -2020,6 +2201,8 @@ class FactoryTests(unittest.TestCase):
             with lock_path.open() as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.assertIn("Another helper is active", self.dispatch(expected=2).stderr)
+                for command in ("integrate", "repair", "cancel"):
+                    self.assertIn("Another helper is active", self.call(command, expected=2).stderr)
                 self.assertFalse((self.directory / "artifacts").exists())
             result = json.loads(self.dispatch(expected=0).stdout)
         self.assertEqual(result["run_id"], self.run_id)
@@ -2150,7 +2333,7 @@ class FactoryTests(unittest.TestCase):
             capture = {path.name: path.read_bytes() for path in directory.iterdir()}
             self.assertNotIn("langsmith.json", capture)
             self.assertNotIn("langsmith", summary)
-            self.cp("--phase", "cancelled")
+            self.call("cancel")
             self.start()
             for key, value in (("langsmithEuProject", "fixture-project"), ("langsmithProfile", "fixture-eu")):
                 git(self.root, "config", "--local", "neumannFactory." + key, value)
@@ -2199,7 +2382,7 @@ class FactoryTests(unittest.TestCase):
     def test_nesting_waits_for_visibility_and_uses_original_capture_and_destination(self):
         adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
         directory, record, publication = self.nesting_capture(adapter)
-        self.cp("--phase", "cancelled")
+        self.call("cancel")
         original_state = (directory.parent.parent / "run.json").read_bytes()
         self.start()
         replacement_state = (self.directory / "run.json").read_bytes()
@@ -2459,7 +2642,7 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(start["langsmith"]["status"], "submitted")
             self.assertFalse((self.directory / "artifacts").exists())
             self.cp("--blocker", "PRIVATE_FIXTURE_BLOCKER", "--reason", "PRIVATE_FIXTURE_REASON")
-            self.cp("--phase", "cancelled")
+            self.call("cancel")
             state_path = self.directory / "run.json"
             state_bytes = state_path.read_bytes()
             worker_id = "00000000-0000-4000-8000-000000000032"
@@ -2548,19 +2731,23 @@ class FactoryTests(unittest.TestCase):
                 self.assertNotIn("coordinator_chat_id", ambiguous)
                 self.assertNotIn("coordinator_turn_id", ambiguous)
             git(self.root, "config", "--local", "neumannFactory.tracingPlugin", str(recorder))
-            self.call("checkpoint", "--phase", "cancelled", "--reason", "PRIVATE_FIXTURE_REASON")
+            self.call("integrate")
+            self.call("repair")
+            self.call("cancel", "--reason", "PRIVATE_FIXTURE_REASON")
         raw = (self.area / "observations.jsonl").read_text()
         for private in ("PRIVATE_FIXTURE", self.assignment.read_text().strip(), "requested-alias",
                         "private-profile", str(self.root), "langsmith", "msg_fixture", "call_fixture"):
             self.assertNotIn(private, raw)
         events = list(map(json.loads, raw.splitlines()))
         self.assertEqual([x["event"] for x in events],
-                         ["run_started"] + ["worker_dispatched", "worker_outcome"] * 3 + ["run_checkpoint"])
-        self.assertEqual([events[i]["phase"] for i in (0, -1)], ["building", "cancelled"])
+                         ["run_started"] + ["worker_dispatched", "worker_outcome"] * 3 + ["run_checkpoint"] * 3)
+        self.assertEqual([events[i]["phase"] for i in (0, -3, -2, -1)],
+                         ["building", "verifying", "building", "cancelled"])
         self.assertEqual([events[i]["coordinator_chat_id"] for i in (0, -1)], [chat, chat])
         for event in events:
-            self.assertEqual([event[k] for k in ("version", "project_id", "run_id", "assignment_id", "attempt")],
-                             [1, "fixture-one", self.run_id, 1, 1])
+            self.assertEqual([event[k] for k in ("version", "project_id", "run_id", "assignment_id")],
+                             [1, "fixture-one", self.run_id, 1])
+        self.assertEqual([event["attempt"] for event in events], [1] * 8 + [2, 2])
         for index, model in ((1, "claude-alpha"), (3, "claude-beta"), (5, None)):
             dispatch, outcome = events[index:index + 2]
             self.assertEqual(dispatch["dispatch_id"], outcome["dispatch_id"])
@@ -2600,7 +2787,7 @@ class FactoryTests(unittest.TestCase):
                 blocked = self.call("complete", expected=2)
             self.assertIn("Missing required checks", blocked.stderr)
             self.assertIn("exit status 23", blocked.stderr)
-            self.cp("--phase", "verifying", "--clear-blockers")
+            self.cp("--clear-blockers")
             self.assertTrue(self.check()["eligible"])
             self.report()
             with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "run_completed"}):
@@ -2772,16 +2959,19 @@ class FactoryTests(unittest.TestCase):
         self.start()
         refused = self.call(*self.start_args(), expected=2)
         self.assertIn("Another run is active: " + self.run_id, refused.stderr)
-        self.cp("--phase", "building", expected=2)
-        self.assertIn("invalid choice: 'ready'", self.cp("--phase", "ready", expected=2).stderr)
-        self.cp("--phase", "complete", expected=2)
+        self.assertIn("Integration requires the building phase", self.call("integrate", expected=2).stderr)
+        self.assertIn("unrecognized arguments: --phase", self.cp("--phase", "complete", expected=2).stderr)
         self.cp("--blocker", "Needs a scope decision")
-        cancelled = self.cp("--phase", "cancelled")
+        before = self.state()
+        (self.root / "requirements.md").write_text("Unrelated drift before cancellation.")
+        cancelled = self.call("cancel")
         self.assertFalse(cancelled["blocked"])
         self.assertEqual(self.state()["blockers"], ["Needs a scope decision"])
+        for field in ("candidate", "accepted_input_fingerprint", "checks", "reports", "sessions"):
+            self.assertEqual(self.state()[field], before[field], field)
         self.assertIn("Cancelled the run.", self.state()["history"][-1]["reason"])
         self.assert_next_action("Run cancelled", checkpoint=cancelled)
-        self.cp("--phase", "verifying", expected=2)
+        self.call("integrate", expected=2)
         (self.root / "requirements.md").write_text("Changed after cancellation.")
         resumed = self.call("resume", "--run", self.run_id)
         self.assertTrue(resumed["mismatches"])
@@ -2819,9 +3009,11 @@ class FactoryTests(unittest.TestCase):
         self.assert_next_action("collect its return", checkpoint=observed)
         returned = self.cp("--report-kind", "builder", "--report", str(builder))
         self.assert_next_action("Review and integrate the current Builder return", checkpoint=returned)
+        reports = self.state()["reports"]
         (self.root / "code.py").write_text("print('R1 implemented')\n")
         commit(self.root)
-        verifying = self.cp("--reconcile", "--phase", "verifying")
+        verifying = self.call("integrate")
+        self.assertEqual(self.state()["reports"], reports)
         self.assert_next_action("`check --id second`, `check --id unit`", checkpoint=verifying)
         latest = self.check()
         self.assertNotIn("`check --id unit`", self.assert_next_action("`check --id second`"))
@@ -3095,7 +3287,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.state()["required_check_ids"], ["second", "unit"])
         self.assertNotIn("required_check_reason", self.state())
         self.assertTrue(self.check()["eligible"])
-        self.cp("--phase", "verifying")
+        self.call("integrate")
         self.report()
         self.assert_completion_refused("Missing required checks: second")
         self.cp("--clear-blockers")
@@ -3198,7 +3390,7 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(before, (self.directory / "run.json").read_bytes())
             self.cp("--reconcile", expected=2)
             self.cp("--clear-blockers", expected=2)
-            self.cp("--phase", "cancelled", expected=2)
+            self.call("cancel", expected=2)
             self.call(*self.start_args(), expected=2)
             os.killpg(child, signal.SIGKILL)
             child = None
@@ -3208,7 +3400,7 @@ class FactoryTests(unittest.TestCase):
             self.assertIn("marked unfinished checks interrupted", self.state()["checks"][-1]["invalidated_reason"])
             self.assertEqual((self.directory / "side-effect").read_text(), "once")
             self.assertEqual(len(self.state()["checks"]), 1)
-            self.cp("--phase", "cancelled")
+            self.call("cancel")
             replacement = self.call(*self.start_args())
             self.assertEqual(self.call("resume", "--run", replacement["run_id"])["phase"], "building")
         finally:
@@ -3221,19 +3413,46 @@ class FactoryTests(unittest.TestCase):
                 worker.kill()
             worker.communicate()
 
+    def test_cancel_acknowledges_stopped_checks_and_preserves_their_records(self):
+        self.create_run()
+        self.check()
+        state = self.state()
+        check, = state["checks"]
+        check.update(outcome="running", eligible=False, exit_status=None, finished_at=None)
+        record = self.directory / "run.json"
+        record.write_text(json.dumps(state))
+        self.assertIn("cancel --ack-stopped", self.call("resume")["next_action"])
+        self.assertIn("Unfinished checks", self.call("integrate", expected=2).stderr)
+        self.assertIn("Unfinished checks", self.call("repair", expected=2).stderr)
+        self.assertIn("--ack-stopped", self.call("cancel", expected=2).stderr)
+        self.assertEqual(self.state(), state)
+        cancelled = self.call("cancel", "--ack-stopped", "--reason", "Confirmed worker stopped")
+        self.assertEqual(cancelled["phase"], "cancelled")
+        after = self.state()
+        self.assertEqual(after["candidate"], state["candidate"])
+        self.assertEqual(after["blockers"], state["blockers"])
+        self.assertEqual(after["checks"][0]["outcome"], "interrupted")
+        self.assertFalse(after["checks"][0]["eligible"])
+        self.assertIn("Confirmed worker stopped", after["history"][-1]["reason"])
+        self.assertIn("marked unfinished checks interrupted", after["checks"][0]["invalidated_reason"])
+        self.assertEqual(self.call("resume", "--run", self.run_id)["unfinished_check_ids"], [])
+
     def test_repair_limits_and_new_assignment_cannot_reset_run_ceiling(self):
         self.create_run()
+        before = self.state()
+        self.assertIn("Repairs follow verification", self.call("repair", expected=2).stderr)
+        self.assertEqual(before, self.state())
         builder = self.area / "builder.md"
         builder.write_text("Return from the first assignment attempt.")
-        self.cp("--report-kind", "builder", "--report", str(builder), "--phase", "verifying")
+        self.call("integrate", "--report", str(builder))
         self.check()
         self.report()
         for _ in range(2):
-            self.assert_next_action("Dispatch the Builder directly", checkpoint=self.cp("--repair"))
-            self.assert_next_action("`check --id unit`", checkpoint=self.cp("--phase", "verifying"))
+            self.assert_next_action("Dispatch the Builder directly", checkpoint=self.call("repair"))
+            self.assert_next_action("`check --id unit`", checkpoint=self.call("integrate"))
         self.check()
         self.assert_next_action("seek a human scope decision", checkpoint=self.report(verdict="fail"))
-        self.cp("--repair", expected=2)
+        self.call("repair", expected=2)
         self.assertEqual(self.state()["phase"], "verifying")
         self.assertIn("Repair refused", self.state()["history"][-1]["reason"])
         self.assert_next_action("Stop repairs")
@@ -3242,16 +3461,36 @@ class FactoryTests(unittest.TestCase):
         revised = self.cp("--new-assignment", str(self.assignment))
         self.assert_next_action("Inspect the blockers", checkpoint=revised)
         self.assert_next_action("Dispatch the Builder directly", checkpoint=self.cp("--clear-blockers"))
-        self.cp("--phase", "verifying")
-        self.cp("--repair")
-        self.cp("--phase", "verifying")
-        self.cp("--repair", expected=2)
+        self.call("integrate")
+        self.call("repair")
+        self.call("integrate")
+        self.call("repair", expected=2)
         self.assertEqual(self.state()["run_repairs"], 4)
         self.assert_next_action("Stop repairs")
         self.cp("--clear-blockers")
-        self.cp("--repair", expected=2)
+        self.call("repair", expected=2)
         self.assertEqual(self.state()["run_repairs"], 4)
         self.assert_next_action("Stop repairs")
+
+    def test_repair_from_blocked_building_keeps_blockers_until_cleared(self):
+        self.create_run()
+        self.check()
+        self.cp("--blocker", "Builder stopped")
+        before = self.state()
+        self.assertIn("outstanding blockers", self.call("integrate", expected=2).stderr)
+        self.assertEqual(before, self.state())
+        repaired = self.call("repair", "--reason", "Retry the Builder")
+        state = self.state()
+        self.assertEqual(repaired["phase"], "building")
+        self.assertTrue(repaired["blocked"])
+        self.assertEqual(state["blockers"], before["blockers"])
+        self.assertEqual(state["run_repairs"], 1)
+        assignment, = state["assignments"]
+        self.assertEqual((assignment["id"], assignment["attempt"], assignment["repairs"]), (1, 2, 1))
+        self.assertFalse(state["checks"][0]["eligible"])
+        self.assertIn("Retry the Builder", state["history"][-1]["reason"])
+        self.cp("--clear-blockers")
+        self.call("integrate")
 
     def test_missing_report_fields_paths_and_dirty_framework_are_rejected(self):
         self.start()

@@ -137,6 +137,17 @@ def resolve_commit(root, revision):
     return result.stdout.decode().strip()
 
 
+def _read_commit_file(root, path, revision, *, allow_missing=False):
+    # Compare the original blob bytes, including line endings, at the exact path.
+    entry = git(root, "--literal-pathspecs", "ls-tree", "-z", revision, "--", str(Path(path))).stdout
+    if not entry and allow_missing:
+        return None
+    require(entry.startswith((b"100644 blob ", b"100755 blob ")),
+            "No regular file at revision " + revision + ": " + path)
+    blob = entry.split(b"\t", 1)[0].split()[2].decode()
+    return git(root, "cat-file", "blob", blob).stdout
+
+
 def _read_change_input(root, path, revision):
     source = local(root, path)
     parts = Path(path).parts
@@ -145,14 +156,7 @@ def _read_change_input(root, path, revision):
     require(source.is_file(), "Missing accepted working-tree file: " + path)
     data = source.read_bytes()
     if revision:
-        # Use the Git blob's original bytes, including line endings. Limit the
-        # comparison to a regular file at this exact path in the accepted tree.
-        name = str(Path(path))
-        entry = git(root, "--literal-pathspecs", "ls-tree", "-z", revision, "--", name).stdout
-        require(entry.startswith((b"100644 blob ", b"100755 blob ")),
-                "No regular file at accepted revision " + revision + ": " + path)
-        blob = entry.split(b"\t", 1)[0].split()[2].decode()
-        require(data == git(root, "cat-file", "blob", blob).stdout,
+        require(data == _read_commit_file(root, path, revision),
                 "File differs from accepted revision " + revision + ": " + path)
     return data
 
@@ -226,6 +230,17 @@ def read_inputs(root, framework, agreement, revision, configuration=None):
     manifest = sorted([role, path, digest(data)] for role, path, data in entries)
     fingerprint = digest(encoded({"framework_revision": revision, "files": manifest}))
     return config, entries, fingerprint
+
+
+def require_committed_document_changes(root, commit, entries, snapshot):
+    """Ensure updated project guide snapshots come from the candidate commit."""
+    before = {item["source"]: item["sha256"] for item in snapshot if item["role"] == "document"}
+    current = {path: data for role, path, data in entries if role == "document"}
+    for path in sorted(before.keys() | current.keys()):
+        data = current.get(path)
+        if data is None or digest(data) != before.get(path):
+            require(data == _read_commit_file(root, path, commit, allow_missing=True),
+                    "Project document change must be committed in the candidate: " + path)
 
 
 def save_snapshot(run, entries):

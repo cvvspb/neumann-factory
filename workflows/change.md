@@ -75,7 +75,8 @@ mandatory, block the dependent step and continue independent work.
    For Codex, use the host or native CLI.
    For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
    use `dispatch` to select the Builder in building
-   and import the capture separately with `checkpoint --session-capture FILE`.
+   and import the finished capture with `checkpoint --session-capture FILE`
+   or with `integrate --session-capture FILE` for the Builder.
    Record the return as a claim. Only the Coordinator writes run state. Record
    available runtime observations separately from the launch settings. The
    runtime controls available tools and permissions. Respect access denials,
@@ -86,16 +87,20 @@ mandatory, block the dependent step and continue independent work.
    Raise non-urgent alternatives at handoff. If acceptance falls outside scope or
    waiting would cause substantial avoidable rework, pause the dependent work,
    raise the decision promptly and continue independent work where possible.
-   Integrate and commit. `resume` compares the actual checkout with the run.
-   Checkpoints describe their operations. Add context with `--reason` when
-   needed. `checkpoint --reconcile` accepts the
+   Review and commit the authorised work. `resume` compares the actual checkout
+   with the run. Lifecycle commands and checkpoints generate history. Add
+   context with `--reason` when needed. For approved input or configuration
+   changes, `checkpoint --reconcile` accepts the
    current candidate and inputs, including all currently configured checks.
    It retains old evidence for inspection and invalidates earlier results and
    approval. For a changed binding file, agree and commit the revisions first,
    then provide the new `--accepted-revision` on reconciliation. Diagnose any
    unfinished check and confirm its process has stopped before acknowledging it.
-5. `checkpoint --phase verifying`, run all required `check` commands, and give a
-   fresh verifier its pinned role, saved launch settings, review task, candidate
+5. Resolve and clear outstanding blockers, then use `integrate` in building
+   to adopt the clean committed candidate and start verification. Optionally
+   include the Builder claim with `--report FILE` and its session evidence.
+   Run all required `check` commands and give a fresh Verifier its pinned
+   role, saved launch settings, review task, candidate
    and authoritative inputs. In verifying, `dispatch` selects the
    Claude Code Verifier when that is the saved runtime and supplies the local
    review diff. The Verifier may diagnose with available runtime tools while
@@ -103,7 +108,8 @@ mandatory, block the dependent step and continue independent work.
    Only checks captured by the Coordinator count towards completion.
    Save the Verifier's JSON through
    `checkpoint --report-kind verifier --report ...` with its session evidence.
-6. On failure/inconclusive evidence, `checkpoint --repair` starts a repair cycle.
+6. On failure or inconclusive evidence, `repair` starts the next attempt of
+   the current assignment.
    Default budget: two per assignment and four per run including revised
    assignments. The run ceiling cannot be reset; reaching it needs a human scope
    decision. Repeated failure/conflicting evidence can
@@ -112,12 +118,14 @@ mandatory, block the dependent step and continue independent work.
    runtime is Claude Code. A fresh Claude dispatch from a blocked run requires
    an explicit delivery role. At the limit, stop blocked. A materially changed
    assignment can reset its own budget within the run ceiling. Observer advice
-   never resets it. Repair, reconcile, recheck and obtain a new verifier.
+   never resets it. Repair, integrate the reviewed commit, recheck and obtain a
+   new Verifier.
 7. `complete` validates candidate, inputs, required checks, output/report hashes
    and the verifier verdict. Outstanding blockers prevent completion. Preserve
    the evidence, inspect the recorded blockers and guidance, and clear the list
-   after resolution. `checkpoint --phase cancelled` records cancellation.
-   Reconcile any surviving worker before replacement work. Include the old run
+   after resolution. Use `cancel` to stop delivery. If checks are unfinished,
+   confirm their processes and descendants stopped before `cancel --ack-stopped`.
+   Account for any surviving worker before replacement work. Include the old run
    ID and reason for replacement in the new run's assignment. For changed
    role choices, resolve a new selection and pass it to `start --role-settings`.
    Keep an OpenSpec change active across bounded runs and sync/archive only
