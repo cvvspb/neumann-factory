@@ -174,7 +174,7 @@ in the launch instructions and use host evidence for observations.
 
 - **WHEN** the runtime refuses a saved Builder model on a repair attempt and the operator chooses a different model
 - **THEN** the Coordinator accounts for any surviving workers and cancels the old run, preserving its settings and evidence
-- **AND** the new run uses the replacement model and records the old run ID and reason for replacement in its start reason
+- **AND** the new run uses the replacement model and records the old run ID and reason for replacement in its saved assignment
 - **AND** the replacement uses the existing per-run repair rules, including the user scope decision if the old run's budget was exhausted
 
 #### Scenario: The runtime reports the selected settings
