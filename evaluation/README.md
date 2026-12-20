@@ -220,8 +220,9 @@ python3 evaluation/delivery.py compare "$RESULTS/checks/two-case-fixture" \
 For shared dispatch, the evaluation driver starts each installed worker CLI
 inside the existing attempt process group. A file relay accepts Factory worker
 launch arguments with the saved role settings and returns the CLI's captured
-output. The driver retains the runtime sign-in and rollout records outside the
-solver workspace. Worker tools retain the evaluator’s filesystem, network and public check
+output. The runtime preflight supplies a probe-only assignment to the workers
+and gives Codex the exact probe command and polling instructions. The driver
+retains the runtime sign-in and rollout records outside the solver workspace. Worker tools retain the evaluator’s filesystem, network and public check
 controls. The Coordinator can request worker
 launches from the relay.
 

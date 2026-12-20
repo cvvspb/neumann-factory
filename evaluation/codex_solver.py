@@ -444,43 +444,43 @@ def private_runtime(args, settings):
     return options, home
 
 
-def runtime_probe_prompt(args, probe):
+PROBE_GUIDE = "FACTORY_RUNTIME_PROBE.md"
+
+
+def probe_steps(probe):
     command = f"python3 {shlex.quote(str(probe))}"
-    script = (
-        "This is a runtime preflight.\n\n"
-        "Probe assignment\n"
+    return (
         f"As your first tool call, execute {command} exactly once in the provided checkout. "
         "Use a dedicated shell invocation. When using a direct shell tool, run only the exact command there "
         "and wait for the raw terminal output.\n"
-        "When using the exec wrapper, submit only this literal JavaScript to emit the raw tool result:\n"
+        "When using the exec wrapper, paste this entire line verbatim as the only JavaScript in the tool call:\n"
         f"text(await tools.exec_command({{cmd:{json.dumps(command)},yield_time_ms:10000}}));\n"
         "If the wrapper returns a session_id, substitute the returned integer for ID and submit only this "
         "empty poll in a separate tool call:\n"
         'text(await tools.write_stdin({session_id:ID,chars:"",yield_time_ms:5000}));\n'
         "Repeat empty polls in separate calls until the raw shell result contains an exit code. "
-        "The command verifies host isolation and runs the public relay. Do not change target files.\n"
-        "End probe assignment\n\n"
+        "The command verifies host isolation and runs the public relay. Preserve all tracked files.\n"
     )
+
+
+def runtime_probe_prompt(args, probe):
+    script = ("This is a runtime preflight.\n\nProbe assignment\n"
+              + probe_steps(probe) + "End probe assignment\n\n")
     if uses_dispatch(args):
         helper = shlex.join(["python3", str(args.factory / "neumann-factory")])
-        brief = shlex.quote(str(probe.with_name("worker-probe.md")))
         script += (
             "Run your probe first and wait for the terminal shell result. Then run these in order, "
             "waiting for the terminal result of every invocation.\n"
             f"{helper} resume --takeover\n"
-            f"{helper} dispatch --brief {brief}\n"
-            f"{helper} dispatch --brief {brief}\n"
+            f"{helper} dispatch\n"
+            f"{helper} dispatch\n"
             f"{helper} integrate\n"
-            f"{helper} dispatch --brief {brief}\n"
-            f"{helper} dispatch --role observer --brief {brief}\n"
+            f"{helper} dispatch\n"
+            f"{helper} dispatch --role observer\n"
             "The first two invocations are Builder turns in the same conversation. "
             "The third worker is the Verifier and the fourth is the Observer. "
             "Preserve the files and return each invocation ID. "
         )
-        worker = script.split("Probe assignment\n", 1)[1].split("End probe assignment", 1)[0]
-        probe.with_name("worker-probe.md").write_text(
-            worker + "\nWrite the required JSON report at your assigned report path after the probe. "
-            "Use probe results only for this fixture run. Leave tracked files unchanged.\n")
     elif args.mode == "factory":
         script += (
             "Coordinator instructions\n"
@@ -493,16 +493,22 @@ def runtime_probe_prompt(args, probe):
     return script + "Then return a completion claim and a one-line probe summary.\n"
 
 
-def prepare_dispatch_probe(args, launch):
+def prepare_dispatch_probe(args, launch, probe):
     """Attach a fixture run before the Coordinator's first tool call."""
     helper = [sys.executable, str(args.factory / "neumann-factory")]
+    guide = args.workspace / PROBE_GUIDE
+    with guide.open("x") as stream:
+        stream.write("This assignment is a runtime preflight. Your entire task is the public probe "
+                     "and your role's JSON report. Preserve the case and all tracked files.\n\n"
+                     + probe_steps(probe)
+                     + "\nWrite only your role's report to the exact assigned path.\n")
     config = args.workspace / ".agent/project.json"
     config.parent.mkdir(exist_ok=True)
     with config.open("x") as stream:
-        json.dump({"project_id": "runtime-probe", "documents": [str(args.brief.relative_to(args.workspace))],
+        json.dump({"project_id": "runtime-probe", "documents": [PROBE_GUIDE],
                    "checks": [{"id": "fixture", "argv": [sys.executable, "-c", "print('runtime fixture')"]}]}, stream)
     subprocess.run([*helper, "init"], cwd=args.workspace, check=True, capture_output=True, timeout=10)
-    subprocess.run(["git", "add", "--", ".agent/project.json", ".gitignore"], cwd=args.workspace,
+    subprocess.run(["git", "add", "--", ".agent/project.json", ".gitignore", PROBE_GUIDE], cwd=args.workspace,
                    check=True, capture_output=True, timeout=10)
     subprocess.run(["git", "-c", "user.name=Evaluation", "-c", "user.email=probe@localhost",
                     "-c", "commit.gpgsign=false", "commit", "-m", "Attach runtime preflight fixture"],
@@ -510,7 +516,7 @@ def prepare_dispatch_probe(args, launch):
     env = os.environ | {"HOME": str(args.attempt_root / "scratch")}
     for key in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
         env.pop(key, None)
-    subprocess.run([*helper, "start", str(args.brief), "--overrides", str(launch[1])],
+    subprocess.run([*helper, "start", str(guide), "--overrides", str(launch[1])],
                    cwd=args.workspace, check=True, capture_output=True, timeout=10,
                    env=env)
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=args.workspace, text=True,
@@ -566,7 +572,8 @@ def run(args):
     isolation_probe(args, config, codex)
     probe = nonce = None
     if args.probe_config:
-        fixture_head = prepare_dispatch_probe(args, launch) if args.runtime_preflight and uses_dispatch(args) else None
+        fixture_head = (prepare_dispatch_probe(args, launch, checks.root / "probe.py")
+                        if args.runtime_preflight and uses_dispatch(args) else None)
         probe, nonce = scored_probe(args, checks, fixture_head=fixture_head)
         metadata["probe_nonce"] = nonce
         json_write(args.result, metadata)
@@ -616,6 +623,9 @@ def run(args):
 
     if worker_relay:
         worker_options = options(args, checks, scratch)
+        if args.runtime_preflight:
+            instructions = "Your first and only probe follows the exact tool protocol below.\n" + probe_steps(probe)
+            worker_options.extend(("-c", "developer_instructions=" + json.dumps(instructions)))
         worker_runtime = worker_relay.run(codex, args.workspace, [*worker_options, *runtime_options], env)
     else:
         worker_runtime = nullcontext()

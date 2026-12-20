@@ -429,6 +429,8 @@ class ScoredPilotTests(unittest.TestCase):
         workspace = self.root / "workspace"
         workspace.mkdir()
         brief = workspace / "brief.md"
+        brief.write_text("Implement the scored case.")
+        probe = self.root / "test-command/probe.py"
         launch = (None, self.root / "overrides.json")
         args = SimpleNamespace(workspace=workspace, brief=brief, factory=self.root / "factory",
                                attempt_root=self.root)
@@ -437,10 +439,14 @@ class ScoredPilotTests(unittest.TestCase):
         with (patch.dict(os.environ, identity),
               patch("evaluation.codex_solver.subprocess.run") as command,
               patch("evaluation.codex_solver.subprocess.check_output", return_value="fixture-head")):
-            self.assertEqual(codex_solver.prepare_dispatch_probe(args, launch), "fixture-head")
+            self.assertEqual(codex_solver.prepare_dispatch_probe(args, launch, probe), "fixture-head")
         start = command.call_args_list[-1]
-        self.assertIn("start", start.args[0])
+        guide = workspace / codex_solver.PROBE_GUIDE
+        self.assertEqual(start.args[0][2:4], ["start", str(guide)])
         self.assertFalse(identity.keys() & start.kwargs["env"].keys())
+        self.assertEqual(json.loads((workspace / ".agent/project.json").read_text())["documents"], [guide.name])
+        self.assertIn(str(probe), guide.read_text())
+        self.assertNotIn(brief.read_text(), guide.read_text())
 
     def test_worker_relay_accepts_only_saved_launch_arguments(self):
         worker = {"builder": self.settings}
