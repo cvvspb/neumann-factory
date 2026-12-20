@@ -116,7 +116,8 @@ For delivery, resolve `roles coordinator` in the feature worktree, with any
 overrides for the upcoming run. Use the result for launch. Keep the original
 caller overrides file available until startup and give its absolute path to
 the Coordinator when applicable. Fill in this opening. For background delivery,
-add the shared workflow's launch and return details and send the full opening
+add the shared workflow's launch and return details, the displayed review
+scope and the user's explicit approval for this batch. Send the full opening
 directly to the Coordinator. Give the user just a brief receipt on success.
 For an ordinary handoff or manual transfer, give them the opening.
 

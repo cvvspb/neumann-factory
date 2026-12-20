@@ -2,6 +2,7 @@
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -31,6 +32,16 @@ class FeedbackTests(unittest.TestCase):
         fixtures.commit(self.root)
         self.inbox = fb.Inbox(self.root)
         self.pin = fixtures.git(self.root, "rev-parse", "HEAD")
+        self.factory = self.area / "factory"
+        fixtures.make_repo(self.factory)
+        (self.factory / "README.md").write_text("Fixture Factory\n")
+        fixtures.commit(self.factory)
+        framework = patch.object(hosts, "FACTORY_ROOT", self.factory)
+        framework.start()
+        self.addCleanup(framework.stop)
+        home = fixtures.FactoryTests.isolated_home(self.area / "home")
+        home.start()
+        self.addCleanup(home.stop)
 
     def finding(self, **changes):
         ref = uuid.uuid4().hex
@@ -46,6 +57,18 @@ class FeedbackTests(unittest.TestCase):
     def marker(self, runtime="codex"):
         return {"project": str(fb.storage(self.root)), "launch": uuid.uuid4().hex, "runtime": runtime,
                 "role": "explorer", "revision": self.pin, "notices": True}
+
+    def configure_verifier(self, root, runtime):
+        config = root / ".agent/project.json"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(json.dumps({
+            "project_id": root.name, "framework_ref": fixtures.git(self.factory, "rev-parse", "HEAD"),
+            "documents": ["README.md"], "checks": [{"id": "fixture", "argv": ["git", "status"]}],
+            "roles": {"verifier": {"runtime": runtime, "model": "fixture-model", "effort": "high"}},
+        }))
+
+    def approve(self, message):
+        return self.inbox.decide(message, hosts.factory_review)
 
     def test_isolation_and_opt_in_without_attachment(self):
         linked = self.area / "linked"
@@ -184,27 +207,27 @@ class FeedbackTests(unittest.TestCase):
 
     def test_next_notice_atomic_and_known_failure_retryable(self):
         self.finding()
-        self.assertIsNone(self.inbox.offer(lambda _: False))
+        self.assertIsNone(self.inbox.offer(lambda _: False, hosts.factory_review))
         with ThreadPoolExecutor(max_workers=2) as workers:
-            attempts = list(workers.map(lambda _: self.inbox.offer(lambda _: True), range(2)))
+            attempts = list(workers.map(lambda _: self.inbox.offer(lambda _: True, hosts.factory_review), range(2)))
         self.assertCountEqual(attempts, ["OBS-1", None])
         self.assertEqual(self.inbox.inspect("OBS-1")["proposal"]["status"], "offered")
-        self.assertIsNone(self.inbox.offer(lambda _: True))
+        self.assertIsNone(self.inbox.offer(lambda _: True, hosts.factory_review))
 
     def test_scoped_decisions(self):
         self.finding()
         for text in ("go", "go OBS-1", '"go OBS-1"', "Example: go OBS-1", "go OBS-9"):
-            self.assertIsNone(self.inbox.decide(text))
-        self.inbox.offer(lambda _: True)
-        self.assertIsNone(self.inbox.decide("go OBS-1 but remove other behavior"))
-        self.assertEqual(self.inbox.decide("defer OBS-1")["status"], "deferred")
-        self.assertIsNone(self.inbox.offer(lambda _: True))
+            self.assertIsNone(self.approve(text))
+        self.inbox.offer(lambda _: True, hosts.factory_review)
+        self.assertIsNone(self.approve("go OBS-1 but remove other behavior"))
+        self.assertEqual(self.approve("defer OBS-1")["status"], "deferred")
+        self.assertIsNone(self.inbox.offer(lambda _: True, hosts.factory_review))
         self.finding(scope="Link one verified Architect entry point.")
-        self.assertIsNone(self.inbox.decide("go OBS-1"))
-        self.assertEqual(self.inbox.offer(lambda _: True), "OBS-2")
-        self.assertEqual(self.inbox.decide("dismiss OBS-2")["status"], "dismissed")
+        self.assertIsNone(self.approve("go OBS-1"))
+        self.assertEqual(self.inbox.offer(lambda _: True, hosts.factory_review), "OBS-2")
+        self.assertEqual(self.approve("dismiss OBS-2")["status"], "dismissed")
         self.finding(scope="Link one verified Designer entry point.")
-        self.assertIsNone(self.inbox.offer(lambda _: True))
+        self.assertIsNone(self.inbox.offer(lambda _: True, hosts.factory_review))
 
     def test_codex_turn_only(self):
         path = self.area / "rollout.jsonl"
@@ -235,7 +258,139 @@ class FeedbackTests(unittest.TestCase):
                                      "prompt": "Where should I start?"}, marker, notice=notice)
         message, = rendered
         self.assertIn("OBS-1", message)
+        self.assertIn("Anthropic via Claude Code for review and necessary rechecks", message)
         self.assertEqual(self.inbox.inspect("OBS-1")["proposal"]["status"], "offered")
+
+    def test_explicit_show_uses_factory_verifier_and_bounds_mixed_reply(self):
+        self.finding()
+        self.configure_verifier(self.root, "codex")
+        fb.enable(self.root, True)
+        show = Namespace(feedback_command="show", id="OBS-1")
+        rendered = hosts.execute(self.root, show)["notice"]
+        self.assertIn("specs, relevant source, diff and check evidence", rendered)
+        self.assertIn("Anthropic via Claude Code for review and necessary rechecks", rendered)
+        message = "Go OBS-1. Which customers were in the export?"
+        proposal = self.approve(message)
+        target, receipt = hosts.prepare_handoff(self.inbox, proposal)
+        opening = fb.opening(target, receipt)
+        self.assertEqual(receipt["approval"]["decision"], "Go OBS-1")
+        self.assertEqual(receipt["approval"]["review"]["destination"], "Anthropic")
+        self.assertIn(FINDING["scope"], opening)
+        self.assertIn("Go OBS-1", opening)
+        self.assertIn("compare", opening.lower())
+        for private in (str(self.root), message, "Which customers", FINDING["reason"], *proposal["sources"]):
+            self.assertNotIn(private, json.dumps(receipt))
+            self.assertNotIn(private, opening)
+
+    def test_late_go_requires_fresh_display_and_reply(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.finding(key=f"entry-point-{legacy}", scope=f"Link one verified entry point ({legacy}).")
+                identifier = "OBS-3" if legacy else "OBS-1"
+                self.configure_verifier(self.factory, "codex")
+                fb.enable(self.root, True)
+                show = Namespace(feedback_command="show", id=identifier)
+                self.assertNotIn("Anthropic", hosts.execute(self.root, show)["notice"])
+                if legacy:
+                    with self.inbox.change() as data:
+                        data["proposals"][identifier].pop("offered_review")
+                self.configure_verifier(self.factory, "claude-code")
+                message = f"Go {identifier}"
+                self.assertIsNone(self.approve(message))
+                old = self.inbox.inspect(identifier)["proposal"]
+                self.assertEqual(old["status"], "superseded")
+                revised = old["superseded_by"]
+                self.assertIn("Anthropic", hosts.execute(self.root, Namespace(
+                    feedback_command="show", id=revised))["notice"])
+                self.assertIsNone(self.approve(message))
+                self.assertEqual(self.approve(f"Go {revised}")["status"], "approved")
+
+    def test_go_at_claude_stop_cannot_borrow_a_new_offer_after_submit(self):
+        self.finding()
+        self.configure_verifier(self.factory, "codex")
+        fb.enable(self.root, True)
+        show = Namespace(feedback_command="show", id="OBS-1")
+        hosts.execute(self.root, show)
+        transcript = self.area / "claude.jsonl"
+        marker = self.marker("claude-code")
+        context = {"cwd": str(self.root), "session_id": "chat", "transcript_path": str(transcript)}
+        launches = []
+
+        def send(event, **extra):
+            hosts.invoke_hook(context | {"hook_event_name": event} | extra, marker,
+                              notice=lambda _: True, launch=lambda *call: launches.append(call))
+
+        send("SessionStart")
+        message = "Go OBS-1"
+        send("UserPromptSubmit", prompt_id="first", prompt=message)
+        self.configure_verifier(self.factory, "claude-code")
+        revised = hosts.execute(self.root, show)["notice"]
+        self.assertIn("Anthropic", revised)
+        self.assertIn("Go OBS-2", revised)
+        self.assertIsNone(self.approve(message))
+        for prompt_id in ("first", "second"):
+            if prompt_id == "second":
+                message = "Go OBS-2"
+                send("UserPromptSubmit", prompt_id=prompt_id, prompt=message)
+            row = {"type": "user", "promptId": prompt_id, "origin": {"kind": "human"}, "entrypoint": "cli",
+                   "promptSource": "typed", "message": {"content": message}}
+            with transcript.open("a") as output:
+                output.write(json.dumps(row) + "\n")
+            send("Stop", prompt_id=prompt_id)
+            if prompt_id == "first":
+                self.assertFalse(launches)
+                self.assertEqual(self.inbox.inspect("OBS-1")["proposal"]["status"], "superseded")
+        self.assertEqual(launches, [(self.root, "deliver", "OBS-2")])
+
+    def test_review_change_between_approval_and_delivery(self):
+        self.finding()
+        fb.enable(self.root, True)
+        self.configure_verifier(self.factory, "codex")
+        self.inbox.offer(lambda _: True, hosts.factory_review)
+        proposal = self.approve("Go OBS-1")
+        self.inbox.update_delivery("OBS-1", {"queued"}, delivery="dispatching")
+        self.configure_verifier(self.factory, "claude-code")
+        with patch.object(hosts, "launch_coordinator") as launch:
+            self.assertEqual(hosts.deliver(self.root, "OBS-1"), {"handoff": "review_changed"})
+        launch.assert_not_called()
+        self.assertEqual(self.inbox.inspect("OBS-1")["proposal"]["status"], "superseded")
+        self.assertEqual(self.inbox.inspect("OBS-2")["proposal"]["status"], "ready")
+        self.assertFalse(fb.handoff_file(self.factory, proposal["handoff"]).exists())
+
+    def test_review_approval_is_bound_to_recipient_and_material_within_runtime(self):
+        cases = {"destination": "Different recipient", "material": "Private export and review material"}
+        fb.enable(self.root, True)
+        for index, (field, value) in enumerate(cases.items(), start=1):
+            with self.subTest(field=field):
+                self.finding(key=f"disclosure-{index}", scope=f"Document the workflow for step {index}.")
+                identifier = f"OBS-{2 * index - 1}"
+                self.assertEqual(self.inbox.offer(lambda _: True, hosts.factory_review), identifier)
+                changed = hosts.factory_review() | {field: value}
+                with patch.object(hosts, "factory_review", return_value=changed):
+                    self.assertIsNone(self.approve(f"Go {identifier}"))
+                    revised = self.inbox.inspect(identifier)["proposal"]["superseded_by"]
+                    notice = hosts.execute(self.root, Namespace(feedback_command="show", id=revised))["notice"]
+                    self.assertIn(value, notice)
+                    self.assertEqual(self.approve(f"Go {revised}")["approval"]["review"], changed)
+
+    def test_manual_handoff_refreshes_changed_review_and_withdraws_old_opening(self):
+        self.finding()
+        fb.enable(self.root, True)
+        self.configure_verifier(self.factory, "codex")
+        self.inbox.offer(lambda _: True, hosts.factory_review)
+        old = self.approve("Go OBS-1")["handoff"]
+        self.inbox.update_delivery("OBS-1", {"queued"}, delivery="manual")
+        args = Namespace(feedback_command="handoff", id="OBS-1")
+        self.assertNotIn("Anthropic", hosts.execute(self.root, args)["opening"])
+        self.configure_verifier(self.factory, "claude-code")
+        revised = hosts.execute(self.root, args)
+        self.assertNotIn("opening", revised)
+        self.assertIn("Anthropic", revised["notice"])
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "00000000-0000-4000-8000-000000000001"}):
+            with self.assertRaisesRegex(Refused, "review changed"):
+                hosts.claim(self.factory, old)
+        self.assertIsNone(self.approve("Go OBS-1"))
+        self.assertNotEqual(self.approve("Go OBS-2")["handoff"], old)
 
     def test_claude_offers_only_at_the_exact_human_stop(self):
         self.finding()
@@ -285,7 +440,7 @@ class FeedbackTests(unittest.TestCase):
 
     def test_claude_decision_requires_typed_human_origin(self):
         self.finding()
-        self.inbox.offer(lambda _: True)
+        self.inbox.offer(lambda _: True, hosts.factory_review)
         fb.enable(self.root, True)
         transcript = self.area / "claude.jsonl"
         marker = self.marker("claude-code")
@@ -313,7 +468,7 @@ class FeedbackTests(unittest.TestCase):
     def test_claude_end_can_confirm_a_go_without_showing_a_notice(self):
         self.finding()
         self.finding(key="other-improvement", scope="Mention the relevant test file.")
-        self.inbox.offer(lambda _: True)
+        self.inbox.offer(lambda _: True, hosts.factory_review)
         fb.enable(self.root, True)
         transcript = self.area / "claude.jsonl"
         marker = self.marker("claude-code")

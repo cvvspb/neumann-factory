@@ -133,6 +133,10 @@ Designer or Architect, or use it during an existing conversation.
 > implement, verify and land that batch on local `main`. Only interrupt for
 > decisions. Show the full picture when I ask.
 
+When the batch uses Claude Code for verification, the recap also says what
+the Verifier will send to Anthropic. Your go covers that batch and its
+necessary rechecks within the stated scope.
+
 Use the manual opening if your host cannot start a background Coordinator.
 The [operating guide](docs/OPERATING_GUIDE.md#keep-the-conversation-open-during-delivery)
 shows the exchange and how to recover an uncertain handoff.
@@ -147,7 +151,8 @@ Enable [project-local Observer feedback](docs/OPERATING_GUIDE.md#use-project-loc
 to review occasional interactions, including conversations without a run.
 A pending suggestion can appear in the next Factory terminal chat in the
 same project. “Go OBS-12. Should the CSV include hidden columns?” approves the
-stated Factory change for separate local delivery and continues your conversation.
+stated Factory change and any disclosed Factory review for separate local
+delivery, then continues your conversation.
 
 ## Compare deliveries
 

@@ -16,8 +16,9 @@ whose procedure was explicitly required.
 When the engineer requests background delivery, follow the
 [shared workflow](../workflows/change.md#deliver-batches-in-the-background)
 for a settled refactoring. Keep the open batch in chat. Wait for an explicit
-go on the current one-line recap. Hand off the agreement for the Coordinator
-to record in a dedicated worktree while you continue the review.
+go on the current one-line recap with any required Verifier disclosure. Hand
+off the agreement and the decision for that batch. The Coordinator records
+the agreement in a dedicated worktree while you continue the review.
 
 Read project instructions, vocabulary and relevant decisions. Investigate with
 available runtime tools before asking the engineer for information. Report

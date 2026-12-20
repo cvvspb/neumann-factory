@@ -181,7 +181,7 @@ def invoke_hook(payload, marker, *, notice=emit, launch=spawn):
 
 def offer_at_boundary(root, inbox, marker, notice, shown):
     if marker["notices"] and not shown:
-        shown = bool(inbox.offer(notice))
+        shown = bool(inbox.offer(notice, factory_review))
     elif not marker["notices"] and not shown:
         if any(item["status"] == "ready" for item in inbox.read()["proposals"].values()):
             notice("Factory Observer feedback is available locally. Use feedback inspect and feedback show ID.")
@@ -206,8 +206,8 @@ def settle_turns(root, inbox, session, marker, boundary, notice, launch, *, only
             continue
         if inbox.settle(identifier, exchange is not None, ended=boundary == "SessionEnd"):
             observed = True
-            if reference["decision_allowed"]:
-                decision = inbox.decide(exchange["user"])
+            if reference.get("decision_allowed"):
+                decision = inbox.decide(exchange["user"], factory_review)
                 if decision and decision["status"] == "approved":
                     emit_notice = notice if boundary == "UserPromptSubmit" else lambda _: False
                     shown |= bool(decide_handoff(root, inbox, decision, marker, emit_notice, launch))
@@ -409,19 +409,34 @@ def primary(root):
     return checkout(os.fsdecode(rows[0].removeprefix(b"worktree ")))
 
 
-def prepare_handoff(proposal):
+def factory_review(target=None):
+    _, selection = settings(target or primary(FACTORY_ROOT), "verifier")
+    return fb.verifier_review(selection["runtime"])
+
+
+def prepare_handoff(inbox, proposal):
     target = primary(FACTORY_ROOT)
-    base = resolve_commit(target, "refs/heads/main")
-    revision, selection = settings(target, "coordinator")
     token = proposal["handoff"]
     file = fb.handoff_file(target, token)
-    receipt = {"handoff": token, "base": base, "revision": revision, "selection": selection,
-               "scope": {field: proposal[field] for field in fb.SCOPE_FIELDS}, "status": "prepared"}
+    approval = proposal.get("approval", {})
+    review = factory_review(target)
     with fb.locked(file.parent):
-        if not file.exists():
+        receipt = fb.read(file)
+        if approval.get("review") != review or (receipt and receipt["status"] == "withdrawn"):
+            if receipt is not None:
+                require(receipt["status"] in {"prepared", "withdrawn"},
+                        "The owning Coordinator must reconcile the changed Factory review.")
+                receipt["status"] = "withdrawn"
+                fb.save(file, receipt)
+            inbox.revise_handoff(proposal)
+            return None
+        elif receipt is None:
+            base = resolve_commit(target, "refs/heads/main")
+            revision, selection = settings(target, "coordinator")
+            receipt = {"handoff": token, "base": base, "revision": revision, "selection": selection,
+                       "scope": {field: proposal[field] for field in fb.SCOPE_FIELDS},
+                       "approval": approval, "status": "prepared"}
             fb.save(file, receipt)
-        else:
-            receipt = fb.read(file)
     return target, receipt
 
 
@@ -451,7 +466,7 @@ def launch_coordinator(target, receipt):
         argv += ["-"]
     else:
         argv += ["-p", "--verbose", "--output-format", "stream-json"]
-    prompt = fb.opening(receipt["handoff"], receipt["scope"], target, receipt["base"])
+    prompt = fb.opening(target, receipt)
     return subprocess.Popen(argv, cwd=target, env=environment(), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8"), prompt
 
@@ -464,7 +479,10 @@ def deliver(root, identifier):
         return {}
     proposal = inbox.inspect(identifier)["proposal"]
     try:
-        target, receipt = prepare_handoff(proposal)
+        prepared = prepare_handoff(inbox, proposal)
+        if prepared is None:
+            return {"handoff": "review_changed"}
+        target, receipt = prepared
         if not shutil.which(command(receipt["selection"])[0]):
             inbox.update_delivery(identifier, {"starting"}, delivery="manual")
             return {"handoff": "manual"}
@@ -535,6 +553,7 @@ def claim(root, token):
     with fb.locked(file.parent):
         receipt = fb.read(file)
         require(receipt is not None, "Unknown Factory handoff.")
+        require(receipt["status"] != "withdrawn", "The Factory review changed. Use the revised suggestion.")
         require("owner" not in receipt or receipt["owner"] == owner, "A Coordinator already owns this handoff.")
         if receipt["status"] == "prepared":
             receipt.update(status="owned", owner=owner)
@@ -744,16 +763,16 @@ def execute(root, args):
         return {"feedback_enabled": fb.enabled(root), **result,
                 "review_status": fb.read(local(inbox.directory, "review-status.json"))}
     if action == "show":
-        with inbox.change() as data:
-            proposal = data["proposals"].get(args.id)
-            require(proposal is not None, "Unknown feedback proposal.")
-            if proposal["status"] == "ready" and fb.enabled(root):
-                proposal.update(status="offered", offered_at=fb.now())
-            return {"notice": fb.notice(proposal), "status": proposal["status"]}
+        return inbox.show(args.id, fb.enabled(root), factory_review)
     require(action == "handoff", "Invalid feedback command.")
     reconcile(root, inbox)
     proposal = inbox.inspect(args.id)["proposal"]
-    require(proposal.get("delivery") == "manual", "A manual opening requires a confirmed unavailable launch.")
-    target, receipt = prepare_handoff(proposal)
-    return {"opening": fb.opening(receipt["handoff"], receipt["scope"], target, receipt["base"]),
+    require(proposal["status"] == "approved" and proposal.get("delivery") == "manual",
+            "A manual opening requires a current approval and a confirmed unavailable launch.")
+    prepared = prepare_handoff(inbox, proposal)
+    if prepared is None:
+        revised = inbox.inspect(args.id)["proposal"]["superseded_by"]
+        return inbox.show(revised, fb.enabled(root), factory_review)
+    target, receipt = prepared
+    return {"opening": fb.opening(target, receipt),
             "settings": receipt["selection"], "argv": build_runtime_arguments(receipt["selection"])}

@@ -30,6 +30,15 @@ decisions and outcomes to the originating conversation through the agreed
 channel. Keep routine updates brief and respect the user's interruption
 preference. Follow the shared hold and recovery rules before advancing delivery.
 
+Preserve the batch's displayed review disclosure and the explicit decision
+with the saved assignment. Before dispatch, compare the recipient, batch and
+materials with the run's saved Verifier and proposed review. Read the saved
+decision on resume and carry it across repairs within the batch. Request any
+missing approval, changed recipient or additional material from the original
+conversation before sending it. Use the disclosed approval for necessary
+rechecks within scope. Apply any separate host approval and report and honor
+a denial. A role default or approval for another batch supplies no consent.
+
 Read project instructions, the current authoritative documents, accepted change
 and pinned workflow. Use `start` in the feature worktree with `--assignment`
 and a single `--change PATH [PATH ...]`. List the primary change first, then
@@ -212,7 +221,8 @@ the landing result.
 ## Observer feedback handoffs
 
 Claim the handoff before starting work. The project-neutral opening gives the
-exact approved scope. Record it in Factory OpenSpec and use the ordinary
+exact approved scope and review decision. Record the change in Factory OpenSpec,
+retain the decision in the local assignment and use the ordinary
 verification and landing procedure in a dedicated worktree. Record the checked
 landing and evidence before cleanup. Pass the handoff token with
 `tools/land.py land --feedback-handoff TOKEN` so the supervisor records it

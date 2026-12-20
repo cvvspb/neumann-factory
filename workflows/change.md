@@ -188,12 +188,22 @@ Start with the choices most likely to change this outcome and let the user
 redirect the discussion. Separate facts, options, agreed decisions, open
 questions and deferrals in Architect's chat or Designer's draft. Establish
 the acceptance example, binding decisions and any binding paths in the
-discussion. When ready, give one line naming the batch, scope, important
-exclusions and local target. Link the draft if available. Wait for an explicit
-“go” on that recap. It can confirm the agreement and
-authorise one handoff through local landing. Follow project acceptance and
-host permission requirements. Ask again only for a new decision or required
-approval.
+discussion. Before offering the batch, run `roles verifier` in the delivery
+project with the overrides planned for the run, if any. For a Factory
+improvement, use the Factory checkout and its own applicable overrides.
+Give one line naming the batch, scope, important exclusions and local target.
+Link the draft if available. When Claude Code is selected, include the
+recipient and review material in that same line before requesting a go.
+
+> **Export** · Include all filtered rows, preserve the CSV columns and land on
+> local `main`. Go also approves sending this change’s specs, relevant source,
+> diff and check evidence to Anthropic via Claude Code for review and necessary
+> rechecks.
+
+For a Codex Verifier, use the usual delivery recap and go. Wait for an
+explicit go for the displayed batch. It can confirm the agreement and
+authorise one handoff through local landing, including the disclosed review
+for that batch. Follow project acceptance and host permission requirements.
 
 Continue independent discussion while waiting and after sending the handoff.
 If the user says go and asks a question, answer in the same turn without
@@ -201,8 +211,8 @@ waiting for delivery.
 Agreement with a detail, spec acceptance, silence, a topic change and wrap-up
 leave the batch unsent. Mention unsent work at wrap-up. Keep a held batch
 unsent until the user releases it with a go. Refresh the recap and wait for a
-new go when the scope changes. Clarify which batch an ambiguous go refers to
-before sending anything. Keep track of the launch attempt in chat so a repeated
+new go when the change or review disclosure changes. Identify the batch when a
+go is ambiguous before sending anything. Keep track of the launch attempt in chat so a repeated
 go causes no second launch, including while startup is uncertain.
 
 ### Transfer ownership once
@@ -217,6 +227,12 @@ the original override file path if used and the available channel for returning
 questions, holds and results to this conversation. Carry the user's preference
 for when to interrupt. Send the full brief directly to the Coordinator when
 the host supports it.
+
+Carry the displayed batch identity and review disclosure (runtime, recipient,
+materials and review including necessary rechecks) with the user's explicit
+decision. For a mixed reply, carry the approval portion and keep the rest in
+the original conversation. Spec acceptance, another batch's go and role
+defaults grant no review approval. Use the same decision in a manual opening.
 
 - **Designer.** Follow normal acceptance and use the accepted commit and
   exact binding paths. Send the existing dedicated worktree with its absolute
@@ -233,6 +249,12 @@ the host supports it.
 The Coordinator owns the handed-off worktree, run state, workers, verification,
 landing and cleanup. Preserve the primary checkout's branch and local work
 while preparing delivery and follow the existing project landing procedure.
+The Coordinator retains the decision with the assignment and compares it to the
+saved Verifier selection and actual material before dispatch, including on
+resume and repair. Necessary rechecks use the same approval while the disclosed
+batch, recipient and material still apply. Return a changed recipient or
+additional material for an explicit decision before sending it. Apply the
+host's own approval requirements and report a host denial.
 When the host cannot launch in the background or apply the settings, name the
 limitation. Once you know no launch occurred, give the user the same usable
 opening and settings for manual transfer. Respect host permissions for
@@ -295,13 +317,21 @@ can show one suggestion alongside the ordinary turn. After two Explorer
 walkthroughs in which the user asks where to start reading, Designer may show
 OBS-12 in a linked worktree. It proposes a verified entry-point link in Explorer
 walkthroughs and keeps file creation on request. The target is local Factory main.
+When the Factory selects a Claude Code Verifier, the notice discloses review
+and necessary rechecks by Anthropic using this Factory change's specs, relevant
+source, diff and check evidence. The originating project's Verifier selection
+has no bearing on that notice. The same scope is displayed by `feedback show`.
 
-“Go OBS-12. Should the CSV include hidden columns?” approves that exact Factory
-scope. Designer answers the columns question. A fresh Coordinator records the
-agreement in Factory OpenSpec before starting verified delivery in a dedicated
-worktree. The project keeps its Factory selection. A later review checks the link
-once the project uses a revision containing the fix.
+“Go OBS-12. Which customers were in the export?” approves the displayed Factory
+scope and disclosed review. Designer answers the export question in the
+original chat. A fresh Coordinator receives the project-neutral scope and
+its specific approval, then records the agreement in Factory OpenSpec before
+starting delivery. The customer question, consumer conversation and Observer
+evidence stay in the originating project. That project keeps its Factory
+selection. A later review checks the link once the project uses a revision
+containing the fix.
 
 “Defer OBS-12” keeps the suggestion available by ID. “Dismiss OBS-12” closes
-equivalent suggestions. Revised scope has its own notice and ID. An uncertain
-launch stays associated with the original handoff.
+equivalent suggestions. A changed review supersedes the old notice with a
+new ID and requires a fresh go. An uncertain launch stays associated with the
+original handoff.

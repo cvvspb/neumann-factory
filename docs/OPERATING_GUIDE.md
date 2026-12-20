@@ -111,15 +111,21 @@ For example, imagine a project that still has a `roles --run` option.
 | --- | --- |
 | “Could we remove `--run` from `roles`?” | Architect compares options. |
 | “Yes, remove it. How would we get the saved settings?” | The replacement is still open, so the review continues. |
-| “Use `resume` for the saved settings and revision. Let's discuss the repair budget next.” | **Lookup** · Remove `roles --run`, return saved settings and revision from `resume`, and keep history file-based. Say “go” to deliver to local `main`. Architect then discusses the repair budget while the lookup batch waits. |
+| “Use `resume` for the saved settings and revision. Let's discuss the repair budget next.” | **Lookup** · Remove `roles --run`, return saved settings and revision from `resume`, and keep history file-based. Say “go” to deliver to local `main`. Go also approves sending this change’s specs, relevant source, diff and check evidence to Anthropic via Claude Code for review and necessary rechecks. |
 | “Go. Why do we need a per-assignment limit?” | Architect sends the lookup batch once and answers the question in the same turn. |
 | “Could we also rename a field in the output?” | If agreed and safe to land separately, it goes into a follow-up batch. |
 | “An existing client depends on that flag. Hold the lookup change.” | Architect requests a hold immediately and checks the Coordinator's acknowledgement and target history. If the change already landed, the correction takes a new change. |
 
-Designer uses the same route. For example, agree the export rows and columns
-in one draft, then hand its accepted commit and worktree to a Coordinator on
-your go. An independent invoice editor change can proceed in a separate
-worktree with its own recap, go and Coordinator. A dependent batch waits until
+Designer uses the same route. With Claude Code selected, a recap might say
+“**Export** · Include all filtered rows, preserve the CSV columns and land on
+local `main`. Go also approves sending this change’s specs, relevant source,
+diff and check evidence to Anthropic via Claude Code for review and necessary
+rechecks.” The Coordinator receives the accepted commit, worktree and the
+user's approval for that batch. If an independent invoice editor batch uses a
+Codex Verifier override, its line can read “**Invoice editor** · Keep the
+selected invoice open after save and land on local `main`. Say ‘go’ to
+deliver.” “Go Export. What if the CSV spans two pages?” approves Export and
+its stated review. The editor waits for its own go. A dependent batch waits until
 its prerequisite lands and is checked. Architect stays read-only and the
 Coordinator records the refactoring in the project's usual requirements
 location before starting delivery.
@@ -1185,6 +1191,15 @@ alongside the brief and a pointer to the last Verifier findings if available.
 Other roles receive the focused task in place of the saved assignment text.
 The run retains its assignment and attempt.
 
+For a background delivery, check the saved Verifier and proposed material
+against the displayed scope and the user's explicit go in the saved assignment.
+A Claude Code approval covers only the disclosed batch, recipient, review
+material and necessary rechecks. A repair within that scope uses the recorded
+approval. Return to the original conversation for a decision before sending
+to a new recipient or including additional material, such as a private
+production export. If the host denies an otherwise approved dispatch, report
+the denial and preserve the affected verification step.
+
 Claude Code controls tool availability, permission modes and sandbox policy.
 Dispatch uses `--permission-prompts none` for every role. Report unavailable
 access and its effect on the assignment to the Coordinator, then continue
@@ -1440,15 +1455,23 @@ them. The project keeps its existing Factory pin.
 Codex shows a notice at prompt submission. Claude Code shows it after the
 ordinary response, in the same turn, once the native transcript confirms a
 typed human prompt. The notice leaves the original request in place. Start a decision
-with the exact command and ID, such as “Go OBS-12. Should the CSV include hidden
-columns?” The Designer can answer the columns question in the same exchange.
-Defer and dismiss leave delivery unsent. Use --inspect-only to keep proposals
-ready for explicit retrieval. Use feedback inspect ID for the status, evidence
-references and follow-up, then feedback show ID to display the exact scope for
-a later reply in an eligible chat. If launch is confirmed unavailable, feedback
-handoff ID gives the manual opening and settings. Native startup and an owning
-Coordinator receipt are separate states. Reconcile an uncertain attempt
-before any manual transfer.
+with the exact command and ID, such as “Go OBS-12. Which customers were in the
+export?” The Designer can answer the question in the same exchange. The notice
+uses the Factory's own Verifier settings. With Claude Code selected, it says
+that go also approves sending the Factory change’s specs, relevant source,
+diff and check evidence to Anthropic via Claude Code for review and necessary
+rechecks. The handoff includes that approval and project-neutral Factory scope.
+The customer question and its evidence stay in the original project.
+
+Defer and dismiss leave delivery unsent. Use `--inspect-only` to keep proposals
+ready for explicit retrieval. Use `feedback inspect ID` for status, evidence
+references and follow-up, then `feedback show ID` to display the exact scope
+including the current review disclosure. Reply in an eligible chat. A changed
+review supersedes the old suggestion ID and needs a go on the revised notice.
+If launch is confirmed unavailable, `feedback handoff ID` gives the manual
+opening and settings, or the revised notice if the review has changed.
+Native startup and an owning Coordinator receipt are separate states.
+Reconcile an uncertain attempt before any manual transfer.
 
 The inbox lives in neumann-factory/.agent/runs/feedback/ under the project's Git
 common directory. It stores event metadata, native turn references, findings
@@ -1492,7 +1515,8 @@ Both original prompts continued through loopback model fixtures, with the
 notices absent from model requests. The next submit could read the previous
 prompt and adjacent reply in the native transcript. Graceful exits produced
 session-end hooks. For Claude Code, a confirmed decision can also settle on
-session end if the Stop hook was missed. Observer findings and the separate
-local landing use fixture evidence in automated tests. Desktop, Work Mode
+session end if the Stop hook was missed. The review disclosure, revised
+notice IDs, mixed replies and separate local landing are exercised with
+disposable projects and hook fixtures. Desktop, Work Mode
 and remote role registration and presentation are unverified. Existing
 proposals remain inspectable locally.

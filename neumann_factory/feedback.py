@@ -174,14 +174,36 @@ class Inbox:
                                           "signature": signature, "at": now()}
         return identifier
 
-    def offer(self, emit):
+    def offer(self, emit, resolve_review):
         with self.change() as data:
             proposal = next((item for item in sorted(data["proposals"].values(), key=lambda p: int(p["id"][4:]))
                              if item["status"] == "ready"), None)
-            if proposal and emit(notice(proposal)):
-                proposal.update(status="offered", offered_at=now())
-                return proposal["id"]
+            if proposal:
+                review = resolve_review()
+                if emit(notice(proposal, review)):
+                    proposal.update(status="offered", offered_at=now(), offered_review=review)
+                    return proposal["id"]
         return None
+
+    def show(self, identifier, enabled, resolve_review):
+        with self.change() as data:
+            proposal = data["proposals"].get(identifier)
+            require(proposal is not None, "Unknown feedback proposal.")
+            review = None
+            if enabled and proposal["status"] in {"ready", "offered", "deferred"}:
+                review = resolve_review()
+                if proposal["status"] != "ready" and proposal.get("offered_review") != review:
+                    proposal = self._revise(data, proposal)
+                if proposal["status"] == "ready":
+                    proposal.update(status="offered", offered_at=now(), offered_review=review)
+            return {"notice": notice(proposal, review), "status": proposal["status"]}
+
+    def _revise(self, data, proposal):
+        proposal["status"] = "superseded"
+        finding = {field: proposal[field] for field in (*PUBLIC_FIELDS, "evidence", "sources")}
+        identifier = self._propose(data, finding)
+        proposal["superseded_by"] = identifier
+        return data["proposals"][identifier]
 
     def report_handoff(self, emit):
         with self.change() as data:
@@ -201,7 +223,7 @@ class Inbox:
         item = self.read()["proposals"].get(match[2].upper()) if match else None
         return item is not None and item["status"] in {"offered", "deferred", "approved"}
 
-    def decide(self, message):
+    def decide(self, message, resolve_review):
         match = DECISION.match(message.strip())
         if match is None:
             return None
@@ -212,12 +234,24 @@ class Inbox:
                 return None
             if item["status"] == "approved":
                 return item if action == "go" else None
-            item["decision_at"] = now()
             if action == "go":
-                item.update(status="approved", handoff=uuid.uuid4().hex, delivery="queued")
+                review = resolve_review()
+                if item.get("offered_review") != review:
+                    self._revise(data, item)
+                    return None
+                item.update(status="approved", handoff=uuid.uuid4().hex, delivery="queued",
+                            approval={"batch": identifier, "decision": f"Go {identifier}", "review": review})
             else:
                 item["status"] = {"defer": "deferred", "dismiss": "dismissed"}[action]
+            item["decision_at"] = now()
             return item
+
+    def revise_handoff(self, proposal):
+        with self.change() as data:
+            item = data["proposals"][proposal["id"]]
+            if (item["status"] == "approved" and item["handoff"] == proposal["handoff"]
+                    and item["delivery"] == proposal["delivery"]):
+                self._revise(data, item)
 
     def update_delivery(self, identifier, expected, **fields):
         with self.change() as data:
@@ -236,13 +270,32 @@ class Inbox:
                 "reviewed": data["review_count"], "recent_reviews": data["reviews"][-5:]}
 
 
-def notice(proposal):
+def verifier_review(runtime):
+    review = {"runtime": runtime}
+    if runtime == "claude-code":
+        review.update(destination="Anthropic", material="specs, relevant source, diff and check evidence",
+                      purpose="review and necessary rechecks")
+    return review
+
+
+def review_scope(review):
+    return (f'this Factory change’s {review["material"]} to {review["destination"]} '
+            f'via Claude Code for {review["purpose"]}')
+
+
+def notice(proposal, review):
+    actions = ""
+    if review is not None:
+        if review["runtime"] == "claude-code":
+            actions += f' Go {proposal["id"]} also approves sending {review_scope(review)}.'
+        actions += f' Reply go {proposal["id"]}, defer {proposal["id"]} or dismiss {proposal["id"]}.'
+    elif proposal.get("superseded_by"):
+        actions = f' Review scope changed. Use feedback show {proposal["superseded_by"]}.'
     return (f'{proposal["id"]} · {proposal["reason"]}\n'
             f'Change: {proposal["scope"]} Preserve: {proposal["preserve"]}\n'
             f'Example: {proposal["example"]} Expected: {proposal["expected"]}\n'
             f'Uncertainty: {proposal["uncertainty"]}\n'
-            f'Target: local Factory main. Reply go {proposal["id"]}, defer {proposal["id"]} '
-            f'or dismiss {proposal["id"]}.')
+            f'Target: local Factory main.{actions}')
 
 
 def descends(root, older, newer):
@@ -254,15 +307,29 @@ def handoff_file(framework, token):
     return local(storage(framework, "feedback-handoffs"), token + ".json")
 
 
-def opening(token, proposal, framework, base):
-    scope = "\n".join(f"{field.title()}: {proposal[field]}" for field in SCOPE_FIELDS)
+def opening(framework, receipt):
+    token = receipt["handoff"]
+    scope = "\n".join(f'{field.title()}: {receipt["scope"][field]}' for field in SCOPE_FIELDS)
+    approval = receipt["approval"]
+    review = approval["review"]
+    decision = f'The user explicitly replied “{approval["decision"]}” to the displayed Factory scope.'
+    if review["runtime"] == "claude-code":
+        decision += f' This approves sending {review_scope(review)}.'
+    else:
+        decision += ' The notice selected a Codex Verifier.'
     return f"""You own one explicitly approved Neumann Factory background handoff.
 
 Factory repository: {framework}
-Target: local main, observed at {base}
+Target: local main, observed at {receipt["base"]}
 Handoff reference: {token}
 
 {scope}
+
+{decision}
+Preserve this decision with the assignment. Compare it with the saved Verifier
+and proposed dispatch on first use, resume and repair. Obtain an explicit
+decision before sharing with a changed recipient or sharing additional material.
+The host still applies its own permission requirements.
 
 Read the Factory AGENTS.md, roles/coordinator.md and shared background workflow.
 Claim this handoff with "feedback claim {token}" from the Factory repository.

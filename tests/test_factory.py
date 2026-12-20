@@ -5126,17 +5126,17 @@ sys.exit(int(os.environ"""))
         inbox = fb.Inbox(origin)
         inbox.record("example", kind="landing", due=True)
         inbox.return_review(inbox.batch(), {"gap": "", "finding": FINDING | {"evidence": ["example"]}}, {})
-        self.assertEqual(inbox.offer(lambda notice: "verified Explorer" in notice), "OBS-1")
-        proposal = inbox.decide("Go OBS-1. Should the CSV include hidden columns?")
-        token = proposal["handoff"]
-        self.assertEqual(inbox.decide("go OBS-1")["handoff"], token)
         with patch.object(hosts, "FACTORY_ROOT", target):
+            self.assertEqual(inbox.offer(lambda notice: "verified Explorer" in notice, hosts.factory_review), "OBS-1")
+            proposal = inbox.decide("Go OBS-1. Should the CSV include hidden columns?", hosts.factory_review)
+            token = proposal["handoff"]
+            self.assertEqual(inbox.decide("go OBS-1", hosts.factory_review)["handoff"], token)
             launches = []
             hosts.decide_handoff(origin, inbox, proposal, {"notices": True}, lambda _: True,
                                  lambda *args: launches.append(args))
             self.assertEqual(launches, [(origin, "deliver", "OBS-1")])
-            _, receipt = hosts.prepare_handoff(proposal)
-            brief = fb.opening(token, receipt["scope"], target, receipt["base"])
+            _, receipt = hosts.prepare_handoff(inbox, inbox.inspect("OBS-1")["proposal"])
+            brief = fb.opening(target, receipt)
             self.assertIn(FINDING["scope"], brief)
             self.assertNotIn(str(origin), brief)
         coordinator = "00000000-0000-4000-8000-000000000001"
