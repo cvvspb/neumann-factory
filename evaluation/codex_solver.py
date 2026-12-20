@@ -260,7 +260,7 @@ def prompt(args, checks, launch=None):
             "Attach the target checkout with that document and its public check, "
             f"using argv [\"python3\", {json.dumps(str(checks.client))}]. "
             "Commit the brief and attachment separately from delivery using the normal workflow. "
-            "Use the committed brief revision as the accepted project revision for start. "
+            "Use the canonical brief as the original assignment and start using the pinned Factory syntax. "
             "Keep subsequent run commands in the same target checkout and use the pinned Factory's "
             "command syntax. "
         )

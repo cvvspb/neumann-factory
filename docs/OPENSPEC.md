@@ -37,7 +37,9 @@ accepted project revision and exact binding paths. The Coordinator uses the
 supplied dedicated feature worktree or records a committed base on the intended
 target branch with those exact spec versions and creates a dedicated feature
 worktree before `start`. The accepted revision can precede the base. The primary
-checkout's branch and local work stay intact. [Change workflow](../workflows/change.md)
+checkout's branch and local work stay intact. Record the revision and exact
+paths, including the active proposal, in the original assignment passed to
+`start FILE`. [Change workflow](../workflows/change.md)
 
 The Designer lands accepted specs on `main` only on explicit request. Check
 that the candidate contains only the agreed spec changes relative to the

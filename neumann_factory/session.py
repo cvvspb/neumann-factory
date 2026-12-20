@@ -21,6 +21,7 @@ def _capture_identity(state):
         "assignment_id": assignment["id"],
         "attempt": assignment["attempt"],
         "assignment_sha256": assignment["sha256"],
+        "original_assignment_sha256": state["assignments"][0]["sha256"],
     }
 
 
@@ -113,7 +114,10 @@ def _build_worker_prompt(project, run, state, role_name, instructions, assignmen
         f"Pinned Factory revision: {state['framework_revision']}\n"
         f"Factory role: {role_name}\n"
         f"Run and evidence: {run / 'run.json'}\n"
-        f"Accepted project inputs: {', '.join([state['change'], *state.get('binding_files', [])])}\n"
+        f"Original agreement: {run / state['assignments'][0]['path']}\n"
+        f"Current execution brief: {run / state['assignments'][-1]['path']}\n"
+        "Read the original agreement and reconcile its authoritative references before acting. "
+        "Follow the current assignment and any focused task within that agreement.\n"
     ).encode()
     if role_name == "verifier":
         assignment_record = state["assignments"][-1]
@@ -321,7 +325,8 @@ def read_capture(run, state, capture_id):
             and all(capture.get(key) == state[value] for key, value in
                     (("project_id", "project_id"), ("project_root", "checkout_root"), ("run_id", "run_id"))),
             "Capture must be finished and belong to this checkout and run.")
-    require(type(capture.get("attempt")) is int and any(
+    require(capture.get("original_assignment_sha256") == state["assignments"][0]["sha256"]
+            and type(capture.get("attempt")) is int and any(
         capture.get("assignment_id") == assignment["id"]
         and capture.get("assignment_sha256") == assignment["sha256"]
         and 1 <= capture["attempt"] <= assignment["attempt"] for assignment in state["assignments"]

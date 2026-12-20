@@ -40,14 +40,11 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
   - **Check types** — Model-free CLI integration and contract tests in temporary Git repos.
   - **Current coverage**
 
-    - Project attachment, accepted revisions, free checkout changes during building and candidate pinning at integration.
+    - Project attachment, standalone and project-referenced agreements, checkout changes during building and candidate pinning at integration.
     - Development check reuse, verification drift, stale or altered evidence, interruption, repair limits and completion. [Helper tests][helper]
-  - **Planned coverage**
-
-    - A saved run from before the refactor that the updated helper can resume and complete.
-  - **When and how** — Run `python3 -m unittest discover -s tests -v` for helper changes. Add the compatibility fixture before changing the run format.
+  - **When and how** — Run `python3 -m unittest discover -s tests -v` for helper changes. Resume earlier runs with their pinned helper.
   - **Approximate time** — About 1 minute for the helper tests, or 1–2 minutes for the full Python suite.
-  - **Test paths** — `tests/test_factory.py`. Proposed saved-run fixture in `tests/fixtures/`.
+  - **Test paths** — `tests/test_factory.py`.
 
 - **Runtime integrations and tracing**
 

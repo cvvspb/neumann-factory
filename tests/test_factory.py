@@ -211,16 +211,16 @@ class FactoryTests(unittest.TestCase):
     def directory(self):
         return self.runs / self.run_id
 
-    def start_args(self, change="requirements.md", *additional):
-        return ("start", "--change", change, *additional, "--assignment", str(self.assignment))
+    def start_args(self):
+        return ("start", str(self.assignment))
 
-    def create_run(self, *extra, changes=()):
-        result = self.call(*self.start_args(*changes), *extra)
+    def create_run(self, *extra):
+        result = self.call(*self.start_args(), *extra)
         self.run_id = result["run_id"]
         return result
 
-    def start(self, *extra, changes=()):
-        self.create_run(*extra, changes=changes)
+    def start(self, *extra):
+        self.create_run(*extra)
         self.call("integrate")
 
     def assert_next_action(self, expected, *, result=None):
@@ -248,7 +248,7 @@ class FactoryTests(unittest.TestCase):
                   "accepted_input_fingerprint": state["accepted_input_fingerprint"],
                   "required_check_ids": state["required_check_ids"],
                   "evidence_ids": [latest[k]["id"] for k in state["required_check_ids"] if k in latest],
-                  "requirement_references": ["requirements.md#R1"], "omissions": []}
+                  "requirement_references": [state["assignments"][0]["path"]], "omissions": []}
         report.update(overrides)
         path = self.area / "report.json"
         path.write_text(json.dumps(report))
@@ -462,14 +462,14 @@ class FactoryTests(unittest.TestCase):
         nested = linked / "src"
         nested.mkdir()
         (nested / "task.md").write_text("Build R1 from this worktree.")
-        start_linked = ("start", "--change", "requirements.md", "--assignment", "task.md")
+        start_linked = ("start", "task.md")
         earlier = self.invoke(*start_linked, cwd=nested)["run_id"]
         self.invoke("cancel", "Replacing earlier run", cwd=nested)
         linked_run = self.invoke(*start_linked, cwd=nested)
         state = json.loads((linked / ".agent/runs" / linked_run["run_id"] / "run.json").read_bytes())
         self.assertEqual(state["checkout_root"], str(linked.resolve()))
         self.assertEqual(state["framework_revision"], self.config["framework_ref"])
-        self.assertEqual(state["change"], "requirements.md")
+        self.assertNotIn("change", state)
         self.assertNotIn("change_id", state)
         self.assertEqual(list(self.runs.glob("*/")), [])
 
@@ -629,7 +629,8 @@ class FactoryTests(unittest.TestCase):
 
     def test_start_rejects_obsolete_options_before_creating_run(self):
         for obsolete in (("--run", "codex"), ("--next", "Dispatch the Builder"),
-                         ("--binding-file", "AGENTS.md"), ("--binding-file=AGENTS.md",),
+                         ("--change", "requirements.md"), ("--accepted-revision", "HEAD"),
+                         ("--assignment", str(self.assignment)), ("--binding-file", "AGENTS.md"), ("--binding-file=AGENTS.md",),
                          ("--required", "unit"), ("--reason", "Start this run"),
                          ("--required=unit",), ("--reason=Start this run",),
                          ("--run=codex",), ("--next=Dispatch the Builder",)):
@@ -639,20 +640,10 @@ class FactoryTests(unittest.TestCase):
                 self.assertIn(obsolete[0], result.stderr)
                 self.assertFalse(self.runs.exists())
 
-    def test_start_requires_exactly_one_change_list(self):
-        for selection in ((), ("--change",), ("--change", "requirements.md", "--change", "AGENTS.md")):
-            with self.subTest(selection=selection):
-                refused = self.call("start", *selection, "--accepted-revision", "HEAD",
-                                    "--assignment", str(self.assignment), expected=2)
-                self.assertIn("--change", refused.stderr)
-                self.assertFalse(self.runs.exists())
-
-    def test_start_rejects_duplicate_change_paths(self):
-        for paths in (("requirements.md", "requirements.md"), ("requirements.md", "AGENTS.md", "./AGENTS.md")):
-            with self.subTest(paths=paths):
-                refused = self.call(*self.start_args(*paths), "--accepted-revision", "HEAD", expected=2)
-                self.assertIn("unique", refused.stderr)
-                self.assertEqual(list(self.runs.glob("*/")), [])
+    def test_start_requires_exactly_one_assignment_file(self):
+        result = self.call("start", str(self.assignment), str(self.assignment), expected=2)
+        self.assertIn("unrecognized arguments", result.stderr)
+        self.assertFalse(self.runs.exists())
 
     def test_removed_lifecycle_commands_and_options_have_no_side_effects(self):
         self.start()
@@ -662,7 +653,7 @@ class FactoryTests(unittest.TestCase):
         for args in (
             ("checkpoint", "--next", "Complete", "--blocker", "Waiting"),
             ("integrate", "--reason", "why"), ("repair", "--reason", "why"), ("cancel", "--reason", "why"),
-            ("integrate", "why"), ("repair", "why"), ("cancel", "extra", "arguments"),
+            ("integrate", "why"), ("repair", "--assignment", str(self.assignment)), ("cancel", "extra", "arguments"),
             ("check", "--id", "unit"), ("integrate", "--id", "unit"),
             ("integrate", "--ack-stopped"), ("cancel", "--ack-stopped"),
             ("integrate", "--accepted-revision", "HEAD"),
@@ -679,14 +670,14 @@ class FactoryTests(unittest.TestCase):
                 self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
 
     def test_start_requires_a_nonempty_assignment(self):
-        missing = self.call("start", "--change", "requirements.md", expected=2)
-        self.assertIn("--assignment", missing.stderr)
+        missing = self.call("start", expected=2)
+        self.assertIn("FILE", missing.stderr)
         self.assertFalse(self.runs.exists())
         for brief in ("", " \t\n"):
             with self.subTest(brief=brief):
                 self.assignment.write_text(brief)
                 refused = self.call(*self.start_args(), expected=2)
-                self.assertIn("Assignment must state", refused.stderr)
+                self.assertIn("Assignment must be nonempty", refused.stderr)
                 self.assertEqual(list(self.runs.glob("*/")), [])
 
     def test_start_rejects_manual_observation_flags_without_creating_a_run(self):
@@ -720,7 +711,7 @@ class FactoryTests(unittest.TestCase):
         self.assertIn(assignment, handoff)
         self.assertEqual(state_file.read_bytes(), before)
         state = self.state()
-        self.assertEqual(state["change"], "requirements.md")
+        self.assertNotIn("change", state)
         self.assertNotIn("accepted_revision", state)
         self.assertNotIn("binding_files", state)
         saved, = state["assignments"]
@@ -753,7 +744,7 @@ class FactoryTests(unittest.TestCase):
                 saved = json.loads((self.runs / run_id / "run.json").read_bytes())
                 self.assertEqual(saved["run_id"], run_id)
                 self.assertEqual(saved["phase"], phase)
-                self.assertEqual(saved["change"], "requirements.md")
+                self.assertNotIn("change", saved)
         self.assertEqual(self.call("resume")["run_id"], self.run_id)
 
     def test_factory_exposes_dispatch_under_isolated_python(self):
@@ -867,12 +858,11 @@ class FactoryTests(unittest.TestCase):
     def test_integrate_refuses_changed_agreement_configuration_and_evidence(self):
         self.create_run()
         before = self.state()
-        requirements = self.root / "requirements.md"
-        original = requirements.read_bytes()
-        requirements.write_text("Different acceptance criteria.")
-        commit(self.root)
-        self.assertIn("Accepted agreement", self.call("integrate", expected=2).stderr)
-        requirements.write_bytes(original)
+        original_path = self.directory / before["assignments"][0]["path"]
+        original = original_path.read_bytes()
+        original_path.write_text("Different acceptance criteria.")
+        self.assertIn("Original assignment", self.call("integrate", expected=2).stderr)
+        original_path.write_bytes(original)
         original_config = self.config_path.read_bytes()
         self.config_path.write_bytes(original_config + b"\n")
         commit(self.root)
@@ -970,54 +960,6 @@ class FactoryTests(unittest.TestCase):
         self.call("integrate")
         self.assertNotEqual(self.state()["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
 
-    def test_integrate_checks_candidate_blobs_even_with_clean_accepted_working_files(self):
-        selected = ("requirements.md", "first.md", "last binding.md")
-        for name in selected[1:]:
-            (self.root / name).write_text(f"Accepted {name}.\n")
-        commit(self.root)
-        self.create_run("--accepted-revision", "HEAD", changes=selected)
-        report = self.builder_file("Builder return for review.")
-        args = ("integrate", "--report", str(report), "--session-id", "build-1")
-        paths = sorted(self.directory.rglob("*"))
-        record = self.directory / "run.json"
-        handoff = self.directory / "handoff.md"
-        saved = record.read_bytes(), handoff.read_bytes()
-
-        def refused(name):
-            self.assertEqual(git(self.root, "status", "--porcelain"), "")
-            result = self.call(*args, expected=2)
-            self.assertIn("Accepted agreement file must match the candidate commit: " + name, result.stderr)
-            self.assertEqual((record.read_bytes(), handoff.read_bytes()), saved)
-            self.assertEqual(sorted(self.directory.rglob("*")), paths)
-
-        for name in (selected[0], selected[-1]):
-            path = self.root / name
-            original = path.read_bytes()
-            with self.subTest(name=name, candidate="missing blob"):
-                with (self.root / ".git/info/exclude").open("a") as exclude:
-                    exclude.write(f"/{name}\n")
-                git(self.root, "rm", "--cached", "--", name)
-                commit(self.root)
-                self.assertEqual(git(self.root, "ls-tree", "HEAD", "--", name), "")
-                self.assertEqual(git(self.root, "check-ignore", name), name)
-                self.assertEqual(path.read_bytes(), original)
-                refused(name)
-                git(self.root, "add", "--force", "--", name)
-                commit(self.root)
-            with self.subTest(name=name, candidate="different blob"):
-                path.write_text("Different committed agreement.\n")
-                commit(self.root)
-                git(self.root, "update-index", "--assume-unchanged", "--", name)
-                path.write_bytes(original)
-                refused(name)
-                git(self.root, "update-index", "--no-assume-unchanged", "--", name)
-                git(self.root, "restore", "--source=HEAD^", "--staged", "--worktree", "--", name)
-                commit(self.root)
-
-        (self.root / "AGENTS.md").write_text("Updated guide for the accepted change.\n")
-        commit(self.root)
-        self.assertEqual(self.call(*args)["phase"], "verifying")
-
     def test_integrate_does_not_adopt_candidate_for_failed_or_mismatched_builder(self):
         self.project_roles({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}})
         self.create_run()
@@ -1082,7 +1024,7 @@ class FactoryTests(unittest.TestCase):
             self.assertEqual(state["sessions"][state["reports"][-1]["session_index"]]["session_id"], "original")
             if attempt == "retry":
                 self.assignment.write_text("Materially revised assignment for R1.")
-                self.call("repair", "--assignment", str(self.assignment))
+                self.call("repair", str(self.assignment))
         self.assertEqual(len(state["reports"]), 3)
         self.assertEqual(len({s["builder_return_id"] for s in state["sessions"] if s["role"] == "builder"}), 3)
         self.call("cancel")
@@ -1199,7 +1141,7 @@ class FactoryTests(unittest.TestCase):
                 self.call("repair")
             if index == 2:
                 self.assignment.write_text("Refine the revised fixture implementation for the same agreement.")
-                self.call("repair", "--assignment", str(self.assignment))
+                self.call("repair", str(self.assignment))
             options = ("--brief", str(brief)) if index == 1 else ()
             run = json.loads(self.dispatch(*options, expected=0, env=self.worker_env(
                 FACTORY_EXPECTED_MODEL=settings["model"], FACTORY_EXPECTED_EFFORT=settings["effort"],
@@ -1737,7 +1679,10 @@ sys.exit(int(os.environ"""))
         self.assertEqual(snapshots[role].read_text(), main_role)
         self.assertEqual(snapshots[".agent/project.json"].read_bytes(), original)
         self.assertEqual(path.read_bytes(), original)
-        files = sorted([item["role"], item["source"], item["sha256"]] for item in state["inputs"])
+        original_assignment = state["assignments"][0]
+        files = [[item["role"], item["source"], item["sha256"]] for item in state["inputs"]]
+        files.append(["agreement", original_assignment["path"], original_assignment["sha256"]])
+        files.sort()
         fingerprint = hashlib.sha256(json.dumps({"framework_revision": main, "files": files},
                                                sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         self.assertEqual(state["accepted_input_fingerprint"], fingerprint)
@@ -2140,7 +2085,7 @@ sys.exit(int(os.environ"""))
         self.start()
         assignment = self.area / "replacement.md"
         assignment.write_text("Recover the project guide before verification.")
-        for recovery in (("repair",), ("repair", "--assignment", str(assignment))):
+        for recovery in (("repair",), ("repair", str(assignment))):
             with self.subTest(recovery=recovery[0]):
                 self.report()
                 pinned = self.state()
@@ -2149,12 +2094,12 @@ sys.exit(int(os.environ"""))
                 missing = "Missing configured project guide: readme.md"
                 self.assertIn(missing, resumed["mismatches"])
                 self.assertIn("repair", resumed["next_action"])
-                self.assertIn("repair --assignment FILE", resumed["next_action"])
+                self.assertIn("repair FILE", resumed["next_action"])
                 self.assertIn(missing, self.call("integrate", expected=2).stderr)
-                agreement = self.root / "requirements.md"
+                agreement = self.directory / pinned["assignments"][0]["path"]
                 accepted = agreement.read_bytes()
                 agreement.write_text("Unapproved agreement change.\n")
-                self.assertIn("Accepted agreement changed", self.call(*recovery, expected=2).stderr)
+                self.assertIn("Original assignment altered or missing", self.call(*recovery, expected=2).stderr)
                 agreement.write_bytes(accepted)
                 self.assertEqual(self.state(), pinned)
 
@@ -2193,7 +2138,7 @@ sys.exit(int(os.environ"""))
 
         for replacement, recovery in (
             ("directory", ("repair",)),
-            ("symlink", ("repair", "--assignment", str(assignment))),
+            ("symlink", ("repair", str(assignment))),
         ):
             with self.subTest(replacement=replacement):
                 self.report()
@@ -2207,7 +2152,7 @@ sys.exit(int(os.environ"""))
                 resumed = self.call("resume")
                 self.assertTrue(any(message.startswith(problem) for message in resumed["mismatches"]))
                 self.assertIn("repair", resumed["next_action"])
-                self.assertIn("repair --assignment FILE", resumed["next_action"])
+                self.assertIn("repair FILE", resumed["next_action"])
                 self.assertIn(problem, self.call("integrate", expected=2).stderr)
 
                 evidence = self.directory / pinned["checks"][-1]["outputs"][0]["path"]
@@ -2215,10 +2160,10 @@ sys.exit(int(os.environ"""))
                 evidence.write_bytes(b"altered")
                 self.assertIn("Check output altered", self.call(*recovery, expected=2).stderr)
                 evidence.write_bytes(original)
-                saved_assignment = self.directory / pinned["assignments"][-1]["path"]
+                saved_assignment = self.directory / pinned["assignments"][0]["path"]
                 original = saved_assignment.read_bytes()
                 saved_assignment.write_bytes(b"altered")
-                self.assertIn("Snapshot/assignment altered", self.call(*recovery, expected=2).stderr)
+                self.assertIn("Original assignment altered", self.call(*recovery, expected=2).stderr)
                 saved_assignment.write_bytes(original)
                 self.assertEqual(self.state(), pinned)
 
@@ -2326,7 +2271,7 @@ sys.exit(int(os.environ"""))
         assignment, = replacement["assignments"]
         self.assertIn(reason, (directory / assignment["path"]).read_text())
         self.assertIn(reason, Path(started["handoff"]).read_text())
-        self.assertEqual(replacement["history"][0]["reason"], "Bounded assignment accepted from requirements.md")
+        self.assertEqual(replacement["history"][0]["reason"], "Saved the original assignment as the accepted agreement.")
         self.assertEqual(replacement["run_repairs"], 0)
         self.assertEqual(replacement["role_settings"]["builder"]["model"], "gpt-6.2-astra")
         self.assertEqual(self.state(), cancelled)
@@ -2608,7 +2553,7 @@ sys.exit(int(os.environ"""))
         self.call("integrate")
         second = json.loads(self.dispatch(env=self.worker_env(FACTORY_FIXTURE_VERDICT="fail"), expected=0).stdout)
         self.assignment.write_text("Revised assignment under the original agreement.")
-        self.call("repair", "--assignment", str(self.assignment))
+        self.call("repair", str(self.assignment))
         self.call("integrate")
         third = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         self.assertEqual({item["claude_session_id"] for item in (first, second, third)}, {first["claude_session_id"]})
@@ -2816,10 +2761,7 @@ sys.exit(int(os.environ"""))
             self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
 
     def test_dispatch_requires_intact_agreement_snapshots_and_allows_recovery(self):
-        binding = self.root / "scenario.md"
-        binding.write_text("Accepted scenario.\n")
-        commit(self.root)
-        self.create_run("--accepted-revision", "HEAD", changes=("requirements.md", binding.name))
+        self.create_run()
         record = self.directory / "run.json"
         handoff = self.directory / "handoff.md"
         saved = record.read_bytes(), handoff.read_bytes()
@@ -2828,49 +2770,45 @@ sys.exit(int(os.environ"""))
         claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
         claude.chmod(0o700)
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}
-        for item in self.state()["inputs"]:
-            if item["role"] not in {"change", "binding"}:
-                continue
+        for item in self.state()["assignments"]:
             snapshot = self.directory / item["path"]
             original = snapshot.read_bytes()
             for condition in ("missing", "changed", "symlink", "fifo"):
-                with self.subTest(source=item["source"], condition=condition):
+                with self.subTest(path=item["path"], condition=condition):
                     snapshot.unlink()
                     if condition == "changed":
                         snapshot.write_bytes(original + b"Changed")
                     elif condition == "symlink":
-                        snapshot.symlink_to(self.root / item["source"])
+                        snapshot.symlink_to(self.assignment)
                     elif condition == "fifo":
                         os.mkfifo(snapshot)
                     with patch.dict(os.environ, env):
                         result = self.dispatch("--role", "verifier", expected=2)
-                    self.assertIn("Snapshot/assignment altered or missing: " + item["path"], result.stderr)
+                    self.assertIn("Original assignment altered or missing: " + item["path"], result.stderr)
                     self.assertEqual((record.read_bytes(), handoff.read_bytes()), saved)
                     self.assertFalse(marker.exists())
                     self.assertFalse((self.directory / "artifacts").exists())
                     snapshot.unlink(missing_ok=True)
                     snapshot.write_bytes(original)
 
-        binding_snapshot, = [self.directory / item["path"] for item in self.state()["inputs"]
-                             if item["role"] == "binding"]
+        binding_snapshot = self.directory / self.state()["assignments"][0]["path"]
         binding_snapshot.unlink()
-        self.assertIn("Snapshot/assignment altered or missing", " ".join(self.call("resume")["mismatches"]))
-        binding_snapshot.write_bytes(binding.read_bytes())
+        self.assertIn("Original assignment altered or missing", " ".join(self.call("resume")["mismatches"]))
+        binding_snapshot.write_bytes(self.assignment.read_bytes())
         self.assertFalse(self.call("resume")["mismatches"])
         self.call("integrate")
         self.fixture_executable("claude")
         with patch.dict(os.environ, env | {"FACTORY_FIXTURE_EXIT": "0"}):
             self.dispatch("--role", "verifier", expected=0)
-        binding_snapshot, = [item for item in self.state()["inputs"] if item["role"] == "binding"]
-        (self.directory / binding_snapshot["path"]).unlink()
+        binding_snapshot.unlink()
         self.assertEqual(self.call("cancel")["phase"], "cancelled")
 
-    def test_default_verifier_refuses_binding_snapshot_damage_and_head_drift(self):
-        self.start("--accepted-revision", "HEAD", changes=("requirements.md", "AGENTS.md"))
+    def test_default_verifier_refuses_original_assignment_damage_and_head_drift(self):
+        self.start()
         state = self.state()
         self.assertTrue(state["checks"][0]["eligible"])
-        binding, = [item for item in state["inputs"] if item["role"] == "binding"]
-        snapshot = self.directory / binding["path"]
+        assignment = state["assignments"][0]
+        snapshot = self.directory / assignment["path"]
         original = snapshot.read_bytes()
         record = self.directory / "run.json"
         before = record.read_bytes()
@@ -2885,7 +2823,7 @@ sys.exit(int(os.environ"""))
                 if damage == "altered":
                     snapshot.write_bytes(original + b"Altered\n")
                 refused = self.dispatch(env=env, expected=2)
-                self.assertIn("Snapshot/assignment altered or missing: " + binding["path"], refused.stderr)
+                self.assertIn("Original assignment altered or missing: " + assignment["path"], refused.stderr)
                 self.assertEqual(record.read_bytes(), before)
                 self.assertFalse(marker.exists())
                 self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
@@ -2962,7 +2900,7 @@ sys.exit(int(os.environ"""))
         config.write_text(json.dumps({"documents": ["different.md"], "checks": self.config["checks"]}))
         self.call("init", root=second)
         commit(second)
-        second_run = self.call(*self.start_args("different.md"), root=second)
+        second_run = self.call(*self.start_args(), root=second)
         self.start()
         other = json.loads((second / ".agent/runs" / second_run["run_id"] / "run.json").read_text())
         self.assertNotEqual(other["project_id"], self.state()["project_id"])
@@ -3140,103 +3078,42 @@ sys.exit(int(os.environ"""))
         self.assertEqual(ignore.read_text(), "keep-this-entry")
         self.assertEqual(target.read_bytes(), before)
 
-    def test_revision_bound_handoff_after_unrelated_commits(self):
-        delta = "specs/accepted #behaviour.md"
-        selected = ["proposal.md", delta, "design.md"]
-        (self.root / "specs").mkdir()
-        for name in [*selected, "tasks.md"]:
-            (self.root / name).write_bytes((name + "\r\n").encode())
+    def test_original_assignment_can_reference_specs_at_an_earlier_revision(self):
+        spec = self.root / "behaviour.md"
+        spec.write_text("Accepted behaviour.\n")
         commit(self.root)
         accepted = git(self.root, "rev-parse", "HEAD")
-        config_before = (self.root / ".agent/project.json").read_bytes()
+        self.assignment.write_text(f"Implement R1 from {spec.name} at {accepted}.\n")
         (self.root / "code.py").write_text("# unrelated commit\n")
         commit(self.root)
-        self.create_run("--accepted-revision", accepted[:12], changes=selected)
+        self.create_run()
         state = self.state()
-        self.assertEqual(state["accepted_revision"], accepted)
         self.assertNotEqual(state["starting_commit"], accepted)
-        self.assertIsNone(state["candidate"])
-        self.assertEqual(state["change"], selected[0])
-        self.assertEqual(state["binding_files"], selected[1:])
-        self.assertEqual(state["history"][0]["reason"], "Bounded assignment accepted from proposal.md")
-        self.assertEqual((self.root / ".agent/project.json").read_bytes(), config_before)
-        files = {x["source"]: x for x in state["inputs"] if x["role"] in ("change", "binding")}
-        self.assertEqual(list(files), selected)
-        self.assertEqual([entry["role"] for entry in files.values()], ["change", "binding", "binding"])
-        handoff = (self.directory / "handoff.md").read_text()
-        self.assertIn(accepted, handoff)
-        for name, entry in files.items():
-            self.assertIn(name, handoff)
-            self.assertEqual((self.directory / entry["path"]).read_bytes(), (self.root / name).read_bytes())
-        binding = self.root / delta
-        original = binding.read_bytes()
-        binding.write_text("A changed acceptance example.\n")
-        commit(self.root)
-        denied = self.call("integrate", expected=2)
-        self.assertIn("differs from accepted revision", denied.stderr)
-        self.assertIn(delta, denied.stderr)
-        self.assertEqual(self.state(), state)
-        binding.write_bytes(original)
-        commit(self.root)
-        (self.root / "tasks.md").write_text("[x] Build R1\n")
-        self.assertEqual(self.call("resume")["mismatches"], [])
-        commit(self.root)
+        self.assertNotIn(spec.name, {item["source"] for item in state["inputs"]})
+        saved = self.directory / state["assignments"][0]["path"]
+        self.assertEqual(saved.read_bytes(), self.assignment.read_bytes())
+        self.assignment.unlink()
+        self.call("resume", "--takeover")
         self.call("integrate")
-        self.assertEqual(state["accepted_input_fingerprint"], self.state()["accepted_input_fingerprint"])
-        self.assertEqual(self.state()["accepted_revision"], accepted)
-        self.assertIn("accepted canonical inputs", self.report(requirement_references=["tasks.md"], expected=2).stderr)
-
-        self.report(requirement_references=[name + "#R1" for name in selected])
+        self.report(requirement_references=[f"{accepted}:{spec.name}#R1"])
         self.call("complete")
 
-    def test_refuses_different_or_missing_selected_files_before_start(self):
-        scenario = self.root / "scenarios.md"
-        scenario.write_text("Accepted scenario\n")
-        commit(self.root)
-        accepted = git(self.root, "rev-parse", "HEAD")
-        before = git(self.root, "rev-parse", "HEAD~1")
-        start = self.start_args("requirements.md", scenario.name)
-        self.assertIn("--accepted-revision", self.call(*start, expected=2).stderr)
-        self.assertIn(scenario.name, self.call(*start, "--accepted-revision", before, expected=2).stderr)
-        self.assertEqual(list(self.runs.glob("*/")), [])
-        scenario.write_text("Changed scenario\n")
-        self.assertIn(scenario.name, self.call(*start, "--accepted-revision", accepted, expected=2).stderr)
-        scenario.unlink()
-        self.assertIn(scenario.name, self.call(*start, "--accepted-revision", accepted, expected=2).stderr)
-        self.assertEqual(list(self.runs.glob("*/")), [])
-        scenario.write_text("Accepted scenario\n")
-        (self.root / "requirements.md").write_text("Changed primary\n")
-        for args in (start, self.start_args()):
-            self.assertIn("requirements.md", self.call(*args, "--accepted-revision", accepted, expected=2).stderr)
-        self.assertEqual(list(self.runs.glob("*/")), [])
-
     def test_revised_agreement_requires_linked_run_and_fresh_evidence(self):
-        scenario = self.root / "scenario.md"
-        scenario.write_text("Agreed scenario.")
-        commit(self.root)
-        original = git(self.root, "rev-parse", "HEAD")
-        self.start("--accepted-revision", original, changes=("requirements.md", scenario.name))
-        self.report(requirement_references=[scenario.name])
+        self.start()
+        self.report()
         before = self.state()
         old = self.directory
-        scenario.write_text("Explicitly approved revised scenario.")
-        commit(self.root)
-        revised = git(self.root, "rev-parse", "HEAD")
-        self.assertIn(scenario.name, self.call("complete", expected=2).stderr)
-        self.assertIn("--accepted-revision", self.call("integrate", "--accepted-revision", revised, expected=2).stderr)
-        self.assertEqual(self.state(), before)
         self.call("cancel", "Revised scenario")
         self.assignment.write_text(f"Replaces {self.run_id} for revised scenario.")
-        self.start("--accepted-revision", revised, changes=("requirements.md", scenario.name))
+        self.start()
         state = self.state()
         self.assertNotEqual(state["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
         self.assertNotEqual(state["checks"][0]["id"], before["checks"][0]["id"])
         self.assertEqual(state["reports"], [])
         prior = json.loads((old / "run.json").read_bytes())
-        self.assertEqual(prior["checks"], before["checks"])
-        self.assertEqual(prior["inputs"], before["inputs"])
-        self.assertEqual(prior["reports"], before["reports"])
-        self.report(requirement_references=[scenario.name])
+        for key in ("assignments", "checks", "inputs", "reports"):
+            self.assertEqual(prior[key], before[key])
+        self.report(requirement_references=[state["assignments"][0]["path"]])
         self.call("complete")
 
     def test_resume_is_read_only_and_reconstructs_after_restart(self):
@@ -3254,7 +3131,7 @@ sys.exit(int(os.environ"""))
         self.assertIn("Obtain a fresh Verifier review", result["next_action"])
         self.assertNotIn("Dispatch again", text)
         self.assertFalse(result["mismatches"])
-        requirements = self.root / "requirements.md"
+        requirements = self.directory / self.state()["assignments"][0]["path"]
         original = requirements.read_bytes()
         requirements.write_text("Changed requirements.")
         drift = self.call("resume")
@@ -3262,7 +3139,7 @@ sys.exit(int(os.environ"""))
         self.assertIn("Restore protected inputs", drift["next_action"])
         self.assertEqual(before, (self.directory / "run.json").read_bytes())
         old_paths = [x["path"] for x in self.state()["inputs"]]
-        self.assertIn("Accepted agreement changed", self.call("integrate", expected=2).stderr)
+        self.assertIn("Original assignment altered or missing", self.call("integrate", expected=2).stderr)
         requirements.write_bytes(original)
         restored = self.call("resume")
         self.assertTrue(all((self.directory / p).exists() for p in old_paths))
@@ -3295,75 +3172,32 @@ sys.exit(int(os.environ"""))
                 self.assertEqual(resumed["phase"], "building")
                 self.assertIsNone(resumed["candidate"])
                 self.assertTrue(resumed["checkout"]["status"])
-                self.assertIn("Snapshot/assignment altered or missing: assignments/001.md", resumed["mismatches"])
+                self.assertIn("Original assignment altered or missing: assignments/001.md", resumed["mismatches"])
                 self.assertNotIn("Dispatch the Builder directly", resumed["next_action"])
                 self.assertEqual(self.state(), before)
-        self.assertIn("Snapshot/assignment altered or missing", self.call("integrate", expected=2).stderr)
+        self.assertIn("Original assignment altered or missing", self.call("integrate", expected=2).stderr)
         saved.write_bytes(original)
         self.call("resume")
         resumed = self.call("resume")
         self.assertFalse(resumed["mismatches"])
         self.assertIn("Dispatch the Builder directly", resumed["next_action"])
 
-    def test_claude_refuses_changed_agreement_before_contacting_worker(self):
-        delta = self.root / "scenario.md"
-        delta.write_text("Accepted scenario.\n")
-        commit(self.root)
-        builder = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
-        self.create_run("--accepted-revision", "HEAD", *self.start_settings({"builder": builder}),
-                        changes=("requirements.md", "AGENTS.md", delta.name))
-        delta.write_text("Changed before dispatch.\n")
-        resumed = self.call("resume")
-        self.assertEqual(resumed["phase"], "building")
-        self.assertIn(delta.name, " ".join(resumed["mismatches"]))
-        self.assertNotIn("Dispatch the Builder directly", resumed["next_action"])
-        self.assertIn(delta.name, self.call("integrate", expected=2).stderr)
-        claude = self.area / "claude"
-        marker = self.area / "called"
-        claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
-        claude.chmod(0o700)
-        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
-            refused = self.dispatch("--role", "builder", expected=2)
-        self.assertIn(delta.name, refused.stderr)
-        self.assertFalse(marker.exists())
-        self.assertFalse((self.directory / "artifacts").exists())
-
-        commit(self.root)
-        saved = self.state()
+    def test_tampered_original_assignment_metadata_cannot_redefine_the_agreement(self):
+        self.create_run()
         record = self.directory / "run.json"
-        handoff = self.directory / "handoff.md"
-        original_handoff = handoff.read_bytes()
-        for field, value, diagnostic in (
-                ("accepted_revision", None, "accepted_revision"),
-                ("accepted_revision", "", "accepted_revision"),
-                ("accepted_revision", "f" * 40, "Unknown accepted project revision"),
-                ("accepted_revision", git(self.root, "rev-parse", "HEAD"), "differs from saved input"),
-                ("binding_files", None, "binding_files"),
-                ("binding_files", [], "differ from saved inputs"),
-                ("inputs", [item for item in saved["inputs"] if item["source"] != delta.name],
-                 "differ from saved inputs"),
-        ):
-            with self.subTest(field=field, value=value):
-                invalid = saved.copy()
-                if value is None:
-                    del invalid[field]
-                else:
-                    invalid[field] = value
-                before = json.dumps(invalid).encode()
-                record.write_bytes(before)
-                if field == "accepted_revision" and value is None:
-                    with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
-                        self.assertIn(diagnostic, self.dispatch("--role", "builder", expected=2).stderr)
-                self.assertIn(diagnostic, self.call("cancel", expected=2).stderr)
-                self.assertEqual(record.read_bytes(), before)
-                self.assertEqual(handoff.read_bytes(), original_handoff)
-                self.assertFalse(marker.exists())
-                self.assertFalse((self.directory / "artifacts").exists())
-        record.write_text(json.dumps(saved))
-        (self.root / "code.py").write_text("# unrelated dirty work\n")
-        self.assertEqual(self.call("cancel")["phase"], "cancelled")
-        self.assertEqual(self.state()["accepted_revision"], saved["accepted_revision"])
-        self.assertEqual(self.state()["candidate"], saved["candidate"])
+        before = self.state()
+        for updated, diagnostic in (
+                ({"path": "assignments/002.md"}, "original assignment"),
+                ({"id": 2}, "original assignment"),
+                ({"sha256": "f" * 64}, "saved input fingerprint")):
+            with self.subTest(updated=updated):
+                altered = before | {"assignments": [before["assignments"][0] | updated]}
+                record.write_text(json.dumps(altered))
+                self.assertIn(diagnostic, self.call("resume", expected=2).stderr)
+                self.assertIn(diagnostic, self.call("integrate", expected=2).stderr)
+                self.assertEqual(self.state(), altered)
+        record.write_text(json.dumps(before))
+        self.call("cancel")
 
     def test_missing_directory_during_verification_and_repair(self):
         cwd = self.root / "scratch"
@@ -3425,7 +3259,7 @@ sys.exit(int(os.environ"""))
         self.config_path.write_text(original)
         commit(self.root)
         self.start()
-        self.assertIn("`repair --assignment FILE`", self.report(verdict="fail")["next_action"])
+        self.assertIn("`repair FILE`", self.report(verdict="fail")["next_action"])
         pinned = self.state()
         source.unlink()
         cwd.rmdir()
@@ -3434,10 +3268,10 @@ sys.exit(int(os.environ"""))
         guidance = resumed["next_action"]
         self.assertIn("Restore the pinned candidate", guidance)
         self.assertIn(guidance, Path(resumed["handoff"]).read_text())
-        self.assertIn("`repair --assignment FILE`", guidance)
+        self.assertIn("`repair FILE`", guidance)
         self.assertIn("`repair`", guidance)
         self.assignment.write_text("Restore src as part of a materially revised assignment.")
-        recovery = ("repair", "--assignment", str(self.assignment))
+        recovery = ("repair", str(self.assignment))
         self.config["checks"][0]["cwd"] = "different-missing-directory"
         self.config_path.write_text(json.dumps(self.config))
         self.assertIn("Required checks differ", self.call(*recovery, expected=2).stderr)
@@ -3580,7 +3414,7 @@ sys.exit(int(os.environ"""))
             self.assertEqual(self.state()["sessions"][-1]["session_id"], first.upper())
             if attempt == 2:
                 self.assignment.write_text("Rebuild the fixture within the revised implementation boundary.")
-                self.call("repair", "--assignment", str(self.assignment))
+                self.call("repair", str(self.assignment))
         self.assertEqual(len(self.state()["reports"]), 3)
 
     def fixture_executable(self, name):
@@ -3609,8 +3443,7 @@ sys.exit(int(os.environ"""))
         )
         roles = {role: {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
                  for role in ("builder", "designer", "observer", "coordinator")}
-        started = self.create_run(*self.start_settings(roles), "--accepted-revision", "HEAD",
-                                  changes=("requirements.md", "AGENTS.md"))
+        started = self.create_run(*self.start_settings(roles))
         handoff = Path(started["handoff"]).read_text()
         self.assertIn("Run `dispatch`", handoff)
         self.assertNotIn("integrate", handoff)
@@ -3630,7 +3463,8 @@ sys.exit(int(os.environ"""))
             self.assertEqual(record["worker_role"], role)
             self.assertEqual(record["requested"], {key: settings[role][key] for key in ("runtime", "model", "effort")})
             supplied = (Path(record["capture_directory"]) / record["prompt"]).read_bytes()
-            self.assertIn(b"Accepted project inputs: requirements.md, AGENTS.md", supplied)
+            original = (self.directory / "assignments/001.md").resolve()
+            self.assertIn(f"Original agreement: {original}\n".encode(), supplied)
             self.assertIn(f"Factory role: {role}\n".encode(), supplied)
             for name, instructions in snapshots.items():
                 self.assertEqual(instructions in supplied, name == role)
@@ -3648,7 +3482,6 @@ sys.exit(int(os.environ"""))
             self.assertTrue(default.endswith(self.assignment.read_bytes()))
             self.assertIn(b"assigned to your role (verifier)", default)
             self.assertIn(b"other roles' duties and skill references as context only", default)
-            self.assertIn(b"requirements.md", default)
             self.assertIn(b"run.json", default)
             scoped = prompt("verifier", "--brief", str(review))
             self.assertTrue(scoped.endswith(review.read_bytes()))
@@ -3665,7 +3498,7 @@ sys.exit(int(os.environ"""))
                     self.assertNotIn(b"perf/trace/", supplied)
             next_assignment = self.area / "new-assignment.md"
             next_assignment.write_text("Update the help text.")
-            self.call("repair", "--assignment", str(next_assignment))
+            self.call("repair", str(next_assignment))
             fresh = prompt("builder")
             explicit = prompt("builder", "--role", "builder")
             self.assertNotEqual(fresh, explicit)
@@ -3674,6 +3507,11 @@ sys.exit(int(os.environ"""))
             self.assertNotIn(b"release/check/", fresh)
             self.assertNotIn(b"perf/trace/", fresh)
             self.assertNotIn(b"api-review/", fresh)
+            self.call("integrate")
+            focused = prompt("verifier", "--brief", str(review))
+            current = (self.directory / "assignments/002.md").resolve()
+            self.assertIn(f"Current execution brief: {current}\n".encode(), focused)
+            self.assertTrue(focused.endswith(review.read_bytes()))
 
     def test_claude_refuses_an_altered_pinned_role_before_dispatch(self):
         self.start()
@@ -3874,6 +3712,7 @@ sys.exit(int(os.environ"""))
                   "project_id": state["project_id"], "finished_at": state["updated_at"],
                   "assignment_id": 1, "attempt": 1, "exit_status": 0,
                   "assignment_sha256": state["assignments"][0]["sha256"],
+                  "original_assignment_sha256": state["assignments"][0]["sha256"],
                   "claude_session_id": session, "coordinator_trace_id": parent, "dispatch_id": dispatch,
                   "coordinator_chat_id": chat, "coordinator_turn_id": turn,
                   "worker_role": "verifier", "langsmith_native_plugin": True,
@@ -3958,6 +3797,9 @@ sys.exit(int(os.environ"""))
             state_path = self.directory / "run.json"
             state = self.state()
             state["assignments"][0]["sha256"] = "stale"
+            reject(state_path, json.dumps(state).encode(), "saved input fingerprint")
+            state = self.state()
+            state["assignments"][0]["attempt"] = 0
             reject(state_path, json.dumps(state).encode(), "match an assignment and attempt")
             events = directory / "events.jsonl"
             reject(events, events.read_bytes().replace(b'"worker_role": "verifier"', b'"worker_role": "builder"'),
@@ -4634,7 +4476,7 @@ sys.exit(int(os.environ"""))
         root = self.root.resolve()
         for path, diagnostic in (
             (self.root / "code.py", delivery.CANDIDATE_DRIFT),
-            (self.root / "requirements.md", "Accepted agreement changed"),
+            (self.directory / state["assignments"][0]["path"], "Original assignment altered or missing"),
             (self.directory / check["outputs"][0]["path"], "Check output altered"),
             (self.directory / report["path"], "Verifier report altered"),
             *((Path(result["capture_directory"]) / name, "capture was altered")
@@ -4687,7 +4529,6 @@ sys.exit(int(os.environ"""))
     def test_pass_gate_and_ignored_test_byproducts(self):
         self.change_command("from pathlib import Path; p=Path('__pycache__'); p.mkdir(exist_ok=True); (p/'result').write_text('ignored'); print('pass')")
         self.start()
-        # Single-file records predate the optional handoff fields.
         self.assertNotIn("accepted_revision", self.state())
         self.assertNotIn("binding_files", self.state())
         self.assertTrue(self.state()["checks"][-1]["eligible"])
@@ -4697,9 +4538,7 @@ sys.exit(int(os.environ"""))
     def test_delivery_uses_records_without_format_markers(self):
         attached = json.loads((self.root / ".agent/project.json").read_text())
         self.assertNotIn("format_version", attached)
-        self.start("--accepted-revision", git(self.root, "rev-parse", "HEAD"))
-        self.assertEqual(self.state()["change"], "requirements.md")
-        self.assertEqual(self.state()["binding_files"], [])
+        self.start()
         self.assertNotIn("format_version", self.state())
         self.assertFalse(self.call("resume")["mismatches"])
         self.assertTrue(self.state()["checks"][-1]["eligible"])
@@ -4821,7 +4660,7 @@ sys.exit(int(os.environ"""))
         feature = self.area / "feature"
         git(primary, "worktree", "add", "-b", "feature", feature)
         self.root, self.runs = feature, feature / ".agent/runs"
-        self.start("--accepted-revision", git(primary, "rev-parse", "HEAD"))
+        self.start()
         state = self.state()
         (primary / "separate").write_text("parallel change")
         commit(primary)
@@ -4830,21 +4669,48 @@ sys.exit(int(os.environ"""))
         self.report()
         self.call("complete")
 
-    def test_single_file_agreement_stays_immutable_without_explicit_revision(self):
-        self.create_run()
-        state = self.state()
-        requirements = self.root / "requirements.md"
-        original = requirements.read_bytes()
-        requirements.write_text("Changed agreement.")
+    def test_standalone_agreement_survives_bare_and_revised_repairs(self):
+        (self.root / "requirements.md").unlink()
+        self.config_path.write_text(json.dumps(self.config | {"documents": ["AGENTS.md"]}))
         commit(self.root)
-        self.assertIn("Accepted agreement changed", self.call("integrate", expected=2).stderr)
-        self.assertIn("Accepted agreement changed", self.call("report", "builder", str(self.assignment), expected=2).stderr)
-        self.assertEqual(self.state(), state)
-        requirements.write_bytes(original)
-        commit(self.root)
+        self.assignment.write_text("Print the accepted result and pass the configured check.")
+        self.start()
+        initial = self.state()
+        original = self.directory / initial["assignments"][0]["path"]
+        agreement = original.read_bytes()
+        self.assignment.unlink()
+        self.call("repair")
+        self.assertEqual(self.state()["assignments"], [initial["assignments"][0] | {"attempt": 2}])
         self.call("integrate")
-        self.report()
-        self.call("complete")
+        revised = self.area / "revised.md"
+        revised.write_text("Re-run the check after reviewing stdout.")
+        self.call("repair", str(revised))
+        handoff = Path(self.call("resume", "--takeover")["handoff"]).read_text()
+        self.assertIn(revised.read_text(), handoff)
+        self.assertIn("Original agreement: assignments/001.md", handoff)
+        self.assertEqual(original.read_bytes(), agreement)
+        self.assertEqual(self.state()["accepted_input_fingerprint"], initial["accepted_input_fingerprint"])
+        self.assertEqual(self.state()["run_repairs"], 2)
+        before = self.state()
+        for altered in (b"Changed agreement", None):
+            with self.subTest(altered=altered):
+                if altered is None:
+                    original.unlink()
+                else:
+                    original.write_bytes(altered)
+                self.assertIn("Original assignment altered or missing: assignments/001.md",
+                              self.call("resume")["mismatches"])
+                self.assertIn("Original assignment altered or missing", self.call("integrate", expected=2).stderr)
+                self.assertEqual(self.state(), before)
+        original.write_bytes(agreement)
+        self.call("integrate")
+        self.assertIn("Verifier must reference authoritative requirements",
+                      self.report(requirement_references=[" "], expected=2).stderr)
+        result = self.report(requirement_references=["assignments/001.md"])
+        original.unlink()
+        self.assertIn("Original assignment altered or missing", self.call("complete", expected=2).stderr)
+        original.write_bytes(agreement)
+        self.assertEqual(self.call("complete")["verifier_report"], result["report_id"])
 
     def test_timeout_and_unavailable_command_never_pass(self):
         child = "import time; from pathlib import Path; time.sleep(2); Path('escaped').touch()"
@@ -4965,9 +4831,9 @@ sys.exit(int(os.environ"""))
         self.assertIn("Repairs used: 3/10", handoff.read_text())
 
         original_brief = self.assignment.read_text()
-        revise = ("repair", "--assignment", str(self.assignment))
+        revise = ("repair", str(self.assignment))
         self.assignment.unlink()
-        self.assertIn("No such file", self.call(*revise, expected=2).stderr)
+        self.assertIn("Expected a readable assignment file", self.call(*revise, expected=2).stderr)
         self.assignment.write_text("  " + original_brief)
         self.assertIn("materially differ", self.call(*revise, expected=2).stderr)
         self.assertEqual(self.state(), previous)
@@ -5031,7 +4897,7 @@ sys.exit(int(os.environ"""))
         drift = self.call("resume")["next_action"]
         self.assertIn("Restore the pinned candidate", drift)
         self.assertIn(limit, drift)
-        self.assertNotIn("`repair --assignment FILE`", drift)
+        self.assertNotIn("`repair FILE`", drift)
         self.assertNotIn("`repair`", drift)
         self.assertIn(drift, handoff.read_text())
         self.assertEqual(self.state(), pinned)
@@ -5044,7 +4910,7 @@ sys.exit(int(os.environ"""))
         self.create_run()
         for used in range(1, 11):
             self.assignment.write_text(f"Revised brief {used} for R1.")
-            self.call("repair", "--assignment", str(self.assignment))
+            self.call("repair", str(self.assignment))
         before = self.state()
         self.assertEqual(before["run_repairs"], 10)
         self.assertEqual([(item["id"], item["attempt"]) for item in before["assignments"]],
@@ -5150,7 +5016,8 @@ sys.exit(int(os.environ"""))
             proposal_path.parent.mkdir(parents=True)
             proposal_path.write_text("Accepted example: link the verified Explorer entry point.\n")
             commit(feature)
-            self.create_run(changes=("openspec/changes/example/proposal.md",))
+            self.assignment.write_text("Deliver openspec/changes/example/proposal.md.")
+            self.create_run()
             instructions = feature / "roles/explorer.md"
             instructions.write_text(instructions.read_text() + "\nLink the verified entry point.\n")
             commit(feature)

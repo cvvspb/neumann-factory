@@ -24,19 +24,12 @@ from neumann_factory.role import REPORT_ROLES, ROLE_DEFAULTS, RUN_ROLES
 from neumann_factory.run import Run, dispatch_session, lock_checkout, lookup_role_settings
 
 
-class ChangePaths(argparse.Action):
-    def __call__(self, parser, namespace, values, option_string=None):
-        if getattr(namespace, self.dest) is not None:
-            raise argparse.ArgumentError(self, "supply all paths in a single --change")
-        setattr(namespace, self.dest, values)
-
-
 def add_dispatch_arguments(parser):
     parser.add_argument("--role", choices=RUN_ROLES,
                         help="Pinned delivery role (default: builder in building, verifier in verifying). "
                              "Explicit builder or verifier starts a fresh conversation.")
     parser.add_argument("--brief", type=Path, dest="brief_path", metavar="FILE",
-                        help="Use this role-specific task in place of the saved assignment")
+                        help="Add a focused task within the saved agreement")
 
 
 def add_feedback_arguments(subparsers):
@@ -71,12 +64,8 @@ def parser():
     lookup.add_argument("role", nargs="?", metavar="ROLE", choices=sorted(ROLE_DEFAULTS),
                         help="Include native launch arguments for " + ", ".join(sorted(ROLE_DEFAULTS)) + ".")
     lookup.add_argument("--overrides", metavar="FILE", type=Path, help="Caller role overrides JSON.")
-    begin = sub.add_parser("start", allow_abbrev=False, help="Open a run with the accepted inputs and assignment.")
-    begin.add_argument("--change", required=True, action=ChangePaths, nargs="+", metavar="PATH",
-                       help="List distinct project-relative paths once, primary change first, then binding files.")
-    begin.add_argument("--accepted-revision", metavar="COMMIT",
-                       help="Check all selected files against this project commit. Required for multiple files.")
-    begin.add_argument("--assignment", required=True, help="Nonempty Builder assignment file.")
+    begin = sub.add_parser("start", allow_abbrev=False, help="Open a run with its accepted assignment.")
+    begin.add_argument("assignment", type=Path, metavar="FILE", help="Nonempty original assignment file.")
     begin.add_argument("--overrides", type=Path, metavar="FILE",
                        help="Caller role overrides JSON, as for roles.")
     add_dispatch_arguments(sub.add_parser("dispatch", allow_abbrev=False,
@@ -90,7 +79,8 @@ def parser():
     integrate.add_argument("--report", type=Path, metavar="FILE")
     integrate.add_argument("--session-id", metavar="ID")
     repair = sub.add_parser("repair", allow_abbrev=False, help="Start another Builder attempt.")
-    repair.add_argument("--assignment", type=Path, metavar="FILE", help="Use a materially revised assignment.")
+    repair.add_argument("assignment", nargs="?", type=Path, metavar="FILE",
+                        help="Use a materially revised brief within the original agreement.")
     cancel = sub.add_parser("cancel", allow_abbrev=False, help="End the active run and retain its records.")
     cancel.add_argument("reason", nargs="?", metavar="REASON", help="Optional explanation for ending the run.")
     resume = sub.add_parser("resume", allow_abbrev=False, help="Inspect the active run and regenerate its handoff.")

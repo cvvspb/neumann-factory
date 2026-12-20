@@ -22,6 +22,9 @@ MAIN = "refs/heads/main"
 RUNS = Path(".agent/runs")
 CONFIG = Path(".agent/project.json")
 RUN_LOCKS = (".coordinator.lock", ".builder.lock")
+PROPOSAL_REFERENCE = re.compile(
+    r"(?<![\w./-])openspec/changes/([a-zA-Z0-9][a-zA-Z0-9_-]*)/proposal\.md(?![\w/-]|\.[\w])"
+)
 GIT_ENV = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0"}
 CHECK_ENV = {**GIT_ENV, "PYTHONDONTWRITEBYTECODE": "1", "OPENSPEC_TELEMETRY": "0",
              "npm_config_verify_deps_before_run": "false", "pnpm_config_verify_deps_before_run": "false"}
@@ -192,6 +195,34 @@ def source_locks(project):
         yield descriptors
 
 
+def read_original_agreement(directory, state):
+    assignment = state["assignments"][0]
+    require(assignment["id"] == 1 and assignment["path"] == "assignments/001.md",
+            "Invalid original assignment record.")
+    data = read_bytes(safe(directory, assignment["path"]))
+    require(hashlib.sha256(data).hexdigest() == assignment["sha256"],
+            "The saved original assignment changed.")
+    files = [(item["role"], item["source"], item["sha256"]) for item in state["inputs"]]
+    files.append(("agreement", assignment["path"], assignment["sha256"]))
+    manifest = {"framework_revision": state["framework_revision"], "files": sorted(files)}
+    encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    require(hashlib.sha256(encoded).hexdigest() == state["accepted_input_fingerprint"],
+            "The saved original assignment does not match the verified inputs.")
+    return data.decode()
+
+
+def select_change(project, feature, agreement):
+    selections = set(PROPOSAL_REFERENCE.findall(agreement))
+    require(len(selections) == 1, "The original assignment must identify a single active OpenSpec proposal.")
+    change, = selections
+    require(change != "archive", "Select an active OpenSpec change.")
+    proposal = f"openspec/changes/{change}/proposal.md"
+    entry = git(project, "ls-tree", "-z", feature, "--", proposal)
+    require(entry.startswith(("100644 blob ", "100755 blob ")),
+            f"The original assignment's OpenSpec proposal is absent from the verified feature: {proposal}")
+    return change
+
+
 def source_records(attempt, *, pin=False, verify_artifacts=True):
     primary, project = (Path(attempt[key]) for key in ("primary", "project"))
     owned(primary, project, attempt["feature_ref"])
@@ -219,7 +250,7 @@ def source_records(attempt, *, pin=False, verify_artifacts=True):
                 require(invocation["dispatch_id"] == dispatch and invocation["finished_at"],
                         f"Unfinished {role} in {run_id}.")
         if pin:
-            originals.update(value for value in (state["starting_commit"], state.get("accepted_revision"),
+            originals.update(value for value in (state["starting_commit"],
                                                   (state["candidate"] or {}).get("commit")) if value)
         if run_id == ids[0]:
             require(state["phase"] == "complete" and state["candidate"]["commit"] == attempt["feature"]
@@ -232,6 +263,9 @@ def source_records(attempt, *, pin=False, verify_artifacts=True):
                     and {check["id"] for check in checks} == set(state["required_check_ids"]),
                     "The feature's required checks differ from the completed run.")
             if verify_artifacts:
+                agreement = read_original_agreement(record.parent, state)
+                require(select_change(project, attempt["feature"], agreement) == attempt["change"],
+                        "The verified OpenSpec selection changed after preparation.")
                 verify_source_evidence(record.parent, state)
     if pin:
         attempt.update(records=records, source_checks=checks, source=observed,
@@ -246,7 +280,8 @@ def verify_source_evidence(directory, state):
     path = safe(directory, metadata["path"])
     verdict, digest = read_with_fingerprint(path)
     require(digest == metadata["sha256"] and verdict["verdict"] == "pass"
-            and verdict["candidate_commit"] == state["candidate"]["commit"],
+            and verdict["candidate_commit"] == state["candidate"]["commit"]
+            and verdict["accepted_input_fingerprint"] == state["accepted_input_fingerprint"],
             "The completed Verifier verdict is missing, stale or changed.")
     latest = {check["check_id"]: check for check in state["checks"]}
     required = [latest[name] for name in state["required_check_ids"]]
@@ -254,6 +289,7 @@ def verify_source_evidence(directory, state):
             "The completed verdict does not cover all required source checks.")
     for check in required:
         require(check["outcome"] == "passed" and check["eligible"] and check["exit_status"] == 0
+                and check["accepted_input_fingerprint"] == state["accepted_input_fingerprint"]
                 and check["before"] == check["after"] == state["candidate"] and len(check["outputs"]) == 2,
                 f"Invalid completed source check: {check['id']}")
         for output in check["outputs"]:
@@ -351,6 +387,9 @@ def finish_prepare(path, attempt):
         linear(candidate, attempt["tip"], current["head"])
         replay = read(archive_start)["replayed"] if started else current["head"]
         safe(candidate, archive)
+        require(git(candidate, "ls-tree", "-z", replay, "--", active)
+                == git(project, "ls-tree", "-z", attempt["feature"], "--", active),
+                "The replayed OpenSpec change differs from the verified feature.")
         if active_path.is_dir():
             require(replay == current["head"], "Candidate changed during OpenSpec archival.")
             save(archive_start, {"replayed": replay})
@@ -409,9 +448,8 @@ def prepare(args):
         state = read(safe(project, RUNS / runs[0] / "run.json"))
         require(state["phase"] == "complete", "The delivery run must be complete.")
         feature = exact_commit(primary, state["candidate"]["commit"])
-        proposals = [match[1] for name in [state["change"], *state.get("binding_files", [])]
-                     if (match := re.fullmatch(r"openspec/changes/([^/]+)/proposal\.md", name))]
-        require(len(proposals) == 1, "Expected a single accepted OpenSpec proposal.")
+        agreement = read_original_agreement(safe(project, RUNS / runs[0]), state)
+        change = select_change(project, feature, agreement)
         base = exact_commit(primary, args.base)
         project_id = slug(read(safe(project, CONFIG))["project_id"])
         archive = (Path.home().resolve() / ".local/share/neumann-factory/archive"
@@ -420,7 +458,7 @@ def prepare(args):
                 "The evidence archive must be outside the project worktrees.")
         attempt = {"primary": str(primary), "project": str(project), "feature_ref": feature_ref,
                    "feature": feature, "base": base, "runs": runs, "project_id": project_id,
-                   "change": slug(proposals[0]), "archive": str(archive)}
+                   "change": change, "archive": str(archive)}
         attempt["tip"] = target(attempt, expected=False)["head"]
         require(ancestor(primary, base, feature) and ancestor(primary, base, attempt["tip"]),
                 "Base must precede the verified feature and recorded main tip.")

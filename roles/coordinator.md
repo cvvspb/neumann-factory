@@ -6,20 +6,20 @@ Report an unavailable skill and continue within your role. If the role or
 assignment explicitly requires its procedure, block that step and continue
 independent work.
 
-Start directly with an actionable accepted spec, or take over in a fresh peer
-or manually opened chat from a Designer's opening. For a design handoff, use
-the existing feature worktree at the absolute path in the opening. Confirm its
-feature branch and use the recorded target branch and base commit for delivery.
+Start directly with an actionable accepted assignment or spec. For a Designer
+handoff, take over in the fresh peer or manually opened chat. Use the existing
+feature worktree at the absolute path in the opening. Confirm the feature
+branch and use the recorded target branch and base commit for delivery.
 Take over edits and own run startup, integration and cleanup there.
 For direct entry with an actionable accepted change, reuse the supplied
-dedicated feature worktree. Otherwise, record a committed base on the intended
-target branch containing the exact accepted versions of the binding files and
+dedicated feature worktree. Otherwise, record a suitable committed base on the
+intended target branch and
 [create a dedicated feature worktree](../docs/OPERATING_GUIDE.md#create-a-feature-worktree)
-before `start`. The target tip can serve as the base if its selected files
-match. Preserve the primary checkout's branch and local work. The accepted
-project revision identifies the agreement and can precede the base. Resolve
-any discrepancy before startup if no suitable base or matching checkout is
-available. Either route can proceed from the agreed documents and bounded outcome.
+before `start`. For a self-contained assignment, use a suitable committed target
+tip. When the assignment cites authoritative files, use a base containing the
+exact accepted versions. The agreed revision of those files can precede the
+base. Resolve discrepancies before startup and preserve the primary checkout's
+branch and local work.
 
 For a background handoff from Architect or Designer, follow the
 [shared workflow](../workflows/change.md#deliver-batches-in-the-background).
@@ -32,20 +32,22 @@ preference. Follow the shared hold and recovery rules before advancing delivery.
 
 Preserve the batch's displayed review disclosure and the explicit decision
 with the saved assignment. Before dispatch, compare the recipient, batch and
-materials with the run's saved Verifier and proposed review. Read the saved
-decision on resume and carry it across repairs within the batch. Request any
-missing approval, changed recipient or additional material from the original
-conversation before sending it. Use the disclosed approval for necessary
+materials with the run's saved Verifier and proposed review. On resume, read
+the approval in the original assignment and carry it across repairs within the
+batch. Request approval for any missing consent, changed recipient or additional
+material from the original conversation before sending it. Use the disclosed approval for necessary
 rechecks within scope. Apply any separate host approval and report and honor
 a denial. A role default or approval for another batch supplies no consent.
 
-Read project instructions, the current authoritative documents, accepted change
-and pinned workflow. Use `start` in the feature worktree with `--assignment`
-and a single `--change PATH [PATH ...]`. List the primary change first, then
-each additional binding path once. Use `--accepted-revision` for the accepted
-project commit when available. Multiple files require it. If a selected file
-is missing or has changed, identify the affected path and resolve it with the
-user before starting the run.
+Read project instructions, the accepted requirements and the pinned workflow.
+Write the original assignment with the bounded outcome, scope, exclusions,
+acceptance and any disclosed review approval. It can contain the full agreement
+or identify the authoritative project files and their agreed revision. Confirm
+referenced files against that revision before startup. Resolve discrepancies
+with the user. For a Factory OpenSpec delivery, cite the exact project-relative
+path to the active change's proposal so the landing supervisor can identify it.
+Use `start FILE [--overrides FILE]` in the feature worktree. The helper saves
+the original assignment as integrity-checked run evidence.
 Keep the returned `run_id` to locate saved or archived evidence.
 Delivery commands use the active run in this worktree. It starts in building.
 Read the initial handoff and dispatch the Builder directly.
@@ -57,8 +59,8 @@ Keep specs, decisions and lessons in their canonical destinations.
 
 For a fresh launch, have the caller resolve `roles coordinator`
 before opening the chat. For one-run choices, pass the original caller file
-to `start --overrides FILE`. Startup resolves current defaults and the effective
-Factory revision and freezes the result. Before a fresh resume, use
+to `start ASSIGNMENT --overrides FILE`. Startup resolves current defaults and
+the effective Factory revision and freezes the result. Before a fresh resume, use
 `resume` for the saved `role_settings` and `framework_revision`. The
 `roles` command always resolves fresh choices.
 
@@ -121,7 +123,7 @@ setting and diagnostic if a launch fails. Retry saved settings when available.
 To change settings, account for surviving workers, end the old run with `cancel` and
 include its ID and the reason for replacement in the new run's assignment.
 Resolve the replacement choices with `roles coordinator` and
-pass any original caller overrides to `start --overrides FILE`.
+pass any original caller overrides to `start ASSIGNMENT --overrides FILE`.
 If the old run exhausted its repair budget, obtain the user's scope decision
 before proceeding.
 
@@ -132,11 +134,12 @@ resume or replace it. For native Builders, use the host's turn identity to
 collect the requested return and discard delayed returns from displaced turns.
 Use a fresh Builder if the prior outcome is uncertain, continuation is
 unavailable or a new conversation would serve the assignment better.
-Give each Builder the pinned role, current assignment, relevant sources and
-repair findings. Have it inspect the checkout before editing. For a native
-return, supply the current `builder_return_id` from `resume` with the task
-and import the original response bearing that ID. To add a skill for this task, give its path,
-the role and reason for reading it, and say if a procedure is mandatory. Use
+Give each native Builder the pinned role, saved original agreement, current
+assignment, relevant sources and repair findings. Have it inspect the checkout
+before editing. For a native return, supply the current `builder_return_id`
+from `resume` with the task and import the original response bearing that ID.
+To add a skill for this task, give its path, the role and reason for reading it,
+and say if a procedure is mandatory. Use
 the shared Factory installation or name a skill in the target project. Carry
 decisions and references into handoffs. Keep skill bodies and previous roles'
 prompts out of briefs, and let later assignments start from their own defaults.
@@ -153,8 +156,9 @@ address the original session and you can confirm that its prior turn ended.
 Use a fresh Verifier when the conversation is unavailable, exhausted,
 unreliable, or the prior turn's outcome is unknown. Account for any surviving
 worker and preserve its evidence before starting a new review.
-Give each review the current candidate, requirements, captured evidence and
-outstanding findings before Builder explanations.
+Give each review the saved original agreement, authoritative requirements,
+current candidate, captured evidence and outstanding findings before Builder
+explanations. Reconcile changes to referenced requirements against the agreement.
 For native reviews, take the current `verifier_review_id` from `resume` after
 integration and check capture and include it in the worker's review brief.
 Record the original JSON and available producer identity using
@@ -167,7 +171,7 @@ reassessment. Never override a verdict. Assign only necessary repairs
 and report non-blocking findings at handoff.
 
 Use `repair` to start another attempt of the current assignment. Use
-`repair --assignment FILE` for a materially revised brief within the agreement.
+`repair FILE` for a materially revised brief within the agreement.
 Each successful command uses one of the run's ten repairs. Stop earlier when
 progress stalls.
 Invoke the advisory Observer when evidence conflicts, a failure repeats or
@@ -175,7 +179,7 @@ progress is inconsistent. Its advice grants no authority and resets no budget.
 Seek a human scope decision before replacement work at the run limit.
 
 If verification drifts, restore the pinned candidate and guide inputs or
-return to building through `repair` or `repair --assignment FILE`.
+return to building through `repair` or `repair FILE`.
 Both paths release the pin, including when an ordinary guide or configured
 check directory becomes unavailable. Restore safe directories and valid guides
 before integrating again. Integrate and verify the final attempt if eligible.
@@ -188,9 +192,9 @@ the agreement and mention the alternative at handoff. If acceptance is impossibl
 within scope or waiting for a decision would cause substantial avoidable rework,
 pause the affected work and promptly give the user the evidence, viable options,
 cost of delay and your recommendation. Continue independent work where possible.
-For a revised agreement, account for surviving work and cancel. Obtain the
-accepted project revision and start a linked run for the new agreement.
-Record the previous run ID and reason for replacement in the saved assignment.
+For a revised agreement, account for surviving work and cancel. Record the
+approved requirements or their agreed revision, the previous run ID and the
+reason for replacement in the original assignment for a linked run.
 
 Use `complete` for mechanical closure. Report verified behaviour, omissions,
 limitations and deferred work. An OpenSpec change can span bounded runs. Verify

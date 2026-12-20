@@ -159,7 +159,7 @@ python3 evaluation/delivery.py compare "$BATCH" --case django__django-12983 \
 The bundled driver resolves role settings before opening the Coordinator.
 The launcher uses the lookup result to open Codex. The Coordinator receives
 the same raw `overrides.json` used for lookup and passes it to
-`start --overrides FILE`. Both lookup and startup use
+`start ASSIGNMENT --overrides FILE`. Both lookup and startup use
 the attempt's scratch directory as `HOME`, so your personal Factory role
 defaults stay out of the evaluation. Codex still uses your sign-in.
 With the streamlined delivery CLI, integration captures the configured public

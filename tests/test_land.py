@@ -103,6 +103,11 @@ printf 'checked %s\n' "$1"
     def make_run(self, run, phase, candidate):
         root = self.project / ".agent/runs" / run
         pin = {"commit": candidate, "status": ""}
+        agreement = self.write(root, "assignments/001.md", f"Deliver the accepted change at {self.proposal}.\n")
+        sha256 = hashlib.sha256(agreement.read_bytes()).hexdigest()
+        framework_revision = self.base
+        inputs = {"framework_revision": framework_revision, "files": [("agreement", "assignments/001.md", sha256)]}
+        fingerprint = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         results = []
         for check in self.checks:
             outputs = []
@@ -111,12 +116,16 @@ printf 'checked %s\n' "$1"
                 path = self.write(root, name, channel)
                 outputs.append({"path": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
             results.append({"id": check["id"], "check_id": check["id"], "outcome": "passed",
-                            "exit_status": 0, "eligible": True, "before": pin, "after": pin, "outputs": outputs})
+                            "exit_status": 0, "eligible": True, "before": pin, "after": pin, "outputs": outputs,
+                            "accepted_input_fingerprint": fingerprint})
         report = self.write(root, "artifacts/verdict.json",
                             json.dumps({"verdict": "pass", "candidate_commit": candidate,
+                                        "accepted_input_fingerprint": fingerprint,
                                         "evidence_ids": [check["id"] for check in self.checks]}))
         return self.write(root, "run.json", json.dumps({
-            "run_id": run, "project_id": self.config["project_id"], "change": self.proposal,
+            "run_id": run, "project_id": self.config["project_id"],
+            "framework_revision": framework_revision, "inputs": [], "accepted_input_fingerprint": fingerprint,
+            "assignments": [{"id": 1, "path": "assignments/001.md", "sha256": sha256}],
             "checkout_root": str(self.project), "phase": phase, "starting_commit": self.base,
             "active_verifier": "verdict", "candidate": pin, "config": self.config,
             "checks": results, "required_check_ids": [check["id"] for check in self.checks],
@@ -168,6 +177,40 @@ printf 'checked %s\n' "$1"
 
 
 class LandingTests(LandingFixture):
+    def test_prepare_reads_original_assignment_when_specs_were_already_landed(self):
+        self.git(self.primary, "merge", "--ff-only", self.feature)
+        self.base = self.feature
+        self.write(self.project, "implementation", "feature implementation")
+        self.feature = self.commit(self.project)
+        self.make_run("run", "complete", self.feature)
+        self.assert_prepared_archive(self.prepare(), "implementation", self.base)
+
+    def test_prepare_refuses_to_archive_target_edits_to_the_verified_change(self):
+        self.git(self.primary, "merge", "--ff-only", self.feature)
+        self.base = self.feature
+        self.write(self.project, "implementation", "feature implementation")
+        self.feature = self.commit(self.project)
+        self.make_run("run", "complete", self.feature)
+        tip = self.advance(self.proposal, "New target requirements")
+        self.prepare(error="replayed OpenSpec change differs from the verified feature")
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), tip)
+        self.assertEqual(self.git(self.project, "rev-parse", "HEAD"), self.feature)
+
+    def test_prepare_rejects_tampered_or_unrelated_original_assignment(self):
+        record = self.project / ".agent/runs/run/run.json"
+        original = record.parent / "assignments/001.md"
+        original.write_text("Altered original assignment.\n")
+        self.prepare(error="saved original assignment changed")
+        self.proposal = "openspec/changes/unrelated/proposal.md"
+        self.make_run("run", "complete", self.feature)
+        self.prepare(error="proposal is absent from the verified feature")
+        self.assertFalse(list((record.parent / "artifacts").glob("landing-*")))
+
+    def test_prepare_rejects_ambiguous_proposal_selection(self):
+        self.proposal += " and openspec/changes/other/proposal.md"
+        self.make_run("run", "complete", self.feature)
+        self.prepare(error="single active OpenSpec proposal")
+
     def test_unavailable_feedback_is_archived_without_blocking_cleanup(self):
         self.git(self.primary, "config", "--local", "neumannFactory.observerFeedback", "true")
         attempt = self.prepare()

@@ -121,7 +121,7 @@ if dispatch["worker_role"] == "verifier" and "FACTORY_FIXTURE_RESULT" not in os.
         "accepted_input_fingerprint": state["accepted_input_fingerprint"],
         "required_check_ids": state["required_check_ids"],
         "evidence_ids": [latest[key] for key in state["required_check_ids"] if key in latest],
-        "requirement_references": [state["change"]],
+        "requirement_references": [state["assignments"][0]["path"]],
         "omissions": [],
         "findings": "PRIVATE_FIXTURE_RESULT",
     })

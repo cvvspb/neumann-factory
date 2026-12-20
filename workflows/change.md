@@ -53,19 +53,19 @@ mandatory, block the dependent step and continue independent work.
    the attachment separately from unrelated work. Use a clean fixture when unrelated
    work prevents an honest committed candidate. Start and resume from inside
    the feature worktree or pass `--project` with its root before the command.
-2. `start` a run with the `--assignment` brief, including exclusions. List the
-   primary change first and each additional binding path once in a single
-   `--change PATH [PATH ...]`. Supply the accepted project commit via
-   `--accepted-revision`. It is required for multiple files and optional for one.
-   The helper checks the selected files before creating the run. Identify any
-   missing or changed file and resolve it with the user before startup.
+2. Write an original assignment with the accepted outcome, boundaries, checks
+   and any review disclosure and approval. It may contain the requirements or
+   cite authoritative project files and their agreed revision. Resolve missing
+   or changed references before startup. For Factory OpenSpec delivery, cite the
+   project-relative path to the active proposal. Run `start FILE` with the
+   assignment in the feature worktree.
    Keep delivery checklists outside the binding inputs. You can run an
    individual check during development.
    Completion requires every configured check to pass.
    Resolve `roles coordinator` before opening a fresh
    Coordinator. When using one-run overrides, pass the same raw caller file
-   to `start --overrides FILE`. Startup resolves current defaults and fixes
-   the selection for that run. An existing chat can start directly and
+   to `start ASSIGNMENT --overrides FILE`. Startup resolves current defaults
+   and fixes the selection for that run. An existing chat can start directly and
    resume without confirmation. The helper records available
    Coordinator identity at `start`. Use `resume --takeover` on replacement.
    Continue if the chat's settings are unknown or differ from the saved choices.
@@ -73,9 +73,10 @@ mandatory, block the dependent step and continue independent work.
    Keep the returned `run_id` to locate saved or archived evidence. Delivery
    commands use the active run in this worktree. It starts in building with
    a historical starting commit and no pinned candidate. Its handoff includes
-   the saved assignment and dispatch instructions.
-3. Start the first Builder directly using the pinned role snapshot, assignment
-   and saved role settings. After an interruption, run `resume` and
+   the saved original agreement and dispatch instructions.
+3. Start the first Builder directly using the pinned role snapshot, original
+   agreement, current assignment and saved role settings. Keep the agreement in
+   every native or focused handoff. After an interruption, run `resume` and
    resolve mismatches before dispatch, even if the Builder has yet to start.
    For Codex, use the host or native CLI.
    For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
@@ -99,7 +100,7 @@ mandatory, block the dependent step and continue independent work.
    diagnostics directly and update implementation and ordinary guides as
    needed. `resume` shows the observed checkout separately from the pin.
    Restore changed protected inputs. For an approved revised agreement, cancel
-   and start a linked run with the new accepted project revision. Retain
+   and start a linked run with a new original assignment. Retain
    the old evidence and obtain the user's scope decision before replacement
    work at the repair limit.
 5. Use `integrate` to pin the clean reviewed commit and capture every configured
@@ -121,14 +122,15 @@ mandatory, block the dependent step and continue independent work.
 6. Use `repair` to release the pin and start another attempt. This also lets
    the Coordinator recover from checkout drift. Restore unavailable ordinary
    guides and configured check directories before integrating. Use
-   `repair --assignment FILE` to start a materially revised brief within the
+   `repair FILE` to start a materially revised brief within the
    agreement at attempt one. Each successful command uses one of the run's
    ten repairs. Stop earlier when progress stalls. An advisory Observer can
    investigate repeated failures or conflicting evidence using the saved
    settings. Its report grants no approval.
    Continue an available Builder conversation by default after confirming
    its previous turn has ended. Supply the current assignment and repair
-   findings. Have the Builder inspect the checkout before editing and return
+   findings alongside the saved original agreement. Have the Builder inspect
+   the checkout before editing and return
    a new report with the current ID. The Coordinator may choose a fresh
    Builder with the saved settings. Account for outstanding work before
    replacement, especially after an interruption or uncertain result.

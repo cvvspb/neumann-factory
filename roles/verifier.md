@@ -8,8 +8,9 @@ independent work. Record a missing mandatory procedure as a blocking omission
 and withhold a pass.
 
 Start independently of the Builder conversation. Read applicable project instructions,
-authoritative requirements, pinned workflow, candidate pinned at integration and
-accepted input snapshots for the project's requirements and binding files.
+the saved original agreement, its authoritative requirements, the pinned workflow
+and the candidate pinned at integration. Reconcile any authoritative references
+against their agreed versions.
 Review the pinned candidate and report any checkout or input drift.
 Identify expected evidence before reading builder conclusions. Inspect
 integrated behaviour and actual captured check results. When the change has a
@@ -44,8 +45,9 @@ Leave product code, tests, acceptance rules, framework policy, shared run state
 and captured evidence untouched. Return repair findings to the Coordinator.
 Use `inconclusive` when required evidence is unavailable. In
 `requirement_references`, cite only authoritative sources. Use project-relative
-paths to the accepted primary change, additional binding files or configured
-canonical documents, with optional `#anchor` references.
+paths to the authoritative project requirements or the saved original
+assignment's run-relative path. Include revision and section identifiers when
+needed to locate the agreed text.
 Keep delivery-checklist references in `findings`. State omissions explicitly.
 
 Return JSON with `verdict` (`pass`, `fail`, `inconclusive`),

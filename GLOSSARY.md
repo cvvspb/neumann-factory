@@ -66,7 +66,7 @@ One bounded delivery effort owned by a **Coordinator** in the **Target project**
 _Avoid_: chat, session when referring to the whole delivery effort.
 
 **Assignment**:
-The **Coordinator**’s brief to one **Builder**, defining the outcome, permitted scope and constraints for its part of a **Run**.
+A brief for the work within a **Run**. The original assignment is the saved agreement for the run, including its outcome and any authoritative requirement references. A later assignment gives revised execution instructions within that agreement.
 
 **Run handoff**:
 The current account of a **Run** for a returning **Coordinator**. It identifies the observed checkout, any pinned **Candidate**, completed work, outstanding checks, delivery constraints and next action.
@@ -82,7 +82,7 @@ A new run allows ten repair cycles across all assignments. Starting a revised
 The clean committed version of the **Target project** pinned by integration and assessed by the **Verifier**.
 
 **Accepted inputs**:
-The versions of the change documents, project instructions, configuration and Factory definitions against which a **Run** is verified. If an agreed requirement changes, an earlier passing check cannot establish that the **Candidate** meets the revised requirement.
+The saved original assignment, project guides, configuration and Factory definitions against which a **Run** is verified. If an agreed requirement changes, an earlier passing check cannot establish that the **Candidate** meets the revised requirement.
 
 **Claim**:
 An agent’s account of what it did or observed. A **Builder** saying that the tests passed is a **Claim**.

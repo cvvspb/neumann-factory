@@ -467,8 +467,7 @@ else:
                     subprocess.run([*helper, "init"], check=True)
                     assignment = root / "scratch/assignment.md"
                     assignment.write_text("fixture assignment")
-                    started = subprocess.run([*helper, "start", "--change", "accepted.md",
-                                              "--accepted-revision", "HEAD", "--assignment", str(assignment),
+                    started = subprocess.run([*helper, "start", str(assignment),
                                               "--overrides", str(overrides)], check=True, stdout=subprocess.PIPE,
                                              env={**os.environ,
                                                   "CODEX_SESSION_ID": "00000000-0000-4000-8000-000000000001",

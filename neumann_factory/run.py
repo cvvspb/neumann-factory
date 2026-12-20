@@ -7,14 +7,14 @@ from pathlib import Path
 import uuid
 
 from . import role, session
-from .common import TERMINAL, Refused, atomic, digest, intact, local, now, read_json, require, slug
+from .common import TERMINAL, Refused, atomic, digest, intact, local, now, read_intact, read_json, require, slug
 from .evidence import Evidence, has_unfinished_checks, valid_check_observation, valid_check_status
 from .project import (
-    AGREEMENT_ROLES, CHECK_DIRECTORY_PROBLEM, _read_commit_file, check_directory_problems, fingerprint_inputs,
+    CHECK_DIRECTORY_PROBLEM, check_directory_problems, fingerprint_inputs,
     read_candidate, read_inputs, read_pinned_helper,
     read_project_configuration, read_project_inputs, read_run_configuration,
-    require_committed_agreement, require_committed_document_changes,
-    resolve_commit, save_snapshot, select_framework_revision, validate_config, verify_dispatch_sources, verify_run_storage,
+    require_committed_document_changes,
+    save_snapshot, select_framework_revision, validate_config, verify_dispatch_sources, verify_run_storage,
 )
 from .tracing import observe_run
 
@@ -25,6 +25,7 @@ UNFINISHED_CHECKS = ("Unfinished checks need investigation. Account for their ef
                      "After they stop, explicitly retry integrate on the clean pin or cancel.")
 CANDIDATE_DRIFT = "Pinned candidate HEAD or working-tree contents changed."
 DOCUMENT_DRIFT = "Project guide inputs differ from the pinned verification inputs."
+ORIGINAL_ASSIGNMENT = "assignments/001.md"
 GUIDE_PROBLEMS = ("Missing configured project guide: ", "Unavailable configured project guide: ")
 BUILDER_ACTIVE = "Another Builder is active in this checkout. Account for the worker and its edits before continuing."
 
@@ -99,7 +100,7 @@ def load_run(root, run_id):
                     and all(isinstance(item.get(key), str) and item[key] for key in ("path", "sha256"))
                     for item in assignments), invalid + " (assignments)")
     # Check the saved fields used when deriving progress and regenerating the handoff.
-    for field in ("change", "starting_commit", "framework_revision", "accepted_input_fingerprint", "created_at", "updated_at"):
+    for field in ("starting_commit", "framework_revision", "accepted_input_fingerprint", "created_at", "updated_at"):
         require(isinstance(state.get(field), str) and state[field], f"{invalid} ({field})")
     selections = state.get("role_settings")
     if "role_settings" in state:
@@ -125,7 +126,7 @@ def load_run(root, run_id):
         require(valid_check_status(check), f"{invalid} (checks: invalid saved status for {check['id']})")
         require(valid_check_observation(check.get("before")),
                 f"{invalid} (checks: invalid saved before observation for {check['id']})")
-    _validate_saved_agreement(root, state, invalid)
+    _validate_input_manifest(state, invalid)
     require(all(type(item["session_index"]) is int and 0 <= item["session_index"] < len(state["sessions"])
                 for item in state["reports"]), invalid + " (report provenance)")
     reviews = [item["id"] for item in state["reports"] if item["kind"] == "verifier"]
@@ -145,31 +146,23 @@ def load_run(root, run_id):
     return run, state
 
 
-def _validate_saved_agreement(root, state, invalid):
-    """Check the agreement against its manifest and pinned Git objects."""
-    bindings = state.get("binding_files", [])
-    require(isinstance(bindings, list) and all(isinstance(path, str) and path.strip() for path in bindings),
-            f"{invalid} (binding_files)")
-    selected = [state["change"], *bindings]
-    require(len(set(selected)) == len(selected), f"{invalid} (duplicate change or binding files)")
+def _agreement_identity(original):
+    return ("agreement", original["path"], original["sha256"])
+
+
+def _validate_input_manifest(state, invalid):
     entries = state["inputs"]
     require(all(isinstance(item[key], str) and item[key] for item in entries
                 for key in ("role", "source", "path", "sha256")), f"{invalid} (inputs)")
-    manifest = sorted((item["role"], item["source"], item["sha256"]) for item in entries)
-    agreement = [(role, source, sha256) for role, source, sha256 in manifest if role in AGREEMENT_ROLES]
-    expected = [("change", state["change"])] + [("binding", path) for path in bindings]
-    require([(role, source) for role, source, _ in agreement] == sorted(expected),
-            f"{invalid} (change and binding_files differ from saved inputs)")
+    manifest = [(item["role"], item["source"], item["sha256"]) for item in entries]
+    # Older records still participate in checkout-wide run selection.
+    if "change" not in state:
+        original = state["assignments"][0]
+        require(original["id"] == 1 and original["path"] == ORIGINAL_ASSIGNMENT,
+                f"{invalid} (original assignment)")
+        manifest.append(_agreement_identity(original))
     fingerprint = fingerprint_inputs(state["framework_revision"], manifest)
     require(fingerprint == state["accepted_input_fingerprint"], f"{invalid} (saved input fingerprint)")
-
-    if "accepted_revision" in state or "binding_files" in state:
-        revision = state.get("accepted_revision")
-        require(isinstance(revision, str) and revision, f"{invalid} (accepted_revision)")
-        require(resolve_commit(root, revision) == revision, f"{invalid} (accepted_revision must be a full commit ID)")
-        for _, source, sha256 in agreement:
-            require(digest(_read_commit_file(root, source, revision)) == sha256,
-                    f"{invalid} (accepted_revision differs from saved input: {source})")
 
 
 def run_directories(root):
@@ -302,8 +295,10 @@ def _configured_check_ids(config):
 
 
 def _read_assignment(source):
-    data = Path(source).read_bytes()
-    require(data.decode().strip(), "Assignment must state outcome, source references, boundaries and next action.")
+    path = Path(source)
+    require(path.is_file(), f"Expected a readable assignment file: {path}")
+    data = path.read_bytes()
+    require(data.decode().strip(), "Assignment must be nonempty.")
     return data
 
 
@@ -314,8 +309,8 @@ def _save_assignment(run, data, number):
 
 
 def _read_saved_assignment(run, assignment):
-    saved = local(run, assignment["path"]).read_bytes()
-    require(digest(saved) == assignment["sha256"], "Saved assignment has changed.")
+    saved = read_intact(run, assignment)
+    require(saved is not None, "Saved assignment altered or missing: " + assignment["path"])
     return saved
 
 
@@ -323,8 +318,8 @@ class Run:
     """One loaded run for a single Coordinator command, within the checkout lock."""
 
     def __init__(self, root, framework, directory, state):
-        require("repair_limit" not in state,
-                f"Run {state['run_id']} uses its original repair limits. "
+        require("change" not in state and "repair_limit" not in state,
+                f"Run {state['run_id']} uses its original run format. "
                 f"Use the pinned Factory helper at revision {state['framework_revision']}.")
         self.root = root
         self.framework = framework
@@ -346,41 +341,36 @@ class Run:
             require(not has_unfinished_checks(previous),
                     "Earlier run has unfinished checks; inspect the record and workers before replacement: " + directory.name)
             require(previous["phase"] in TERMINAL, "Another run is active: " + directory.name)
-        require(len(args.change) == 1 or args.accepted_revision,
-                "Additional binding files require --accepted-revision from the project handoff.")
-        agreement = {"change": args.change[0]}
-        if args.accepted_revision is not None:
-            paths = [str(Path(path)) for path in args.change]
-            require(len(set(paths)) == len(paths), "The selected change and binding files must be unique.")
-            agreement.update(change=paths[0], binding_files=paths[1:],
-                             accepted_revision=resolve_commit(root, args.accepted_revision))
+        assignment = _read_assignment(args.assignment)
         configuration = read_project_configuration(root)
         config, _ = configuration
         revision = select_framework_revision(framework, config)
         selections = role.resolve_for_project(config, args.overrides)
-        _, entries, fingerprint = read_inputs(root, framework, agreement, revision, configuration)
-        assignment = _read_assignment(args.assignment)
+        _, entries = read_inputs(root, framework, revision, configuration)
+        manifest = [(role_name, path, digest(data)) for role_name, path, data in entries]
         current = read_candidate(root)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
         run = local(root, ".agent/runs/" + run_id)
         run.mkdir()
+        original = _save_assignment(run, assignment, 1)
+        fingerprint = fingerprint_inputs(revision, [*manifest, _agreement_identity(original)])
         state = {"run_id": run_id, "project_id": config["project_id"],
-                 **agreement,
                  "checkout_root": str(root), "created_at": now(), "updated_at": now(),
                  "framework_revision": revision, "accepted_input_fingerprint": fingerprint,
                  "inputs": save_snapshot(run, entries), "config": config,
                  "required_check_ids": _configured_check_ids(config),
                  "starting_commit": current["commit"], "candidate": None, "phase": "building",
-                 "assignments": [_save_assignment(run, assignment, 1)], "sessions": [],
+                 "assignments": [original], "sessions": [],
                  "role_settings": selections,
                  "run_repairs": 0,
                  "checks": [], "reports": [],
                  "active_verifier": None, "history": []}
         session.record_coordinator(state)
         instance = cls(root, framework, run, state)
-        instance._save("start", "Bounded assignment accepted from " + args.change[0])
+        instance._save("start", "Saved the original assignment as the accepted agreement.")
         result = {"run_id": run_id, "phase": state["phase"], "handoff": str(run / "handoff.md"),
-                  "accepted_input_fingerprint": fingerprint, "next_action": state["next_action"]}
+                  "accepted_input_fingerprint": fingerprint, "original_assignment": original["path"],
+                  "next_action": state["next_action"]}
         result.update(observe_run(root, run, state, "run_started"))
         return result
 
@@ -583,7 +573,6 @@ class Run:
         candidate = read_candidate(self.root)
         entries, fingerprint = self._read_checked_inputs(candidate)
         require(not candidate["status"], "Integration needs a clean committed candidate:\n" + candidate["status"])
-        require_committed_agreement(self.root, candidate["commit"], entries)
         activities = []
         initial = state["phase"] == "building"
         if initial:
@@ -705,7 +694,7 @@ class Run:
         if self._repair_budget_exhausted():
             return RUN_LIMIT
         return ("Use `repair` to return to building on the current assignment, or "
-                "`repair --assignment FILE` for a materially revised assignment.")
+                "`repair FILE` for a materially revised assignment.")
 
     def _verify_completion(self):
         root, run, state = self.root, self.directory, self._state
@@ -735,7 +724,7 @@ class Run:
     def _status(self, candidate, problems, unfinished):
         """Use the same observations in the saved next action, handoff and command response."""
         run, state = self.directory, self._state
-        return {"run_id": state["run_id"], "phase": state["phase"], "change": state["change"],
+        return {"run_id": state["run_id"], "phase": state["phase"], "original_assignment": state["assignments"][0]["path"],
                 **({"builder_return_id": session.native_builder_return_id(state)} if state["phase"] == "building" else {}),
                 **({"verifier_review_id": session.native_review_id(state)} if state["phase"] == "verifying" else {}),
                 "starting_commit": state["starting_commit"], "checkout": candidate,
@@ -763,16 +752,16 @@ class Run:
         if dispatch or self.framework is None:
             # Dispatch also works from a matching helper copied outside its Git checkout.
             verify_dispatch_sources(state)
-            config, entries = read_project_inputs(self.root, state, configuration, guide_problems=guide_problems)
+            config, entries = read_project_inputs(self.root, configuration, guide_problems=guide_problems)
             framework_files = [(item["role"], item["source"], item["sha256"])
                                for item in sources if item["role"] == "framework"]
         else:
-            config, entries, _ = read_inputs(self.root, self.framework, state,
-                                             state["framework_revision"], configuration,
+            config, entries = read_inputs(self.root, self.framework, state["framework_revision"], configuration,
                                              guide_problems=guide_problems)
             framework_files = []
         manifest = [(role, path, digest(data)) for role, path, data in entries] + framework_files
-        fingerprint = fingerprint_inputs(state["framework_revision"], manifest)
+        original = _agreement_identity(state["assignments"][0])
+        fingerprint = fingerprint_inputs(state["framework_revision"], [*manifest, original])
         saved = [(item["role"], item["source"], item["sha256"]) for item in sources]
         problems = []
         if config["project_id"] != state["project_id"]:
@@ -783,8 +772,6 @@ class Run:
         changed_roles = {item[0] for item in set(manifest).symmetric_difference(saved)}
         if config != state["config"] or "configuration" in changed_roles:
             problems.append("Project configuration changed. Restore it or start a new run.")
-        if changed_roles & AGREEMENT_ROLES:
-            problems.append("Accepted agreement changed. Restore it or cancel and start a linked run.")
         if "framework" in changed_roles:
             problems.append("Pinned Factory inputs changed.")
         if not allow_drift and state["candidate"] is not None:
@@ -809,7 +796,10 @@ class Run:
     def _find_artifact_problems(self):
         run, state = self.directory, self._state
         problems = []
-        for artifact in state["inputs"] + state["assignments"]:
+        original, *execution_briefs = state["assignments"]
+        if not intact(run, original):
+            problems.append("Original assignment altered or missing: " + original["path"])
+        for artifact in state["inputs"] + execution_briefs:
             if not intact(run, artifact):
                 problems.append("Snapshot/assignment altered or missing: " + artifact["path"])
         problems.extend(self.evidence.find_integrity_problems())
@@ -939,12 +929,11 @@ class Run:
             assignment_text = _read_saved_assignment(run, assignment).decode()
         except (OSError, Refused):
             assignment_text = "Saved assignment unavailable. Restore the original assignment before dispatch."
+        original = state["assignments"][0]
         rows = ["# Generated handoff — edits are overwritten", "", "run.json is authoritative operational state.", "",
                 "Run: " + state["run_id"] + " · project: " + state["project_id"],
                 "Phase: " + state["phase"],
-                "Accepted change: " + state["change"],
-                *(["Accepted project revision: " + state["accepted_revision"]] if state.get("accepted_revision") else []),
-                *["Additional binding file: " + path for path in state.get("binding_files", [])],
+                "Original agreement: " + original["path"],
                 "Starting commit: " + state["starting_commit"],
                 "Observed checkout: " + (checkout["commit"] + (" (dirty)" if checkout["status"] else " (clean)")
                                          if checkout else "unavailable"),
@@ -957,6 +946,8 @@ class Run:
                 *([f"Native Verifier review ID: {status['verifier_review_id']}", ""]
                   if "verifier_review_id" in status else []),
                 "## Current assignment", "", assignment_text,
+                *([f"Apply this brief within the original agreement at {original['path']}.", ""]
+                  if assignment["id"] != original["id"] else []),
                 f"Assignment {assignment['id']}, attempt {assignment['attempt']}",
                 f"Repairs used: {state['run_repairs']}/{MAX_RUN_REPAIRS}", "",
                 "## Constraints and next action", "",

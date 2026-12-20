@@ -60,9 +60,10 @@ on the feature branch. The Designer merges them to the shared branch only if you
 explicitly ask. [Spec-only merge procedure](docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request)
 
 A fresh **Coordinator** takes over the same worktree with the agreed scope,
-exact spec paths and accepted Git revision. The helper checks the selected files
-against that revision before starting the run. You can close the design chat
-after an ordinary handoff or keep discussing the next change there with
+exact spec paths and accepted Git revision. The Coordinator checks those files
+and cites them in the original assignment before starting the run. You can close
+the design chat after an ordinary handoff or keep discussing the next change
+there with
 [background delivery](docs/OPERATING_GUIDE.md#keep-the-conversation-open-during-delivery).
 
 If you already have an accepted spec, you can go straight to the Coordinator.
@@ -70,7 +71,8 @@ Supply the accepted revision, exact spec paths and a dedicated feature worktree
 if you have one. Otherwise, the Coordinator records a committed base on the
 intended target branch with those exact spec versions and creates a dedicated
 feature worktree before starting the run. Your primary checkout and local work
-stay intact. [Worktree setup](docs/OPERATING_GUIDE.md#create-a-feature-worktree)
+stay intact. You can also give the Coordinator a self-contained accepted
+assignment. [Worktree setup](docs/OPERATING_GUIDE.md#create-a-feature-worktree)
 
 The run starts in building with the saved assignment and no pinned candidate.
 The Coordinator can immediately ask a **Builder** to update the export and

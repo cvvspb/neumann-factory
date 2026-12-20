@@ -24,9 +24,8 @@ python3 "$FACTORY/neumann-factory" --project "$PROJECT" roles explorer
 ```
 
 The helper refuses an explicit subdirectory or a missing worktree before
-creating project files. All paths passed to `--change` are relative to the
-selected root. Relative paths for `--assignment` and `--brief` start in the
-directory where you run the command.
+creating project files. Relative paths for assignment and focused brief files
+start in the directory where you run the command.
 
 ## Explore an existing project
 
@@ -175,16 +174,16 @@ includes the absolute path, feature and target branches,
 base commit, bounded outcome, accepted project revision, primary change and
 exact additional binding paths, plus delivery guidance and any spec landing
 revision. If using caller overrides, include the absolute path to the
-original overrides file for `start --overrides`. The Designer stops editing
+original overrides file for `start ASSIGNMENT --overrides FILE`. The Designer stops editing
 and the Coordinator takes over edits and delivery in that worktree. You can close the design chat.
 [Designer role and handoff message](../roles/designer.md)
 
-If you already have an actionable accepted spec, open a Coordinator chat with
-the bounded outcome, accepted project revision, primary change and exact
-additional binding paths. Supply the dedicated feature worktree if you have
-one. Otherwise, the Coordinator [creates one from a recorded target-branch base](#create-a-feature-worktree)
-before starting the run. Either way, the Coordinator
-[starts the run in the feature worktree](#run-a-bounded-change).
+If you already have a self-contained accepted assignment or an actionable
+accepted spec, open a Coordinator chat directly. Give it the bounded outcome
+and any authoritative requirements with their agreed paths and revision.
+Supply the dedicated feature worktree if you have one. Otherwise, the
+Coordinator [creates one from a recorded target-branch base](#create-a-feature-worktree)
+before [starting the run](#run-a-bounded-change).
 
 ### Choose role settings before launch
 
@@ -240,7 +239,7 @@ in the role opening. For a Codex peer-chat action with explicit model and effort
 controls, pass the model ID as `model` and the effort as `thinking`. Where the
 operator selects the runtime or settings manually, give them the choices and
 role opening before the chat starts. If you used overrides, keep the
-original file available until the Coordinator runs `start --overrides "$OVERRIDES"`.
+original file available until the Coordinator runs `start ASSIGNMENT --overrides "$OVERRIDES"`.
 Startup accepts partial overrides such as `{"roles":{"builder":{"effort":"medium"}}}`.
 The lookup output serves only to choose the launch settings.
 
@@ -325,7 +324,7 @@ identifies the active thread. `CLAUDE_CODE_SESSION_ID` identifies a Claude
 Code session. Missing or ambiguous identity and unavailable model and effort
 stay unknown. The saved launch choices are recorded separately.
 Start directly with the current defaults or pass the raw caller choices with
-`start --overrides "$OVERRIDES"`. No prior lookup is needed for an existing chat.
+`start ASSIGNMENT --overrides "$OVERRIDES"`. No prior lookup is needed for an existing chat.
 
 On return, run `resume` to inspect the handoff. When replacing the Coordinator,
 use `resume --takeover` to record the new available identity. Known displaced
@@ -441,14 +440,12 @@ primary checkout's work intact. A design conversation that ends without a draft
 needs no worktree.
 
 For direct Coordinator entry, reuse the supplied dedicated feature worktree.
-Otherwise, use the intended target branch's committed tip if it contains the
-exact accepted versions of the primary change and each additional binding file.
-If the tip differs, select a committed revision in that branch's history with
-the accepted versions. Record it as `BASE_COMMIT` for the recipe below. The
-accepted project revision identifies the agreement and can be earlier than
-`BASE_COMMIT`. Resolve any discrepancy with the user before `start` if no
-suitable target revision or matching checkout is available. Keep the primary
-checkout on its current branch and preserve its local work.
+Otherwise, start from a suitable committed revision of the intended target
+branch. A self-contained agreement can use the current committed tip. When
+the agreement cites project files, the selected revision must contain their
+exact accepted versions. The agreed revision of those files can precede
+`BASE_COMMIT`. Resolve discrepancies before startup and preserve the primary
+checkout's branch and local work.
 
 To set up the Factory's default location, add the exact root-anchored
 `/.worktrees/` line to the primary checkout's `.gitignore`, preserve its other
@@ -565,7 +562,9 @@ integration to avoid leaving ignored caches.
 After the full change passes verification and all workers stop, supply the
 dedicated worktree, branch, recorded base and completed run. Add
 `--linked-run ID` for each earlier run in this checkout. The script reads the
-verified commit and the single accepted OpenSpec proposal from the run.
+verified commit from the run and the single project-relative OpenSpec proposal
+path from the saved original assignment. It checks that the proposal is active
+in the verified feature and that the replayed change matches before archiving.
 
 ```sh
 python3 tools/land.py prepare --project "$PROJECT" --feature-branch "$FEATURE_BRANCH" \
@@ -871,38 +870,28 @@ evidence and review.
 
 ## Run a bounded change
 
-An assignment is an execution brief, not a new specification. State the outcome,
-canonical sources, allowed files, invariants, exclusions and next action in a
-temporary text file. `start` requires a nonempty assignment and copies it into
-ignored run storage.
+The original assignment is the run's accepted agreement. State the outcome,
+scope, invariants, exclusions, applicable checks and any review disclosure and
+approval. It can state the requirements directly or cite authoritative project
+files and their agreed revision. Keep project specifications in their usual
+locations. The helper saves the nonempty original assignment in ignored run
+storage and checks its identity throughout delivery. Restart, takeover and
+repair retain the same agreement.
 
 For a Designer handoff, set `PROJECT` to the absolute feature worktree path from
 the opening. For direct entry, set it to the supplied or newly created dedicated
-feature worktree. Run the following commands there after confirming the branch.
-
-Pass all distinct project-relative paths in a single `--change PATH [PATH ...]`.
-The first path is the primary change. The remaining files are binding inputs.
-Supply the accepted **project commit** with `--accepted-revision`. The revision
-is required for multiple files and optional for one file. This OpenSpec example
-selects the proposal, behavioural delta and binding design file.
+feature worktree. When the agreement cites project files, check them against
+their agreed revision and resolve discrepancies with the user before startup.
+When delivering Neumann Factory itself, include the exact active proposal path,
+such as `openspec/changes/my-change/proposal.md`. Keep `tasks.md` as editable
+delivery guidance.
 
 ```sh
 cd "$PROJECT"
-CHANGE=openspec/changes/my-change
-START=$(python3 "$FACTORY/neumann-factory" start \
-  --change "$CHANGE/proposal.md" "$CHANGE/specs/example/spec.md" "$CHANGE/design.md" \
-  --accepted-revision "$ACCEPTED_PROJECT_COMMIT" \
-  --assignment /path/to/assignment.md \
-  --overrides "$OVERRIDES")
+START=$(python3 "$FACTORY/neumann-factory" start /path/to/assignment.md --overrides "$OVERRIDES")
 printf '%s\n' "$START"
 RUN=$(printf '%s\n' "$START" | python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
 ```
-
-When you supply a revision, `start` checks each file's bytes against that commit.
-An unrelated commit can advance HEAD. If a selected file is missing or differs from the
-accepted revision, identify the path and resolve the discrepancy with the user
-before starting the run. Keep `tasks.md` as editable delivery guidance and leave
-the shared project configuration as it stands.
 
 Keep `RUN` to locate saved evidence. The ten commands are `init`,
 `roles`, `start`, `dispatch`, `report`, `integrate`, `repair`,
@@ -1035,15 +1024,15 @@ interruption and run outstanding checks, or `cancel` to end the run.
 Resume itself starts no work. Timeout and caught interruption stop the
 check's process group. A killed helper can leave a worker running.
 
-If selected requirements change, restore the agreed bytes or obtain approval
-for the new agreement. Cancel and start a linked run with the new accepted
-project revision, including when the old agreement selected a single file.
-Record the old run ID and replacement reason in the new assignment. New
+If referenced requirements drift, reconcile them with the original agreement.
+Restore the agreed requirements or obtain approval for a new agreement. Cancel
+and start a linked run with a new original assignment, recording the old run ID
+and replacement reason. New
 runs capture fresh checks and require fresh verification.
 
 When the pinned checkout drifts, restore the candidate and guide inputs, or
 use `repair` to release the pin and start another attempt within the current
-assignment. Use `repair --assignment FILE` for a materially revised brief
+assignment. Use `repair FILE` for a materially revised brief
 within the accepted agreement. The new assignment starts at attempt one.
 Each successful repair uses one of the run's ten repairs, preserves history
 and withdraws previous verification. Retrying a check, inspecting a run,
@@ -1124,7 +1113,8 @@ or repeated misunderstandings or conflicting assessments call for another
 reviewer. Include outstanding findings and the current evidence either way.
 An Observer starts in a fresh session for each question. A Coordinator can resume from the
 saved run files in a fresh or [existing chat](#already-open-coordinator).
-When opening a session manually, supply the same role and task pointers.
+When opening a session manually, supply the role instructions, original
+agreement, current assignment and any focused task or review context.
 The native host controls the session's tools, permission modes and sandbox.
 Role instructions define the work each agent may do. If required access is
 unavailable, report what it blocks and continue independent work.
@@ -1141,7 +1131,7 @@ setting and reason. Retry the same selection if access returns. To change
 settings, account for surviving workers, cancel the old run and link it in
 the new assignment with the reason for replacement. Resolve the replacement
 choices with `roles coordinator` and pass any original caller
-overrides to `start --overrides FILE`. Obtain the scope decision if the old run reached its
+overrides to `start ASSIGNMENT --overrides FILE`. Obtain the scope decision if the old run reached its
 repair limit. A replacement can reuse a suitable commit with fresh evidence.
 
 ## Dispatch a Claude Code worker
@@ -1186,9 +1176,9 @@ shared requirements and the procedures assigned to its role, so a mandatory
 Verifier release check reaches the Verifier and a Builder-only trace-analysis
 skill applies only to the Builder.
 
-Use `--brief FILE` for a focused task. Builders receive the saved assignment
-alongside the brief and a pointer to the last Verifier findings if available.
-Other roles receive the focused task in place of the saved assignment text.
+Use `--brief FILE` for a focused task. Every worker gets the saved original
+agreement and current execution brief paths. Builders also receive the current
+assignment text and a pointer to the last Verifier findings if available.
 The run retains its assignment and attempt.
 
 For a background delivery, check the saved Verifier and proposed material

@@ -14,7 +14,6 @@ from .role import RUN_ROLES, validate_entries
 
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
 CHECK_DIRECTORY_PROBLEM = "Unavailable check working directory for "
-AGREEMENT_ROLES = {"change", "binding"}
 PACKAGE_SOURCES = tuple(
     f"neumann_factory/{module}.py"
     for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "claude",
@@ -172,7 +171,7 @@ def read_candidate(root):
 
 def resolve_commit(root, revision):
     result = git(root, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}", ok=False)
-    require(result.returncode == 0, "Unknown accepted project revision: " + revision)
+    require(result.returncode == 0, "Unknown Git revision: " + revision)
     return result.stdout.decode().strip()
 
 
@@ -185,28 +184,6 @@ def _read_commit_file(root, path, revision, *, allow_missing=False):
             "No regular file at revision " + revision + ": " + path)
     blob = entry.split(b"\t", 1)[0].split()[2].decode()
     return git(root, "cat-file", "blob", blob).stdout
-
-
-def _read_change_input(root, path, revision):
-    source = local(root, path)
-    parts = Path(path).parts
-    require(parts and parts[0] not in {".agent", ".git"},
-            "Expected an authoritative project file outside .agent/ and .git/: " + path)
-    require(source.is_file(), "Missing accepted working-tree file: " + path)
-    data = source.read_bytes()
-    if revision:
-        require(data == _read_commit_file(root, path, revision),
-                "File differs from accepted revision " + revision + ": " + path)
-    return data
-
-
-def read_change_inputs(root, agreement):
-    revision = agreement.get("accepted_revision")
-    change = agreement["change"]
-    entries = [("change", change, _read_change_input(root, change, revision))]
-    for path in agreement.get("binding_files", []):
-        entries.append(("binding", path, _read_change_input(root, path, revision)))
-    return entries
 
 
 def select_framework_revision(framework, config):
@@ -275,15 +252,14 @@ def read_run_configuration(root, run, state):
     return config, raw
 
 
-def read_project_inputs(root, agreement, configuration=None, *, guide_problems=None):
+def read_project_inputs(root, configuration=None, *, guide_problems=None):
     """Read project inputs and optionally collect unavailable ordinary guides."""
     if configuration is None:
         configuration = read_project_configuration(root, require_documents=False)
     config, raw = configuration
     entries = [("configuration", ".agent/project.json", raw)]
-    changes = read_change_inputs(root, agreement)
     paths = _document_paths(root, config["documents"])
-    for path in sorted(paths - {str(Path(path)) for _, path, _ in changes}):
+    for path in sorted(paths):
         try:
             document = local(root, path)
             require(S_ISREG(document.stat().st_mode), "Expected a regular project guide: " + path)
@@ -298,7 +274,6 @@ def read_project_inputs(root, agreement, configuration=None, *, guide_problems=N
             guide_problems.append(problem)
         else:
             entries.append(("document", path, data))
-    entries.extend(changes)
     return config, entries
 
 
@@ -306,20 +281,11 @@ def fingerprint_inputs(revision, manifest):
     return digest(encoded({"framework_revision": revision, "files": sorted(manifest)}))
 
 
-def read_inputs(root, framework, agreement, revision, configuration=None, *, guide_problems=None):
+def read_inputs(root, framework, revision, configuration=None, *, guide_problems=None):
     helper = read_pinned_helper(framework, revision, definitions=True)
-    config, entries = read_project_inputs(root, agreement, configuration, guide_problems=guide_problems)
+    config, entries = read_project_inputs(root, configuration, guide_problems=guide_problems)
     entries.extend(("framework", path, data) for path, data in helper.items())
-    fingerprint = fingerprint_inputs(revision, ((role, path, digest(data)) for role, path, data in entries))
-    return config, entries, fingerprint
-
-
-def require_committed_agreement(root, commit, entries):
-    """Ensure the candidate contains the exact selected agreement blobs."""
-    for role, path, data in entries:
-        if role in AGREEMENT_ROLES:
-            require(data == _read_commit_file(root, path, commit, allow_missing=True),
-                    "Accepted agreement file must match the candidate commit: " + path)
+    return config, entries
 
 
 def require_committed_document_changes(root, commit, entries, snapshot):

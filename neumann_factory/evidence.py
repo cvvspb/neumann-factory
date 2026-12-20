@@ -254,10 +254,6 @@ class Evidence:
         require(report["accepted_input_fingerprint"] == state["accepted_input_fingerprint"], "Verifier inputs are stale.")
         required = set(state["required_check_ids"])
         require(set(report["required_check_ids"]) == required, "Verifier required-check set differs.")
-        sources = {x["source"] for x in state["inputs"] if x["role"] in {"document", "change", "binding"}}
-        for reference in report["requirement_references"]:
-            require(reference in sources or any(reference.startswith(path + "#") for path in sources),
-                    "Verifier requirement references must name accepted canonical inputs: " + reference)
         latest = self._latest_required_checks(required)
         require(set(latest) == required, "Missing required checks: " + ", ".join(sorted(required - set(latest))))
         require(set(report["evidence_ids"]) == {c["id"] for c in latest.values()},
@@ -351,7 +347,8 @@ def _validate_verifier_report(report):
         value = report.get(name)
         require(isinstance(value, list) and all(isinstance(x, str) and x for x in value)
                 and len(value) == len(set(value)), "Missing/invalid verifier " + name)
-    require(report["requirement_references"], "Verifier must reference authoritative requirements.")
+    require(report["requirement_references"] and all(ref.strip() for ref in report["requirement_references"]),
+            "Verifier must reference authoritative requirements.")
     require(isinstance(report.get("omissions"), list), "Missing verifier omissions array.")
     for omission in report["omissions"]:
         require(isinstance(omission, dict) and isinstance(omission.get("description"), str)

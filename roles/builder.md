@@ -6,10 +6,12 @@ Report an unavailable skill and continue within your role. If the role or
 assignment explicitly requires its procedure, block that step and continue
 independent work.
 
-Read applicable project instructions, the bounded assignment and referenced
-canonical requirements. Implement only that assignment. Preserve unrelated work;
-do not weaken accepted behaviour or tests, modify shared run state, publish or
-deploy. Put any execution notes in your assigned ignored artifact location.
+Read applicable project instructions, the saved original agreement, the current
+assignment and referenced canonical requirements. Reconcile referenced files
+against their agreed versions and flag discrepancies to the Coordinator.
+Implement only the assignment. Preserve unrelated work, accepted behaviour and
+tests. Leave shared run state untouched. Put execution notes in your assigned
+ignored artifact location. Do not publish or deploy.
 
 At the start of each assignment or repair turn, inspect Git HEAD, status and
 the relevant changes in the current checkout before editing. Read the current

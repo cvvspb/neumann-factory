@@ -130,7 +130,7 @@ Primary change: <project-relative path>. Additional binding files: <exact paths 
 Delivery guidance: <checklist or other agreed guidance, if applicable>. Spec landing revision: <full Git revision, if landed>.
 Coordinator launch: <selected runtime, concrete model ID and effort>. At start, use <current defaults or --overrides with the absolute path to the original caller file>.
 Start from roles/coordinator.md in the Factory. Follow the target instructions and pinned workflow.
-Check the selected files against the accepted revision and start the bounded run in this worktree.
+Check the selected files against the accepted revision, cite them in the original assignment and start the bounded run in this worktree.
 Take over edits here and own delivery, integration and cleanup with the user.
 ```
 
