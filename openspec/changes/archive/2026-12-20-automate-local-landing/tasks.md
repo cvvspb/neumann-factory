@@ -6,4 +6,4 @@
 ## 2. Verify
 
 - [x] 2.1 Exercise temporary Git repositories with isolated archives, including success, target races, locks, conflicts, changed source and candidate, failed checks, linked runs, retried cleanup and unrelated work.
-- [ ] 2.2 Run the full unit suite, strict OpenSpec validation, whitespace checks and independent feature verification. Keep fixtures separate from actual delivery evidence.
+- [x] 2.2 Run the full unit suite, strict OpenSpec validation, whitespace checks and independent feature verification. Keep fixtures separate from actual delivery evidence.
