@@ -6,56 +6,60 @@ Define how the Factory protects the accepted agreement during building, pins a c
 
 ## Requirements
 
-### Requirement: Revision-bound multi-file handoff
-
-The Coordinator SHALL supply one or more distinct project-relative files
-in a single `start --change PATH [PATH ...]`. The first is the primary change
-and the rest are binding inputs. The Factory SHALL require `--accepted-revision`
-for multiple files, allow it for a single file and check every selected file
-against any supplied revision before run creation. It SHALL reject
-`--binding-file`. Existing single-file invocations and run records SHALL
-remain usable.
-
-#### Scenario: Only unrelated files have changed
-
-- **WHEN** the accepted proposal, behavioural delta and binding design file supplied together under `--change` still match the handed-over revision but an unrelated commit has advanced HEAD
-- **THEN** the Coordinator can start the run and the helper snapshots all three accepted files without changing shared project configuration
-- **AND** the proposal remains the primary reference and both additional inputs stay available to workers and verification
-
-#### Scenario: A behavioural delta changed before dispatch
-
-- **WHEN** any selected file differs from the accepted revision, is missing at that revision or is absent from the working tree
-- **THEN** the helper identifies the affected input and refuses to start the run or authorise Builder dispatch against a different agreement
-
-#### Scenario: A single accepted file
-
-- **WHEN** the Coordinator passes a single file with or without an accepted revision
-- **THEN** the helper continues to use that file as the primary change and checks it against the revision when supplied
-
-#### Scenario: Invalid selection
-
-- **WHEN** the caller omits the paths, repeats a path, supplies several paths without a revision or uses the removed option
-- **THEN** start refuses before creating a run
-
 ### Requirement: Verification follows the accepted inputs
-The helper SHALL bind checks and verification to the accepted inputs throughout the run. The Verifier SHALL be able to cite any of the selected canonical files. The agreement SHALL be immutable within a run, including when a single selected file lacks an explicit revision. Only `start` SHALL accept `--accepted-revision`.
+
+The Factory SHALL save the readable, nonempty original assignment from
+`start FILE [--overrides FILE]` as the immutable agreement. It SHALL keep
+the original available through all attempts, bind checks and verification
+to it and preserve configuration, guide, checkout and candidate safeguards.
+The agreement MAY state requirements or reference project sources and their
+revision. Agents SHALL interpret and reconcile those references. The Verifier
+SHALL be able to cite either form.
+
+#### Scenario: Self-contained agreement without a project spec
+
+- **WHEN** a Coordinator supplies a self-contained assignment in an attached project with only ordinary guides and configured checks
+- **THEN** start saves the assignment and can proceed through integration, independent verification citing the original and completion
+- **AND** startup requires neither separate specification files nor a prior specification commit
+
+#### Scenario: Obsolete agreement options
+
+- **WHEN** the caller supplies `--change`, `--accepted-revision` or `--assignment` to start
+- **THEN** the helper refuses before creating a run
+
+#### Scenario: Agreement points to a project's requirements
+
+- **WHEN** an accepted assignment names the project's spec paths and revision
+- **THEN** the Builder, Coordinator and Verifier read those agreed requirements and reconcile any discrepancies without requiring duplicated CLI parameters or configuration
+
+#### Scenario: A focused brief follows a repair
+
+- **WHEN** the Coordinator resumes or takes over and requests a focused dispatch after supplying new execution instructions
+- **THEN** the original agreement remains available to the workers and mandatory review, even if its starting file was moved or deleted
+- **AND** the focused or revised instructions cannot replace the accepted outcome or checks
+
+#### Scenario: The saved agreement changes after repair
+
+- **WHEN** the saved original assignment is altered or missing after a repair
+- **THEN** it cannot be accepted as a new agreement or reused to qualify evidence
+- **AND** ordinary delivery refuses to proceed and resume identifies the discrepancy
 
 #### Scenario: A selected acceptance example changes during a run
 
-- **WHEN** a selected file changes during delivery
-- **THEN** the Factory reports the discrepancy and prevents silently adopting the edited agreement or completing against it
-- **AND** the Coordinator may restore the agreed files or end this run and start a linked run with the revised agreement
+- **WHEN** a project file referenced by the original agreement changes during delivery
+- **THEN** agents resolve the discrepancy against the saved agreement and never treat the edit as accepted
+- **AND** the Coordinator restores the agreed requirement or starts a linked run after the revised agreement is approved
 
 #### Scenario: A delivery checkbox changes
 
-- **WHEN** a Builder checks off a task outside the selected binding inputs
-- **THEN** the agreement remains unchanged and the ordinary clean-candidate rules apply
+- **WHEN** a Builder checks off an ordinary delivery task outside the agreement
+- **THEN** the task update does not alter the original agreement and ordinary clean-candidate rules apply
 
 #### Scenario: Revise requirements independently of implementation
 
-- **WHEN** revised requirements are approved
-- **THEN** the new run selects its agreed files and revision explicitly and does not inherit eligible checks or approval from the old run
-- **AND** the previous agreement and evidence remain inspectable and existing scope decisions at repair limits remain required
+- **WHEN** a changed agreement is approved
+- **THEN** the Coordinator starts a linked new run with a new original assignment and does not inherit eligible checks or approval
+- **AND** the previous agreement and evidence remain inspectable and the existing scope decisions at repair limits remain required
 
 ### Requirement: Select the project and Factory checkouts
 
@@ -76,8 +80,8 @@ installation SHALL supply Factory sources, subject to existing revision checks.
 
 #### Scenario: Identify a run's inputs
 
-- **WHEN** a caller starts a run with a primary change path
-- **THEN** the run records that path and the selected Factory revision without a second change identifier
+- **WHEN** a caller starts a run with a positional assignment
+- **THEN** the run records its saved agreement, starting commit and selected Factory revision without a separate change identifier
 - **AND** the CLI rejects `--version`, `--framework` and `start --change-id`
 
 ### Requirement: Validate Factory records by their contents
@@ -302,12 +306,13 @@ The Coordinator SHALL be able to integrate, repair and cancel with separate
 commands. Each SHALL operate under the existing checkout lock and Coordinator
 identity rules, record meaningful history automatically, derive
 current guidance and retain the applicable tracing and evidence safeguards.
-Only `cancel` SHALL accept an optional positional explanation. The CLI SHALL
+Only `cancel` SHALL accept an optional positional explanation. `repair` SHALL
+accept an optional assignment file. The CLI SHALL
 reject obsolete flags and commands without aliases.
 
 #### Scenario: Reject obsolete explanations before changing a run
 
-- **WHEN** the Coordinator supplies `--reason` to `integrate`, `repair` or `cancel`, or a positional explanation to `integrate` or `repair`
+- **WHEN** the Coordinator supplies `--reason` to `integrate`, `repair` or `cancel`, a positional explanation to `integrate`, or obsolete `--assignment` to `repair`
 - **THEN** the CLI reports a usage error without changing the run or executing checks
 
 #### Scenario: Integrate and verify the current implementation
@@ -324,20 +329,20 @@ reject obsolete flags and commands without aliases.
 
 #### Scenario: Integration cannot proceed
 
-- **WHEN** the candidate is dirty, agreed files changed, a required safeguard fails or supplied Builder evidence is invalid
+- **WHEN** the candidate is dirty, the saved agreement is altered, a required safeguard fails or supplied Builder evidence is invalid
 - **THEN** initial integration cannot partially adopt a candidate or grant acceptance
 
 #### Scenario: Repair the same assignment
 
 - **WHEN** the Coordinator runs `repair` after verification or an eligible constrained result
-- **THEN** the next attempt consumes the existing repair budget and returns to building, releasing the pin and invalidating previous verification
+- **THEN** the next attempt consumes the existing repair budget and returns to building with the existing execution instructions, releasing the pin and invalidating previous verification
 - **AND** exhausted limits and other safeguards stay in force
 
 #### Scenario: Materially revise a Builder assignment
 
-- **WHEN** the Coordinator supplies `repair --assignment FILE` for a materially revised brief
+- **WHEN** the Coordinator supplies `repair FILE` for a materially revised brief
 - **THEN** the Factory starts the new assignment in building, preserves earlier records, releases the pin and consumes the existing run-wide allowance once
-- **AND** identical briefs, renaming and repeating a previous assignment cannot reset the budget and a revised brief cannot change the agreement
+- **AND** identical briefs, renaming and repeating a previous assignment cannot reset the budget and the revised brief supplements the original agreement
 
 #### Scenario: Cancel active work
 
@@ -424,7 +429,7 @@ SHALL continue to apply.
 
 #### Scenario: Revise the brief within the same agreement
 
-- **WHEN** a run has used three repairs and the Coordinator supplies a materially revised assignment with `repair --assignment FILE`
+- **WHEN** a run has used three repairs and the Coordinator supplies a materially revised assignment with `repair FILE`
 - **THEN** the new assignment starts at attempt one with four of ten repairs used across the run
 - **AND** superseded evidence remains inspectable and cannot satisfy the new attempt
 

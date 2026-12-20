@@ -79,12 +79,12 @@ The factory SHALL provide a Designer role as the default entry for a vague idea.
 
 ### Requirement: Independent Coordinator entry
 The Factory SHALL support fresh Coordinator entry from a self-contained
-accepted change without design history. On direct entry in a Git project, the
-Coordinator SHALL reuse a supplied dedicated feature worktree. Otherwise it SHALL
-create one before startup from a recorded commit on the intended target
-branch containing the accepted spec versions. It SHALL start the run there with the
-accepted project revision and exact binding paths, preserving the primary
-checkout's branch and local work.
+accepted change without design history. The Coordinator SHALL reuse a
+supplied dedicated feature worktree or create one from a recorded suitable
+target-branch commit containing the accepted spec versions when applicable.
+The Coordinator SHALL start the run there with a saved assignment that
+captures the accepted agreement, preserving the primary checkout's branch
+and local work.
 
 #### Scenario: The user asks the Designer to start implementation in a new chat
 - **WHEN** the user accepts a change and requests implementation in a new Coordinator chat
@@ -106,13 +106,18 @@ checkout's branch and local work.
   branch containing the accepted spec versions, and creates a dedicated
   feature worktree at that base before starting the run
 - **AND** the Coordinator starts the run in that checkout with the accepted
-  project revision and exact binding paths, preserving the primary checkout's
-  branch and local work
+  spec paths and revision recorded in the original assignment, preserving the
+  primary checkout's branch and local work
 
 #### Scenario: An alternative appears during delivery
 - **WHEN** the accepted change explicitly requires a dashboard and the Coordinator discovers a cheaper CLI alternative while the dashboard remains feasible at modest cost
 - **THEN** the Coordinator delivers the dashboard and raises the CLI alternative at handoff
 - **AND** if the user delegated the choice of interface, the Coordinator may select the CLI within the accepted criteria
+
+#### Scenario: The user brings a self-contained assignment
+
+- **WHEN** a user brings an actionable accepted assignment without separate project spec files
+- **THEN** the Coordinator can start in a suitable dedicated checkout using that assignment as the original agreement
 
 ### Requirement: Factory development uses OpenSpec
 The factory repository SHALL use a project-local OpenSpec installation for its own substantive changes starting with this change. Consumer projects SHALL be able to choose their own specification process.
@@ -182,7 +187,8 @@ delivery integration and cleanup.
 
 - **WHEN** the user asks the Coordinator to take over an accepted design
 - **THEN** the Coordinator starts the run in the Designer's worktree using the
-  accepted project revision and exact binding paths from the handoff
+  original assignment identifying the agreed project revision and paths from
+  the handoff
 
 #### Scenario: A binding file changes between acceptance and takeover
 
@@ -274,7 +280,7 @@ The interactive role SHALL keep compatible additions for a follow-up. It
 SHALL promptly direct a hold or invalidating correction to the current
 Coordinator. Only the Coordinator SHALL change the handed-off worktree or
 operate its run. A revised agreement SHALL follow the existing rules for a
-new accepted revision, linked run and fresh evidence. A revised scope
+new original assignment, linked run and fresh evidence. A revised scope
 requires its own recap and go.
 
 #### Scenario: A later idea can wait

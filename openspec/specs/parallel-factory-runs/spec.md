@@ -181,6 +181,12 @@ of this script.
 - **AND** it prepares the linear candidate on the recorded main tip in a detached worktree without moving the feature branch, automates ordinary OpenSpec sync and archival for the delivered change, and presents the result for review
 - **AND** a completed intermediate run by itself never triggers landing or cleanup
 
+#### Scenario: Identify the active Factory change from a completed delivery
+
+- **WHEN** a completed assignment-based run is ready to land a Factory OpenSpec change
+- **THEN** the repository-local supervisor identifies the exact active change from the verified feature and validates the selection before it prepares an archive
+- **AND** missing, ambiguous or unrelated selection blocks preparation, and reusable run state need not encode OpenSpec paths
+
 #### Scenario: Review interactions before the update
 
 - **WHEN** the Coordinator reviews a prepared candidate, including a clean rebase
