@@ -78,8 +78,10 @@ Return JSON with `verdict` (`pass`, `fail`, `inconclusive`),
 `evidence_ids` (captured check record IDs), `requirement_references`, `omissions`
 (objects with `description` and boolean `blocking`), and `findings`.
 Include actual session/runtime/model identity when observable, otherwise unknown.
-List every configured check and cite its latest captured result. A pass
-requires eligible passing evidence for each check and no blocking omissions.
+Copy the opening's `required_check_ids` array of configured check IDs and its
+`evidence_ids` array of captured execution IDs into their matching report fields.
+Review the latest captured result for each configured check. A pass requires
+eligible passing evidence for each check and no blocking omissions.
 Write this single JSON object at the assigned `report.json` path. Use the
 final chat response for a short status.
 

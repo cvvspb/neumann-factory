@@ -185,12 +185,19 @@ def _build_worker_prompt(project, run, state, role_name, instructions, assignmen
         assignment_record = state["assignments"][-1]
         verification = verification_context(state)
         checks = {name: verification["checks"].get(name) for name in state["required_check_ids"]}
+        citations = {
+            "required_check_ids": list(checks),
+            "evidence_ids": [execution_id for execution_id in checks.values() if execution_id is not None],
+        }
         outputs = {c["id"]: [str(run / path) for path in c["output_paths"]]
-                   for c in state["checks"] if c["id"] in checks.values()}
+                   for c in state["checks"] if c["id"] in citations["evidence_ids"]}
         context += (
             f"Current review ID: {dispatch_id}\n"
             f"Assignment {assignment_record['id']}, attempt {assignment_record['attempt']}\n"
             f"Accepted input fingerprint: {verification['accepted_input_fingerprint']}\n"
+            "Copy these two arrays into the matching fields of report.json. "
+            "The first lists configured check IDs. The second lists the latest captured execution IDs.\n"
+            f"Report check citations: {json.dumps(citations)}\n"
             f"Current required check results: {json.dumps(checks)}\n"
             f"Check capture paths: {json.dumps(outputs)}\n"
         ).encode()

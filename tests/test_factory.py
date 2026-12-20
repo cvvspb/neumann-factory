@@ -1654,6 +1654,16 @@ sys.exit(int(os.environ"""))
                 opening = (Path(fallback["capture_directory"]) / "prompt.md").read_text()
                 self.assertIn("initial independent review", opening)
                 self.assertIn(fallback["dispatch_id"], opening)
+                citations = json.loads(next(
+                    line.removeprefix("Report check citations: ")
+                    for line in opening.splitlines() if line.startswith("Report check citations: ")
+                ))
+                checks = self.state()["checks"]
+                self.assertEqual(citations, {
+                    "required_check_ids": ["unit"],
+                    "evidence_ids": [checks[-1]["id"]],
+                })
+                self.assertNotIn(checks[0]["id"], citations["evidence_ids"])
                 observer = json.loads(self.dispatch("--role", "observer", env=self.worker_env(), expected=0).stdout)
                 self.assertNotEqual(observer["session_id"], fallback["session_id"])
                 state = self.state()
