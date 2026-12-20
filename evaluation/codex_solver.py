@@ -624,7 +624,12 @@ def run(args):
     if worker_relay:
         worker_options = options(args, checks, scratch)
         if args.runtime_preflight:
-            instructions = "Your first and only probe follows the exact tool protocol below.\n" + probe_steps(probe)
+            instructions = (
+                "Your first and only probe follows the exact tool protocol below.\n"
+                + probe_steps(probe)
+                + "Write the required fields for your role. Omit optional session and session_id fields. "
+                "The evaluator records native session identity from the runtime."
+            )
             worker_options.extend(("-c", "developer_instructions=" + json.dumps(instructions)))
         worker_runtime = worker_relay.run(codex, args.workspace, [*worker_options, *runtime_options], env)
     else:

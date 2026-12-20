@@ -27,10 +27,11 @@ Write one JSON object at the assigned `report.json` path. Copy the current ID
 to `invocation_id`. Include a `summary` and arrays for `changes`, `checks`
 actually executed with their outcomes, `requirement_references` and
 `unresolved_issues`. Give the Coordinator the next useful action in the
-summary or unresolved issues. Include available session identity and mark
-unavailable runtime, model or session details `unknown`. Factory registers
-this file as a claim. The Coordinator captures verification evidence separately
-during integration.
+summary or unresolved issues. If you know your native runtime session ID,
+include it as a top-level `session_id` string. Note the runtime and model in
+your summary, using `unknown` for unavailable details. Factory captures the
+runtime session separately and registers this file as a claim. The Coordinator
+captures verification evidence during integration.
 
 When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),
 continue the user's ordinary request within this role's authority. A separate

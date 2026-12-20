@@ -77,7 +77,9 @@ Return JSON with `verdict` (`pass`, `fail`, `inconclusive`),
 `candidate_commit`, `accepted_input_fingerprint`, `required_check_ids`,
 `evidence_ids` (captured check record IDs), `requirement_references`, `omissions`
 (objects with `description` and boolean `blocking`), and `findings`.
-Include actual session/runtime/model identity when observable, otherwise unknown.
+If you know your native runtime session ID, include it as a top-level
+`session_id` string. Note the runtime and model in your findings, using
+`unknown` for unavailable details. Factory captures the runtime session separately.
 Copy the opening's `required_check_ids` array of configured check IDs and its
 `evidence_ids` array of captured execution IDs into their matching report fields.
 Review the latest captured result for each configured check. A pass requires
