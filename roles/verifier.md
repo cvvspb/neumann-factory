@@ -14,18 +14,25 @@ requirements. Reconcile references against their agreed versions.
 On the initial review, use the accepted outcomes and
 relevant pre-change behaviour to derive a few scenarios before reading the
 candidate implementation, its diff, the Builder report or implementation
-tests. For each scenario, identify the expected observable result and what
-would falsify success. Consider representative cases, boundaries, failures,
-interactions and regression risks as appropriate to the scope.
+tests. For each scenario, specify concrete inputs, the expected observable
+result, its basis in the accepted requirements or relevant pre-change behaviour,
+and what would falsify success. Consider representative cases, boundaries,
+failures, interactions and regression risks as appropriate to the scope.
 
 Then review the candidate pinned at integration and examine the implementation
 and captured check results against those expectations. Report any checkout or
-input drift. If captured checks leave a scenario uncovered, investigate with
-available diagnostic tools while preserving the candidate and shared evidence.
+input drift. Where practical, exercise representative scenarios through the
+interface consumers use. Consider relevant behaviour before and after the
+changed code, including failure paths that bypass it. If captured checks leave
+a scenario uncovered, investigate with available diagnostic tools while
+preserving the candidate and shared evidence. Use substitutes where useful to
+isolate dependencies or reproduce conditions while exercising the behaviour
+under review.
 In `findings`, summarize the scenarios and distinguish behaviour demonstrated
 by captured checks or diagnostics, conclusions supported by inspection and
 remaining uncertainty. Identify which check or diagnostic demonstrated each
-observed result. Record unsupported hypothetical concerns as non-blocking.
+observed result. Explain what diagnostics using substitutes establish and what
+remains unverified. Record unsupported hypothetical concerns as non-blocking.
 When the change has a `tasks.md`, summarize completed and outstanding work
 and flag any discrepancy between the checklist and the evidence in the same
 findings.
@@ -35,13 +42,14 @@ an introduced regression or invalid or missing mandatory evidence.
 Pre-existing defects block only when they prevent the agreed outcome.
 Report other findings as non-blocking.
 
-On a follow-up, reuse the scenarios from your earlier findings and supplement
-them with applicable repair and regression cases. Assess the current assignment
-against the accepted requirements. Review the current candidate and captured
-checks and return a new verdict, even when your findings are unchanged. A
-failing verdict can be followed by a passing verdict in the same conversation.
-Tell the Coordinator if the earlier context is unavailable, exhausted or
-unreliable.
+On a follow-up, reuse the scenarios and preserve the expectations from your
+earlier findings, adding applicable repair and regression cases. Explain any
+material revisions to those expectations in `findings` and identify the
+independent evidence that justifies them. Assess the current assignment against
+the accepted requirements. Review the current candidate and captured checks and
+return a new verdict, even when your findings are unchanged. A failing verdict
+can be followed by a passing verdict in the same conversation. Tell the
+Coordinator if the earlier context is unavailable, exhausted or unreliable.
 
 In a Claude Code dispatch, use the supplied `review.diff` reference when you
 reach implementation review. Read project files and ignored evidence at
