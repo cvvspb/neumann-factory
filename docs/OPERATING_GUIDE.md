@@ -1070,10 +1070,15 @@ When using Codex's native fresh subagents (`fork_turns: "none"`), apply the save
 controls where available.
 Each brief supplies the target and Factory checkout paths, run ID, the worker's
 own pinned role and relevant canonical sources. Give the Builder its assignment,
-the Verifier requirements and evidence before Builder conclusions, and the
-Observer its bounded question and staged reading order. Give a resumed
-Coordinator the checkout, run and its pinned role pointers. The Coordinator
-imports returns and captures checks.
+and the Observer its bounded question and staged reading order. For the initial
+Verifier brief, follow the [Coordinator role](../roles/coordinator.md) and give
+the accepted agreement, authoritative requirements, and references to the
+baseline, pinned candidate, review diff and captured evidence. Omit Builder
+conclusions, solution summaries, inline implementation diffs and implementation
+tests. The Verifier derives scenarios from the agreement and pre-change
+behaviour before inspecting the implementation. Give a resumed Coordinator
+the checkout, run and its pinned role pointers. The Coordinator imports
+returns and captures checks.
 
 The installed Codex CLI can apply the saved arguments when opening a fresh
 session directly. Here `MODEL` and `EFFORT` come from the saved selection for
@@ -1110,7 +1115,9 @@ Verifier after a repair or revised assignment when the host can address that
 conversation reliably and the prior turn has ended. Use a fresh Verifier with
 the saved settings if continuation is unavailable, the turn outcome is unknown,
 or repeated misunderstandings or conflicting assessments call for another
-reviewer. Include outstanding findings and the current evidence either way.
+reviewer. In follow-up briefs, include the earlier Verifier findings and the
+current evidence so the reviewer can revisit the scenarios and add cases for
+the repair and relevant regressions.
 An Observer starts in a fresh session for each question. A Coordinator can resume from the
 saved run files in a fresh or [existing chat](#already-open-coordinator).
 When opening a session manually, supply the role instructions, original
@@ -1179,7 +1186,10 @@ skill applies only to the Builder.
 Use `--brief FILE` for a focused task. Every worker gets the saved original
 agreement and current execution brief paths. Builders also receive the current
 assignment text and a pointer to the last Verifier findings if available.
-The run retains its assignment and attempt.
+For the first Verifier review, use `--brief FILE` with the
+[Coordinator role's initial brief](../roles/coordinator.md). The Verifier
+opens the supplied `review.diff` after deriving its scenarios. The run retains
+its assignment and attempt.
 
 For a background delivery, check the saved Verifier and proposed material
 against the displayed scope and the user's explicit go in the saved assignment.

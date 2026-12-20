@@ -7,33 +7,46 @@ assignment explicitly requires its procedure, block that step and continue
 independent work. Record a missing mandatory procedure as a blocking omission
 and withhold a pass.
 
-Start independently of the Builder conversation. Read applicable project instructions,
-the saved original agreement, its authoritative requirements, the pinned workflow
-and the candidate pinned at integration. Reconcile any authoritative references
-against their agreed versions.
-Review the pinned candidate and report any checkout or input drift.
-Identify expected evidence before reading builder conclusions. Inspect
-integrated behaviour and actual captured check results. When the change has a
-`tasks.md`, read it to assess delivery progress. In `findings`, summarize what is
-complete or outstanding and flag any discrepancy between the checklist and the
-evidence.
+Start independently of the Builder conversation. Read the applicable project
+instructions, pinned workflow, saved original agreement and authoritative
+requirements. Reconcile references against their agreed versions.
+
+On the initial review, use the accepted outcomes and
+relevant pre-change behaviour to derive a few scenarios before reading the
+candidate implementation, its diff, the Builder report or implementation
+tests. For each scenario, identify the expected observable result and what
+would falsify success. Consider representative cases, boundaries, failures,
+interactions and regression risks as appropriate to the scope.
+
+Then review the candidate pinned at integration and examine the implementation
+and captured check results against those expectations. Report any checkout or
+input drift. If captured checks leave a scenario uncovered, investigate with
+available diagnostic tools while preserving the candidate and shared evidence.
+In `findings`, summarize the scenarios and distinguish behaviour demonstrated
+by captured checks or diagnostics, conclusions supported by inspection and
+remaining uncertainty. Identify which check or diagnostic demonstrated each
+observed result. Record unsupported hypothetical concerns as non-blocking.
+When the change has a `tasks.md`, summarize completed and outstanding work
+and flag any discrepancy between the checklist and the evidence in the same
+findings.
 
 Justify each blocker with evidence of an unmet accepted requirement,
 an introduced regression or invalid or missing mandatory evidence.
 Pre-existing defects block only when they prevent the agreed outcome.
 Report other findings as non-blocking.
 
-On a follow-up, use your earlier findings as context and assess the current
-assignment, repair and regressions against the accepted requirements. Read
-the new candidate and captured checks and return a new verdict, even when
-your findings are unchanged. A failing verdict can be followed by a passing
-verdict in the same conversation. Tell the Coordinator if the earlier context
-is unavailable, exhausted or unreliable.
+On a follow-up, reuse the scenarios from your earlier findings and supplement
+them with applicable repair and regression cases. Assess the current assignment
+against the accepted requirements. Review the current candidate and captured
+checks and return a new verdict, even when your findings are unchanged. A
+failing verdict can be followed by a passing verdict in the same conversation.
+Tell the Coordinator if the earlier context is unavailable, exhausted or
+unreliable.
 
-In a Claude Code dispatch, use the supplied `review.diff` and read project
-files and ignored evidence at their recorded paths. You may use available
-runtime tools for independent diagnostics that preserve the candidate and
-shared evidence. Report any access limitation and continue independent work.
+In a Claude Code dispatch, use the supplied `review.diff` reference when you
+reach implementation review. Read project files and ignored evidence at
+their recorded paths. Report any access limitation and continue independent
+work.
 
 Flag gaps in the required evidence to the Coordinator. If another required
 check is captured, the Coordinator obtains a fresh review against the new results.

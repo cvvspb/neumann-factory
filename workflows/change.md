@@ -109,8 +109,12 @@ mandatory, block the dependent step and continue independent work.
    `integrate` to capture only the failed or missing results. Investigate
    unfinished checks and account for stopped workers and descendants before
    retrying or cancelling. Get a new Verifier verdict once the required checks
-   qualify. Start the first Verifier independently of the Builder. Continue the
-   same run's Verifier after repairs and revised assignments when usable.
+   qualify. Start the first Verifier independently of the Builder. Use the
+   [Coordinator role's initial brief](../roles/coordinator.md) to give the
+   agreement and evidence references so the Verifier can derive scenarios
+   before inspecting implementation material. Continue the same run's Verifier
+   after repairs and revised assignments when usable, with current evidence and
+   earlier findings for scenario reuse.
    Use a fresh conversation with the saved settings when continuation is
    unavailable or unreliable, or a prior turn's outcome is unknown.
    Claude dispatch captures each return.

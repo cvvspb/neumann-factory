@@ -150,15 +150,27 @@ claim with `--report FILE [--session-id ID]`. Inspect failures or interruptions
 and retry with `integrate` on the same clean pin. It retries failed and missing
 checks, retains eligible passes and clears approval if a new check runs.
 Once the current required results qualify, obtain a new Verifier verdict.
-Open the first Verifier separately from the Builder. Continue that same
-run's Verifier after a repair or revised assignment if the host can reliably
-address the original session and you can confirm that its prior turn ended.
+Give each review the saved original agreement, authoritative requirements and
+references to the current candidate and captured evidence. Reconcile changes
+to referenced requirements against the agreement.
+
+Open the first Verifier separately from the Builder. In the initial brief,
+supply the pinned Verifier role and references to the pre-change baseline and
+review diff. Omit Builder conclusions, solution summaries,
+inline implementation diffs and implementation tests. Have the Verifier derive
+scenarios from the agreement and baseline before inspecting implementation
+material. For Claude Code, supply the opening with `dispatch --brief FILE`,
+which already supplies a `review.diff` reference.
+
+Continue that same run's Verifier after a repair or revised assignment if the
+host can reliably address the original session and you can confirm that its
+prior turn ended.
 Use a fresh Verifier when the conversation is unavailable, exhausted,
 unreliable, or the prior turn's outcome is unknown. Account for any surviving
 worker and preserve its evidence before starting a new review.
-Give each review the saved original agreement, authoritative requirements,
-current candidate, captured evidence and outstanding findings before Builder
-explanations. Reconcile changes to referenced requirements against the agreement.
+Before sharing Builder explanations on a follow-up, give the Verifier the
+earlier Verifier findings so it can revisit the scenarios and add applicable
+repair and regression cases.
 For native reviews, take the current `verifier_review_id` from `resume` after
 integration and check capture and include it in the worker's review brief.
 Record the original JSON and available producer identity using
