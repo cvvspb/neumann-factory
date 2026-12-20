@@ -345,3 +345,26 @@ class FeedbackTests(unittest.TestCase):
             self.assertEqual(self.inbox.inspect()["unreviewed"], 1)
             self.assertEqual(hosts.review(self.root)["reviewed"], 1)
         self.assertEqual(self.inbox.inspect()["unreviewed"], 0)
+
+    def test_landing_review_uses_primary_after_feature_cleanup(self):
+        linked = self.area / "linked"
+        fixtures.git(self.root, "worktree", "add", "--detach", linked, self.pin)
+        linked_run = linked / ".agent/runs/fixture"
+        fb.enable(self.root, True)
+        state = {"run_id": "fixture", "phase": "complete", "framework_revision": "verified-factory-revision",
+                 "candidate": {"commit": "verified-feature"}}
+        evidence = {"integrated": self.pin, "verified": "verified-feature"}
+        args = Namespace(run="fixture", kind="landing", handoff=None)
+        with patch("neumann_factory.run.load_run", return_value=(linked_run, state)), \
+                patch("neumann_factory.session.require_current_coordinator"), \
+                patch("neumann_factory.evidence.Evidence.validate_for_completion"), \
+                patch.object(hosts, "checked_landing", return_value=evidence), \
+                patch.object(hosts, "subprocess") as process:
+            self.assertEqual(hosts.outcome(linked, args)["commit"], self.pin)
+        fixtures.git(self.root, "worktree", "remove", linked)
+        process.Popen.assert_called_once()
+        self.assertEqual(process.Popen.call_args.args[0][-4:], ["--project", str(self.root), "feedback", "review"])
+        self.assertEqual(process.Popen.call_args.kwargs["cwd"], self.root)
+        recorded, = self.inbox.batch().values()
+        self.assertEqual(recorded["commit"], self.pin)
+        self.assertEqual(recorded["revision"], state["framework_revision"])

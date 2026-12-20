@@ -269,9 +269,10 @@ Claim this handoff with "feedback claim {token}" from the Factory repository.
 Stop if another Coordinator owns it. Use a dedicated feature worktree from current
 local main. Record this exact agreement in Factory OpenSpec before starting normal
 verified delivery. Seek a new user decision for any material scope change. Use the
-normal checked linear landing procedure. Before cleanup, record the confirmed
-outcome from the feature worktree with
-"feedback outcome landing --run RUN_ID --handoff {token}".
+normal checked linear landing procedure. Pass "--feedback-handoff {token}" to
+"tools/land.py land" to record the outcome before automatic cleanup. For a
+manual landing, record the outcome from the feature worktree before cleanup:
+"feedback outcome landing --run RUN_ID --handoff {token} --evidence FILE".
 Record a stall or cancellation with the same run and handoff if delivery stops.
 If a new user decision or approval blocks work, record a project-neutral question
 with "feedback request {token} --message QUESTION" and stop the affected work.

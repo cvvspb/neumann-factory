@@ -131,7 +131,7 @@ def emit(message):
 
 def spawn(root, command_name, *arguments):
     subprocess.Popen([*helper(), "--project", str(root), "feedback", command_name, *arguments],
-                     env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     cwd=root, env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -696,9 +696,14 @@ def outcome(root, args):
                 if kind in {"landing", "cancellation"}:
                     receipt.pop("request", None)
                 fb.save(file, receipt)
-    record_outcome(root, state, kind, landing=landing)
-    if fb.enabled(root):
-        spawn(root, "review")
+    if record_outcome(root, state, kind, landing=landing):
+        worker_root = root
+        if kind == "landing":
+            try:
+                worker_root = primary(root)
+            except (OSError, Refused):
+                pass
+        spawn(worker_root, "review")
     return {"outcome": kind, "commit": commit, "landing": landing}
 
 

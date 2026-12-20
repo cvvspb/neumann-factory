@@ -603,6 +603,14 @@ worktrees and archive differences. After resolving the blocker, retry with
 use the copy of `attempt.json` under
 `~/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN/artifacts/`.
 
+For an approved Observer handoff, add `--feedback-handoff TOKEN` to the
+`land` command. After the checked fast-forward and before cleanup, the tool
+records the integrated commit against the handoff. For a project with feedback
+enabled it also records ordinary Factory landings. The attempted recording and
+any diagnostic stay with the archived landing evidence in
+`feedback-outcome.json`. Feedback availability is independent of landing checks
+and cleanup.
+
 #### Manual and spec-only landing
 
 Set `TARGET_REF=refs/heads/main` for Neumann Factory. Spec-only landings use
@@ -1453,13 +1461,15 @@ tracing. Disable stops new collection and notices. Past records remain available
 The separate Factory handoff receipt carries approved project-neutral scope.
 
 Ten distinct interactions, a graceful session end or a recorded delivery outcome
-can trigger a review. The Coordinator records an explicit stall with feedback
-outcome stall. A normal cancel can contribute its saved cancellation. After
-landing, while the verified run is available, record feedback outcome landing
---run RUN_ID. For a local target other than main pass --target refs/heads/BRANCH.
-An approved Factory handoff uses local main and passes --handoff HANDOFF.
+can trigger a review. The Coordinator records an explicit stall with
+`feedback outcome stall`. A normal cancel can contribute its saved cancellation.
+[Automated landing](#automated-delivery) records enabled Factory landings and
+approved handoffs before cleanup. For a manual landing, use
+`feedback outcome landing --run RUN_ID` while the verified run is available.
+Pass `--target refs/heads/BRANCH` for another local target. An approved Factory
+handoff uses local main and passes `--handoff HANDOFF`.
 
-For a rebased Factory landing also pass --evidence FILE, a JSON receipt relative
+For a rebased manual landing pass `--evidence FILE`, a JSON receipt relative
 to the run's artifacts directory. Give it target (full branch ref), verified
 (original run candidate), expected_tip (before update), checked (combined clean
 candidate), integrated (commit on the target), and captures (relative paths to

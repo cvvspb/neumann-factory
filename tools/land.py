@@ -506,6 +506,43 @@ def land(path, attempt, args):
             receipt["after"] = target(attempt, expected=False)
             save(path.parent / "update.json", receipt)
             require(receipt["after"]["head"] == candidate["head"], "Unexpected target after fast-forward.")
+        # Keep the source available until the installed helper can inspect the checked landing.
+        record_feedback(path, attempt, args.feedback_handoff)
+
+
+def record_feedback(path, attempt, handoff):
+    primary, project = (Path(attempt[key]) for key in ("primary", "project"))
+    diagnostic = path.with_name("feedback-outcome.json")
+    run_id = attempt["runs"][0]
+    try:
+        if not handoff:
+            setting = subprocess.run(["git", "-C", str(project), "config", "--local", "--get-all",
+                                      "neumannFactory.observerFeedback"], env=GIT_ENV, capture_output=True)
+            require(setting.returncode in {0, 1} and not setting.stderr, "Cannot read Observer feedback opt-in.")
+            if setting.stdout != b"true\n":
+                return
+        evidence = path.relative_to(project / RUNS / run_id / "artifacts")
+        argv = [sys.executable, str(safe(primary, "neumann-factory")), "--project", str(project),
+                "feedback", "outcome", "landing", "--run", run_id, "--evidence", str(evidence)]
+        if handoff:
+            argv += ["--handoff", handoff]
+        result = subprocess.run(argv, cwd=project, env=CHECK_ENV, capture_output=True, text=True, timeout=15)
+        report = {"status": "unavailable", "exit_code": result.returncode,
+                  "stdout": result.stdout, "stderr": result.stderr}
+        if result.returncode == 0:
+            outcome = json.loads(result.stdout)
+            require(outcome["outcome"] == "landing" and outcome["commit"] == attempt["candidate"]["head"],
+                    "Observer feedback confirmed a different outcome.")
+            report["status"] = "recorded"
+    except (OSError, Refused, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        report = {"status": "unavailable", "error": str(error)}
+    try:
+        save(diagnostic, {**report, "handoff": handoff, "landing": attempt["candidate"]["head"]})
+    except OSError as error:
+        print(f"Observer feedback diagnostic unavailable: {error}", file=sys.stderr)
+    if report["status"] != "recorded":
+        print("Observer feedback outcome unavailable. Inspect feedback-outcome.json in the landing artifacts.",
+              file=sys.stderr)
 
 
 def inventory(directory):
@@ -650,6 +687,7 @@ def main():
     resume = commands.add_parser("finish-prepare", help="finish preparation after local setup or rebase resolution")
     update = commands.add_parser("land", help="check, fast-forward, archive and clean up after review")
     update.add_argument("--review", required=True, type=Path, help="file starting with Candidate <full SHA> followed by findings")
+    update.add_argument("--feedback-handoff", metavar="TOKEN", help="record the approved Observer handoff before cleanup")
     recovery = commands.add_parser("cleanup", help="retry evidence archive and cleanup after landing")
     for command in (resume, update, recovery):
         command.add_argument("attempt", type=Path)

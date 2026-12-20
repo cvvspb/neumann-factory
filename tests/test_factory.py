@@ -5158,44 +5158,59 @@ sys.exit(int(os.environ"""))
             self.report(session_id="00000000-0000-4000-8000-000000000002")
             completed = self.call("complete")
             self.assertEqual(completed["phase"], "complete")
-            landing = ("feedback", "outcome", "landing", "--run", self.run_id, "--handoff", token)
-            self.call(*landing, expected=2)
+            self.call("feedback", "outcome", "landing", "--run", self.run_id, "--handoff", token, expected=2)
             (target / "unrelated.md").write_text("Concurrent project note.\n")
             commit(target)
             expected_tip = git(target, "rev-parse", "HEAD")
-            candidate = self.area / "detached-landing"
-            git(target, "worktree", "add", "--detach", candidate, completed["candidate_commit"])
-            git(candidate, "rebase", "--onto", expected_tip, receipt["base"])
-            checked = git(candidate, "rev-parse", "HEAD")
-            self.assertNotEqual(checked, completed["candidate_commit"])
-            captures = self.directory / "artifacts/combined"
-            captures.mkdir()
-            check_definition = self.config["checks"][0] | {"cwd": ".", "timeout_seconds": 300}
-            before = {"head": checked, "status": git(candidate, "status", "--porcelain")}
-            started_at = fb.now()
-            with (captures / "stdout").open("wb") as stdout, (captures / "stderr").open("wb") as stderr:
-                result = subprocess.run(check_definition["argv"], cwd=candidate, stdout=stdout, stderr=stderr)
-            after = {"head": git(candidate, "rev-parse", "HEAD"),
-                     "status": git(candidate, "status", "--porcelain")}
-            self.assertEqual(before, after)
-            self.assertEqual(result.returncode, 0)
-            (captures / "result.json").write_text(json.dumps(check_definition | {
-                "before": before, "after": after, "exit_status": result.returncode, "outcome": "passed",
-                "started_at": started_at, "finished_at": fb.now()}))
-            receipt_path = self.directory / "artifacts/landing.json"
-            receipt_path.write_text(json.dumps({"target": "refs/heads/main", "expected_tip": expected_tip,
-                "verified": completed["candidate_commit"], "checked": checked, "integrated": checked,
-                "captures": ["combined/result.json"]}))
-            self.call(*landing, "--evidence", "landing.json", expected=2)
-            git(target, "merge", "--ff-only", checked)
-            self.call(*landing, expected=2)
-            recorded = self.call(*landing, "--evidence", "landing.json")
-            self.assertEqual(git(target, "rev-list", "--merges", f"{expected_tip}..{checked}"), "")
-        self.assertEqual(recorded["commit"], checked)
+            # The supervisor executes real Git archival, checks, fast-forward and cleanup.
+            # Stub the OpenSpec CLI's file operations so Python tests need no Node install.
+            pnpm = self.area / "pnpm"
+            pnpm.write_text("""#!/bin/sh
+set -eu
+test "$*" = 'spec archive example --yes'
+mkdir -p openspec/changes/archive
+mv openspec/changes/example openspec/changes/archive/2026-12-19-example
+""")
+            pnpm.chmod(0o755)
+            environment = {**os.environ, "TMPDIR": str(self.area),
+                           "PATH": str(self.area) + os.pathsep + os.environ["PATH"]}
+            tool = [sys.executable, str(SOURCE / "tools/land.py")]
+
+            def supervise(*args):
+                result = subprocess.run([*tool, *args], cwd=target, env=environment,
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout
+
+            prepared = supervise("prepare", "--project", str(feature), "--feature-branch",
+                                  "codex/feedback-fixture", "--base", receipt["base"], "--run", self.run_id)
+            attempt = Path(next(line.removeprefix("Attempt: ") for line in prepared.splitlines()
+                                if line.startswith("Attempt: ")))
+            candidate = json.loads(attempt.read_bytes())["candidate"]["head"]
+            self.assertNotEqual(candidate, completed["candidate_commit"])
+            self.assertEqual(git(target, "rev-parse", "HEAD"), expected_tip)
+            review = self.area / "review.md"
+            review.write_text(f"Candidate {candidate}\nCompared combined fixture changes and archival.\n")
+            supervise("land", str(attempt), "--review", str(review), "--feedback-handoff", token)
+
+        self.assertFalse(feature.exists())
+        self.assertEqual(git(target, "rev-parse", "HEAD"), candidate)
+        self.assertEqual(git(target, "rev-list", "--merges", f"{expected_tip}..{candidate}"), "")
+        self.assertTrue((target / "openspec/changes/archive/2026-12-19-example/proposal.md").is_file())
+        archived = Path.home() / ".local/share/neumann-factory/archive/fixture-one/.agent/runs" / self.run_id
+        diagnostics = archived / "artifacts" / attempt.parent.name
+        feedback = json.loads((diagnostics / "feedback-outcome.json").read_bytes())
+        self.assertEqual(feedback["status"], "recorded", feedback)
+        self.assertEqual(feedback["landing"], candidate)
+        recorded = json.loads(feedback["stdout"])
+        self.assertEqual(recorded["commit"], candidate)
         self.assertEqual(recorded["landing"]["verified"], completed["candidate_commit"])
-        self.assertIn("combined/result.json", recorded["landing"]["check_captures"])
-        git(target, "worktree", "remove", candidate)
-        git(target, "worktree", "remove", feature)
+        self.assertNotEqual(recorded["landing"]["replayed"], candidate)
+        capture, = recorded["landing"]["check_captures"]
+        captured = json.loads((archived / "artifacts" / capture).read_bytes())
+        self.assertEqual(captured["before"]["head"], candidate)
+        self.assertEqual(captured["after"]["head"], candidate)
+        self.assertEqual(captured["outcome"], "passed")
         with patch.object(hosts, "FACTORY_ROOT", target):
             hosts.reconcile(origin, inbox)
             outcome = inbox.inspect("OBS-1")["proposal"]

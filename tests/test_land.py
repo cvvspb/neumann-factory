@@ -168,6 +168,22 @@ printf 'checked %s\n' "$1"
 
 
 class LandingTests(LandingFixture):
+    def test_unavailable_feedback_is_archived_without_blocking_cleanup(self):
+        self.git(self.primary, "config", "--local", "neumannFactory.observerFeedback", "true")
+        attempt = self.prepare()
+        landed = self.land(attempt)
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
+        self.assertFalse(self.project.exists())
+        self.assertFalse(self.git(self.primary, "branch", "--list", BRANCH))
+        archived = self.archived(attempt)
+        feedback = json.loads(archived.with_name("feedback-outcome.json").read_bytes())
+        self.assertEqual(feedback["status"], "unavailable")
+        self.assertEqual(feedback["landing"], landed)
+        self.assertIsNone(feedback["handoff"])
+        self.assertIn("neumann-factory", feedback["stderr"])
+        update = json.loads(archived.with_name("update.json").read_bytes())
+        self.assertEqual(update["after"]["head"], landed)
+
     def test_prepare_ignores_prior_archive_with_same_slug(self):
         prior = "openspec/changes/archive/2026-12-18-example/proposal.md"
         tip = self.advance(prior, "earlier proposal")

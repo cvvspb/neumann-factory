@@ -214,6 +214,7 @@ the landing result.
 Claim the handoff before starting work. The project-neutral opening gives the
 exact approved scope. Record it in Factory OpenSpec and use the ordinary
 verification and landing procedure in a dedicated worktree. Record the checked
-landing and evidence before cleanup. Return changed scope and required approval
-to the user.
+landing and evidence before cleanup. Pass the handoff token with
+`tools/land.py land --feedback-handoff TOKEN` so the supervisor records it
+before automatic cleanup. Return changed scope and required approval to the user.
 [Observer feedback workflow](../workflows/change.md#act-on-observer-feedback)
