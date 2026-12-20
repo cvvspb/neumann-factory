@@ -100,6 +100,12 @@ mandatory, block the dependent step and continue independent work.
    Continue a usable Verifier conversation for repairs and revised assignments.
    A fresh Verifier uses the initial review procedure. Each review uses its
    own ID, current evidence and assigned report path.
+   If a Verifier diagnostic reaches a concrete blocker, the Coordinator handles
+   the access, environment or project decision it needs. When the prerequisite
+   is available, request a new review on the current candidate and evidence.
+   The Verifier resumes or rechecks the diagnostic and owns the verdict. Use
+   the existing agreement and integration procedure for any change to
+   configured checks.
 6. Use `repair` to release the pin and start another attempt. This also lets
    the Coordinator recover from checkout drift. Restore unavailable ordinary
    guides and configured check directories before integrating. Use

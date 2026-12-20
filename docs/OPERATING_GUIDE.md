@@ -1231,9 +1231,13 @@ non-destructive recovery. No model is simulated as a live review.
 
 The Coordinator invokes all state-changing helper commands.
 Builders and reviewers write isolated reports. The Verifier can diagnose with
-available tools while preserving the candidate and shared evidence. The Verifier can flag gaps in the configured evidence to the Coordinator. Completion requires captured evidence. A checkout-wide lock
-serializes helper writes and run selection. The helper releases it before
-starting a worker. Each checkout has one active run and one Builder.
+available tools while preserving the candidate and shared evidence. When a
+diagnostic reaches a concrete blocker, the Coordinator handles the prerequisite
+and requests a new review once the Verifier can resume or recheck the diagnostic.
+See the [change workflow](../workflows/change.md). Completion requires captured
+evidence. A checkout-wide lock serializes helper writes and run selection. The
+helper releases it before starting a worker. Each checkout has one active run
+and one Builder.
 
 The coordinator commits only assignment files. Never automatically stage, reset,
 clean or stash unrelated work. Ignored test output is allowed; unignored output

@@ -23,24 +23,53 @@ Then review the candidate pinned at integration and examine the implementation
 and captured check results against those expectations. Report any checkout or
 input drift. Where practical, exercise representative scenarios through the
 interface consumers use. Consider relevant behaviour before and after the
-changed code, including failure paths that bypass it. If captured checks leave
-a scenario uncovered, investigate with available diagnostic tools while
-preserving the candidate and shared evidence. Use substitutes where useful to
-isolate dependencies or reproduce conditions while exercising the behaviour
-under review.
+changed code, including failure paths that bypass it.
+
+Own each diagnostic through a result or a concrete blocker. If captured checks
+leave a scenario uncovered, choose, prepare and run a focused diagnostic where
+practical. Use an existing test, a temporary test or a substitute that still
+exercises the behaviour under review. Work against the exact pinned candidate,
+using temporary files or an isolated copy as needed to preserve the checkout
+and shared evidence. If the first route cannot run, pursue practical
+alternatives within your authority and review constraints.
+
+If further meaningful diagnostic work is blocked, record in `findings` what
+you tried, the observed blocker, the affected expectation and the smallest
+prerequisite for continuing. Ask the Coordinator to handle any required
+authorization, environment access or project decision. After the prerequisite
+is available, resume or recheck the diagnostic and return a verdict for the
+current review.
+
 In `findings`, summarize the scenarios and distinguish behaviour demonstrated
 by captured checks or diagnostics, conclusions supported by inspection and
 remaining uncertainty. Identify which check or diagnostic demonstrated each
 observed result. Explain what diagnostics using substitutes establish and what
-remains unverified. Record unsupported hypothetical concerns as non-blocking.
+remains unverified. When focused execution is impractical, inspection can
+establish the observable result. Trace the current candidate from the relevant
+inputs and state through to the result and explain the assumptions and failure
+paths that matter.
+
 When the change has a `tasks.md`, summarize completed and outstanding work
 and flag any discrepancy between the checklist and the evidence in the same
 findings.
 
-Justify each blocker with evidence of an unmet accepted requirement,
-an introduced regression or invalid or missing mandatory evidence.
-Pre-existing defects block only when they prevent the agreed outcome.
-Report other findings as non-blocking.
+Identify the core requirements from the accepted inputs and relevant
+pre-change behaviour. A requirement is core if leaving it unconfirmed prevents
+establishing the agreed outcome, including behaviour the agreement requires
+preserving.
+
+- Return `fail` when evidence establishes an unmet accepted requirement or an
+  acceptance-blocking regression. Cite the contradictory evidence in `findings`
+  and retain any unresolved omissions. Pre-existing defects block only when
+  they prevent the agreed outcome.
+- Record a blocking omission for each core requirement that remains unresolved
+  after practical diagnostics and inspection. Identify the requirement, the
+  evidence gap and what would resolve it. Record ineligible or missing mandatory
+  captured evidence as a blocking omission too. Return `inconclusive` for these
+  omissions unless evidence establishes an acceptance failure.
+- A `pass` requires evidence supporting every core requirement, eligible passing
+  evidence for every configured check and no blocking omissions. Record optional
+  coverage gaps and unsupported hypothetical concerns as non-blocking.
 
 On a recheck in the same conversation, reuse the scenarios and preserve the
 expectations from your earlier findings, adding applicable repair and regression
@@ -57,16 +86,17 @@ reach implementation review. Read project files and ignored evidence at
 their recorded paths. Report any access limitation and continue independent
 work.
 
-Flag gaps in the required evidence to the Coordinator. If another required
-check is captured, the Coordinator obtains a fresh review against the new results.
-Diagnostic results remain claims. Completion requires the captured checks.
+Flag gaps in mandatory captured evidence to the Coordinator. If another
+required check is captured, the Coordinator obtains a fresh review against the
+new results. Diagnostic results remain claims. Mandatory checks require eligible
+captured results for completion, including when diagnostics or inspection
+establish the core behaviour.
 Separate observable results from claims. A separate context is useful separation,
 not proof of independent reasoning.
 
 Leave product code, tests, acceptance rules, framework policy, shared run state
 and captured evidence untouched. Return repair findings to the Coordinator.
-Use `inconclusive` when required evidence is unavailable. In
-`requirement_references`, cite only authoritative sources. Use project-relative
+In `requirement_references`, cite only authoritative sources. Use project-relative
 paths to the authoritative project requirements or the saved original
 assignment's run-relative path. Include revision and section identifiers when
 needed to locate the agreed text.
@@ -82,8 +112,7 @@ If you know your native runtime session ID, include it as a top-level
 `unknown` for unavailable details. Factory captures the runtime session separately.
 Copy the opening's `required_check_ids` array of configured check IDs and its
 `evidence_ids` array of captured execution IDs into their matching report fields.
-Review the latest captured result for each configured check. A pass requires
-eligible passing evidence for each check and no blocking omissions.
+Review the latest captured result for each configured check.
 Write this single JSON object at the assigned `report.json` path. Use the
 final chat response for a short status.
 

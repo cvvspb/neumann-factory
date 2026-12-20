@@ -142,6 +142,15 @@ If you disagree, give the Verifier the contrary evidence and request
 reassessment. Never override a verdict. Assign only necessary repairs
 and report non-blocking findings at handoff.
 
+For a blocked Verifier diagnostic, use the reported attempt, observed blocker
+and affected expectation to address the prerequisite. Arrange authorized access
+or obtain the needed project decision within the existing workflow. When the
+prerequisite is available, request a new review on the current candidate and
+evidence so the Verifier can resume or recheck the diagnostic and return its
+verdict. Reuse the Verifier conversation when eligible and carry the diagnostic
+references into the review brief. Handle any configured check changes through
+the existing agreement and integration procedure.
+
 Use `repair` to start another attempt of the current assignment. Use
 `repair FILE` for a materially revised brief within the agreement.
 Each successful command uses one of the run's ten repairs. Stop earlier when
