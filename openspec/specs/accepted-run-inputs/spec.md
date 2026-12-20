@@ -93,7 +93,7 @@ It SHALL retain the other input, checkout, revision and evidence checks.
 #### Scenario: Deliver without format markers
 
 - **WHEN** a valid project configuration and a valid passing Verifier report omit the field
-- **THEN** attachment, start, resume, report import and completion work with the required eligible checks
+- **THEN** attachment, start, resume, worker report registration and completion work with the required eligible checks
 - **AND** the new run record has no format marker
 
 #### Scenario: Reject invalid records
@@ -200,6 +200,8 @@ continue to reject `start --run` and `start --next`.
 The Factory SHALL run every configured check on successful entry into
 verification. It SHALL persist the pin before launching commands, retain
 each attempt's evidence and return failed or incomplete results clearly.
+Each captured execution SHALL have its own `checks/check-<execution-id>/`
+directory within the run. Worker reports SHALL remain separate artifacts.
 Only a fresh passing Verifier verdict citing the current full set and
 the pinned candidate and inputs SHALL permit completion.
 
@@ -229,10 +231,11 @@ the pinned candidate and inputs SHALL permit completion.
 
 ### Requirement: Select the active run in the checkout
 
-The Factory SHALL use the checkout's sole active run for `dispatch`, `report`,
+The Factory SHALL use the checkout's sole active run for `dispatch`,
 `integrate`, `repair`, `cancel`, `complete` and `resume`. The CLI SHALL reject
 `--run ID` without aliases. The Factory SHALL retain generated run IDs,
-checkout ownership checks and evidence identity. Resume SHALL return the
+checkout ownership checks and evidence identity. Recovery and abandonment
+SHALL identify an invocation in the selected active run. Resume SHALL return the
 saved `framework_revision` and `role_settings` as top-level fields.
 
 #### Scenario: Recover the saved launch choices
@@ -283,7 +286,7 @@ control flow or approval. Inspection with resume SHALL preserve the authoritativ
 
 #### Scenario: Follow verification to completion
 
-- **WHEN** the Coordinator integrates a Builder return and moves to verifying without supplying a next action
+- **WHEN** the Coordinator integrates reviewed work and moves to verifying without supplying a next action
 - **THEN** guidance points to explicit integration retries for failed or missing checks and then fresh verification when all latest required results qualify
 - **AND** after a matching eligible passing review the guidance points to completion, never another Builder dispatch
 - **AND** a failed, inconclusive, superseded or invalid review does not suggest that approval is complete
@@ -295,6 +298,18 @@ control flow or approval. Inspection with resume SHALL preserve the authoritativ
 - **AND** a repair or new assignment gives guidance for the current attempt and ignores superseded evidence
 - **AND** completed and cancelled runs give terminal guidance without directing further delivery
 
+#### Scenario: Inspect an unsettled Builder
+
+- **WHEN** a Builder is still running or the active attempt has an unregistered capture or an unresolved interrupted invocation
+- **THEN** resume and the handoff identify the outstanding invocation, the observable outcome and whether to wait, recover or account for the stopped worker
+- **AND** a settled failed handoff stays visible alongside the guidance for reviewed work
+
+#### Scenario: Inspect a pending Verifier review
+
+- **WHEN** a newer Verifier invocation is awaiting a return or reconciliation for the current integrated candidate
+- **THEN** resume and the handoff identify the invocation and its available recovery step and withhold completion guidance based on the earlier review
+- **AND** this guidance persists after a Coordinator takeover until the newer invocation is reconciled
+
 #### Scenario: Reject the removed option
 
 - **WHEN** the caller supplies `--next` to checkpoint, including alongside another valid change
@@ -302,35 +317,44 @@ control flow or approval. Inspection with resume SHALL preserve the authoritativ
 
 ### Requirement: Use explicit commands for lifecycle decisions
 
-The Coordinator SHALL be able to integrate, repair and cancel with separate
-commands. Each SHALL operate under the existing checkout lock and Coordinator
-identity rules, record meaningful history automatically, derive
-current guidance and retain the applicable tracing and evidence safeguards.
-Only `cancel` SHALL accept an optional positional explanation. `repair` SHALL
-accept an optional assignment file. The CLI SHALL
-reject obsolete flags and commands without aliases.
+The Coordinator SHALL use separate `integrate`, `repair` and `cancel` commands.
+Each SHALL enforce checkout locking and Coordinator identity, automatically
+record meaningful history, derive guidance and retain tracing and evidence
+safeguards. Before initial integration, any Builder capable of changing the
+candidate SHALL stop and its invocation SHALL settle. Only `cancel` SHALL
+accept a positional explanation and only `repair` an assignment file.
+Obsolete flags and commands SHALL be rejected.
 
 #### Scenario: Reject obsolete explanations before changing a run
 
-- **WHEN** the Coordinator supplies `--reason` to `integrate`, `repair` or `cancel`, a positional explanation to `integrate`, or obsolete `--assignment` to `repair`
+- **WHEN** the Coordinator supplies `--report` or `--session-id` to `integrate`, `--reason` to `integrate`, `repair` or `cancel`, a positional explanation to `integrate`, or obsolete `--assignment` to `repair`
 - **THEN** the CLI reports a usage error without changing the run or executing checks
 
 #### Scenario: Integrate and verify the current implementation
 
-- **WHEN** the Coordinator runs `integrate [--report FILE] [--session-id ID]` on reviewed, committed work
-- **THEN** integration optionally records a native Builder return, pins the clean candidate, enters verifying and executes the required checks
+- **WHEN** the Coordinator runs `integrate` on reviewed, committed work with no unresolved Builder invocation
+- **THEN** Factory pins the clean candidate, enters verifying and executes the required checks
+- **AND** the reviewed work may have been produced directly by the Coordinator
 - **AND** the result identifies the candidate, check outcomes and next action without committing files or automatically dispatching a Verifier
+- **AND** a registered Builder report is optional
+
+#### Scenario: Integrate after a failed Builder handoff
+
+- **GIVEN** the Builder has stopped and its terminal failure or abandonment is recorded
+- **WHEN** the Coordinator reviews and commits the candidate and runs `integrate`
+- **THEN** the failed or missing Builder report does not prevent initial integration
+- **AND** the integration and handoff preserve the failure and its invocation reference
+- **AND** required checks and a fresh qualified Verifier report still govern completion
 
 #### Scenario: Verify a previously integrated candidate
 
-- **WHEN** a clean candidate already exists or the Builder report is already recorded
-- **THEN** no new commit or duplicate report is needed to integrate
-- **AND** recording a Builder return alone never declares readiness
+- **WHEN** the Coordinator retries integration on the current clean verification pin
+- **THEN** Factory retries only outstanding required checks without requiring a new Builder invocation, commit or report
 
 #### Scenario: Integration cannot proceed
 
-- **WHEN** the candidate is dirty, the saved agreement is altered, a required safeguard fails or supplied Builder evidence is invalid
-- **THEN** initial integration cannot partially adopt a candidate or grant acceptance
+- **WHEN** a Builder can still affect the candidate, its invocation needs recovery or abandonment, the candidate is dirty, the saved agreement is altered or another required safeguard fails
+- **THEN** initial integration leaves the candidate unpinned, executes no required checks and identifies the blocker
 
 #### Scenario: Repair the same assignment
 

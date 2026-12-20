@@ -82,7 +82,7 @@ The factory SHALL preserve existing LangSmith opt-ins, publication destinations,
 
 - **WHEN** a caller supplies `--publish-session` or `--nest-dispatch` even with a valid saved capture
 - **THEN** the CLI refuses before dispatch, capture, receipt mutation or publication
-- **AND** `dispatch` exposes only `--role` and `--brief` as task options with no replacement manual retry command
+- **AND** the task options remain `--role` and `--brief`, and `--recover` and `--abandon` settle local worker records without requesting publication, nesting or other tracing retries
 
 #### Scenario: Publish saved metadata without CLI destination arguments
 
