@@ -242,7 +242,7 @@ def spawn_outcome(output):
     return None
 
 
-def inspect_rollout(path, probe_marker, probe):
+def inspect_rollout(path, probe_marker, probe, *, dispatch=False):
     result = {"session_id": None, "parent_session_id": None, "agent_path": None,
               "role": None, "runtime": None,
               "applied": [], "usage": None, "completed": False, "probe_passed": False,
@@ -256,6 +256,7 @@ def inspect_rollout(path, probe_marker, probe):
     spawn_results = {}
     probe_events = defaultdict(list)
     metadata_seen = False
+    turns, current, latest_settings = [], None, None
     for index, line in enumerate(path.read_bytes().splitlines()):
         try:
             event = json.loads(line)
@@ -285,14 +286,38 @@ def inspect_rollout(path, probe_marker, probe):
             settings = {"model": body.get("model"), "effort": body.get("effort")}
             if settings not in result["applied"]:
                 result["applied"].append(settings)
+            if dispatch:
+                latest_settings = settings
+                if current:
+                    current["applied"] = settings
         elif kind == "event_msg":
             event_type = body.get("type")
             turn_id = body.get("turn_id")
             if event_type in ("task_started", "turn_started") and isinstance(turn_id, str) and turn_id:
                 work = True
                 open_turns.add(turn_id)
+                if dispatch:
+                    if current is not None:
+                        result["parse_error"] = True
+                    current = {"turn_id": turn_id, "applied": latest_settings, "calls": defaultdict(list),
+                               "invocation_id": None, "role": None}
+                    latest_settings = None
+            elif dispatch and current and event_type == "user_message":
+                text = body.get("message", "")
+                if isinstance(text, str):
+                    ids = re.findall(r"^Current invocation ID: ([0-9a-f-]+)$", text, re.M)
+                    roles = re.findall(r"^Factory role: (builder|verifier|observer)$", text, re.M)
+                    if len(ids) == len(roles) == 1 and session_id(ids[0]) == ids[0]:
+                        current.update(invocation_id=ids[0], role=roles[0])
             elif event_type in ("task_complete", "turn_complete", "turn_aborted") and isinstance(turn_id, str):
                 open_turns.discard(turn_id)
+                if dispatch and current and current["turn_id"] == turn_id:
+                    calls = current.pop("calls")
+                    current.update(completed=event_type != "turn_aborted",
+                                   public_check_request=probe_request(calls, probe_marker, probe)
+                                   if probe_marker else None)
+                    turns.append(current)
+                    current, latest_settings = None, None
             elif event_type == "token_count" and isinstance(body.get("info"), dict):
                 usage = token_usage(body["info"].get("total_token_usage"))
                 if usage is not None:
@@ -306,6 +331,8 @@ def inspect_rollout(path, probe_marker, probe):
                 continue
             if probe_marker and event_type in TOOL_CALLS + TOOL_OUTPUTS:
                 probe_events[call].append((index, body))
+                if dispatch and current:
+                    current["calls"][call].append((index, body))
             if event_type in TOOL_CALLS and body.get("name") == "spawn_agent":
                 spawn_calls.add(call)
             elif event_type in TOOL_OUTPUTS and call in spawn_calls:
@@ -320,6 +347,8 @@ def inspect_rollout(path, probe_marker, probe):
     if request := probe_request(probe_events, probe_marker, probe):
         result.update(probe_passed=True, public_check_request=request)
     result["completed"] = work and not open_turns
+    if dispatch:
+        result["turns"] = turns
     return result
 
 
@@ -346,16 +375,18 @@ def collect_runtime(root, folder, metadata, settings, mode, process, *, factory_
     evidence = folder / "runtime-records"
     evidence.mkdir()
     marker = runtime_probe_marker(metadata, mode, factory_revision)
+    shared = metadata.get("worker_route") == "dispatch"
     for region in ("sessions", "archived_sessions"):
         for path in sorted((private_home / region).rglob("*.jsonl")):
             if path.is_symlink() or not path.is_file():
                 continue
             saved = evidence / f"{len(records):03d}.jsonl"
             shutil.copyfile(path, saved)
-            record = inspect_rollout(saved, marker, root / "test-command" / "probe.py")
+            record = inspect_rollout(saved, marker, root / "test-command" / "probe.py", dispatch=shared)
             records.append(record | {"rollout": str(saved.relative_to(folder)),
                                      "sha256": sha256(saved.read_bytes())})
-    return summarize_runtime(records, metadata, settings, mode, process)
+    return summarize_runtime(records, metadata, settings, mode, process,
+                             dispatches=dispatch_records(folder) if shared else None)
 
 
 def verify_runtime_records(folder, saved, metadata, settings, mode, process, attempt_root, factory_revision):
@@ -364,10 +395,12 @@ def verify_runtime_records(folder, saved, metadata, settings, mode, process, att
             f"{mode} runtime preflight is missing its saved rollouts.")
     probe = Path(attempt_root) / "test-command" / "probe.py"
     marker = runtime_probe_marker(metadata, mode, factory_revision)
-    records = [inspect_rollout(path, marker, probe)
+    shared = metadata.get("worker_route") == "dispatch"
+    records = [inspect_rollout(path, marker, probe, dispatch=shared)
                | {"rollout": str(path.relative_to(folder)), "sha256": sha256(path.read_bytes())}
                for path in paths]
-    observed = summarize_runtime(records, metadata, settings, mode, process)
+    observed = summarize_runtime(records, metadata, settings, mode, process,
+                                 dispatches=dispatch_records(folder) if shared else None)
     require(observed == saved and evidence_ready(observed, mode),
             f"{mode} runtime rollouts do not establish linked sessions, settings, usage and isolated probes.")
     return observed
@@ -387,7 +420,7 @@ def linked_children(record, children):
     return len(linked) == record["expected_children"] and linked <= ids
 
 
-def summarize_runtime(records, metadata, settings, mode, process):
+def summarize_runtime(records, metadata, settings, mode, process, *, dispatches=None):
     root_id = session_id(metadata.get("session_id"))
     ids = [record["session_id"] for record in records]
     known = set(ids)
@@ -408,6 +441,9 @@ def summarize_runtime(records, metadata, settings, mode, process):
         and linked_children(record, children.get(record["session_id"], ()))
         for record in records
     )
+    worker_turns = []
+    if dispatches is not None:
+        worker_turns, inventory = shared_inventory(records, dispatches, root_id, settings)
     complete_process = type(process.get("exit_code")) is int and process["exit_code"] == 0 and not any(
         process.get(key) for key in ("timed_out", "interrupted", "error")
     )
@@ -417,6 +453,9 @@ def summarize_runtime(records, metadata, settings, mode, process):
         inventory = False
     matched, mismatch = True, False
     version = settings["runtime"].removeprefix("codex-cli ")
+    if any(turn["applied"] and any(value is not None and value != settings[key]
+                                  for key, value in turn["applied"].items()) for turn in worker_turns):
+        mismatch = True
     for record in records:
         if record["runtime"] not in (version, settings["runtime"]) or not record["applied"]:
             matched = False
@@ -453,6 +492,7 @@ def summarize_runtime(records, metadata, settings, mode, process):
     if (reported := metadata.get("whole_attempt_cost")) and isinstance(reported, dict):
         cost = reported
     return {
+        **({"worker_invocations": worker_turns, "worker_route": "dispatch"} if dispatches is not None else {}),
         "match_status": match_status, "inventory_complete": inventory, "sessions": records,
         "root_session_id": root_id, "requested": {key: settings[key] for key in ("model", "effort")},
         "runtime": metadata.get("runtime"), "usage": counts,
@@ -462,12 +502,140 @@ def summarize_runtime(records, metadata, settings, mode, process):
     }
 
 
+def saved_bytes(root, relative):
+    """Read an exact attempt artifact without following links out of the capture."""
+    path = Path(relative)
+    if path.is_absolute() or ".." in path.parts:
+        return None
+    for part in path.parts:
+        root = root / part
+        if root.is_symlink():
+            return None
+    return root.read_bytes() if root.is_file() else None
+
+
+def dispatch_records(folder):
+    """Find captured invocation and report identities independently of the solver's claim."""
+    records = []
+    root = folder / "factory-runs"
+    if root.is_symlink() or not root.is_dir():
+        return records
+    for directory in sorted(root.iterdir()):
+        try:
+            saved = saved_bytes(root, f"{directory.name}/run.json")
+            if saved is None:
+                continue
+            state = json.loads(saved)
+            for item in state["invocations"]:
+                identity, role = item["id"], item["role"]
+                if session_id(identity) != identity or role not in NATIVE_ROLES:
+                    continue
+                relative = f"artifacts/{role}-{identity}"
+                settlement = item.get("settlement", {})
+                raw = saved_bytes(directory, f"{relative}/invocation.json")
+                capture = json.loads(raw) if raw else {}
+                report = saved_bytes(directory, f"{relative}/report.json")
+                saved_hash = (settlement.get("report") or {}).get("sha256")
+                report_entry = next((r for r in state["reports"] if
+                                     r["id"] == settlement.get("report_id")), {})
+                registered = (report_entry.get("path") == f"{relative}/report.json"
+                              and report_entry.get("invocation_id") == identity
+                              and report_entry.get("sha256") == saved_hash
+                              and report is not None and sha256(report) == saved_hash)
+                trusted = bool(raw and capture.get("finished_at") and capture.get("dispatch_id") == identity
+                               and capture.get("worker_role") == role and capture.get("run_id") == directory.name
+                               and capture.get("requested", {}).get("runtime") == "codex"
+                               and settlement.get("capture", {}).get("sha256") == sha256(raw))
+                records.append({"invocation_id": identity, "role": role,
+                                "session_id": session_id(capture.get("session_id")),
+                                "resumed": capture.get("resumed"), "trusted_capture": trusted,
+                                "capture_sha256": sha256(raw) if raw else None,
+                                "report_present": report is not None, "report_intact": registered,
+                                "settlement": settlement.get("outcome", "unresolved"),
+                                "return_problem": settlement.get("return_problem"),
+                                "recovered": any(event.get("event") == "dispatch-recovered"
+                                                 and identity in event.get("reason", "") for event in state["history"])})
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            continue
+    return records
+
+
+def report_handoff(folder, route):
+    if route == "dispatch":
+        return {"route": route, "invocations": dispatch_records(folder)}
+    reports = []
+    root = folder / "factory-runs"
+    if root.is_dir() and not root.is_symlink():
+        for directory in sorted(root.iterdir()):
+            try:
+                state = json.loads(saved_bytes(root, f"{directory.name}/run.json") or b"{}")
+                for report in state.get("reports", []):
+                    data = saved_bytes(directory, report["path"])
+                    producer = state["sessions"][report["session_index"]]
+                    reports.append({"kind": report["kind"], "path": report["path"], "sha256": report["sha256"],
+                                    "intact": data is not None and sha256(data) == report["sha256"],
+                                    "producer": producer.get("session_id", "unknown"),
+                                    "original_return_fidelity": "unknown"})
+            except (OSError, KeyError, IndexError, TypeError, ValueError):
+                continue
+    return {"route": route, "registered_reports": reports}
+
+
+def shared_inventory(records, dispatches, root_id, settings):
+    """Match every child CLI turn to its capture and require complete independent observations."""
+    ids = [record["session_id"] for record in records]
+    by_invocation = {row["invocation_id"]: row for row in dispatches}
+    seen = set()
+    turns = []
+    valid = bool(root_id and root_id in ids and None not in ids and len(set(ids)) == len(ids))
+    for record in records:
+        if (record["parse_error"] or record["parent_session_id"] is not None
+                or record["expected_children"] or record["unresolved_spawn_calls"]):
+            valid = False
+        if record["session_id"] == root_id:
+            continue
+        if not record["turns"]:
+            valid = False
+        for index, turn in enumerate(record["turns"]):
+            identity = turn["invocation_id"]
+            invocation = by_invocation.get(identity, {})
+            if (identity in seen or not invocation.get("trusted_capture")
+                    or invocation.get("session_id") != record["session_id"]
+                    or invocation.get("role") != turn["role"]
+                    or invocation.get("resumed") is not (index > 0)
+                    or not turn["completed"]
+                    or turn["applied"] != {key: settings[key] for key in ("model", "effort")}):
+                valid = False
+            seen.add(identity)
+            turns.append(turn | {"session_id": record["session_id"],
+                                 "report_intact": invocation.get("report_intact", False)})
+    return turns, valid and seen == set(by_invocation)
+
+
+def probe_requests(evidence):
+    sessions = evidence["sessions"]
+    if evidence.get("worker_route") == "dispatch":
+        return ([record["public_check_request"] for record in sessions
+                 if record["session_id"] == evidence["root_session_id"]]
+                + [turn["public_check_request"] for turn in evidence["worker_invocations"]])
+    return [record["public_check_request"] for record in sessions]
+
+
 def evidence_ready(evidence, mode):
     sessions = evidence["sessions"]
-    requests = {record["public_check_request"] for record in sessions}
+    requests = probe_requests(evidence)
     if (evidence["match_status"] != "matched" or not evidence["inventory_complete"]
             or evidence["usage_coverage"] != "whole_attempt" or None in requests
-            or len(requests) != len(sessions) or not all(record["probe_passed"] for record in sessions)):
+            or len(set(requests)) != len(requests)):
+        return False
+    if evidence.get("worker_route") == "dispatch":
+        turns = evidence["worker_invocations"]
+        builders = [turn["session_id"] for turn in turns if turn["role"] == "builder"]
+        return (len(requests) == 5 and Counter(turn["role"] for turn in turns) ==
+                {"builder": 2, "verifier": 1, "observer": 1}
+                and len(set(builders)) == 1 and len(sessions) == 4
+                and all(turn["report_intact"] for turn in turns))
+    if not all(record["probe_passed"] for record in sessions):
         return False
     if mode == "standalone":
         return len(sessions) == 1

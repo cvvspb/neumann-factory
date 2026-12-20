@@ -17,12 +17,15 @@ prompt = sys.stdin.buffer.read()
 run_prefix = b"Run and evidence: "
 run_path, = (line.removeprefix(run_prefix) for line in prompt.splitlines() if line.startswith(run_prefix))
 run_id = Path(run_path.decode()).parent.name
-review_id = next((line.removeprefix(b"Current review ID: ").decode()
-                  for line in prompt.splitlines() if line.startswith(b"Current review ID: ")), None)
-builder_id = next((line.removeprefix(b"Current Builder return ID: ").decode()
-                   for line in prompt.splitlines() if line.startswith(b"Current Builder return ID: ")), None)
-dispatch_id = review_id or builder_id
-capture = Path(".agent/runs") / run_id / "artifacts" / ("claude-" + (dispatch_id or session))
+def opening(field):
+    return next(line.removeprefix(field).decode() for line in prompt.splitlines() if line.startswith(field))
+
+
+dispatch_id = opening(b"Current invocation ID: ")
+capture = Path(opening(b"Assigned report path: ")).parent
+role = opening(b"Factory role: ")
+builder_id = dispatch_id if role == "builder" else None
+review_id = dispatch_id if role == "verifier" else None
 dispatch, = map(json.loads, (capture / "events.jsonl").read_text().splitlines())
 assert dispatch["event"] == "worker_dispatched" and dispatch["claude_session_id"] == session
 assert dispatch["run_id"] == run_id
@@ -32,7 +35,11 @@ if dispatch_id:
     assert dispatch["resumed"] == resumed
     session_record = Path(os.environ["HOME"]) / ("fixture-claude-" + session)
     if resumed and (not session_record.exists() or os.environ.get("FACTORY_FIXTURE_UNAVAILABLE")):
-        sys.stderr.write(f"No conversation found with session ID: {session}\n")
+        message = f"No conversation found with session ID: {session}"
+        sys.stderr.write(message + "\n")
+        print(json.dumps({"type": "result", "subtype": "error_during_execution", "session_id": session,
+                          "is_error": True, "num_turns": 0, "errors": [message],
+                          "startup_failure_reason": "resume_target_not_found"}))
         sys.exit(1)
     if not resumed:
         session_record.touch(exist_ok=False)
@@ -107,25 +114,32 @@ activity("user", {"type": "tool_result", "tool_use_id": "call_fixture",
                   "content": "PRIVATE_FIXTURE_FILE"},
          tool_use_result={"file": {"content": "PRIVATE_FIXTURE_FILE",
                                     "numLines": 3, "startLine": 2}})
-result = os.environ.get("FACTORY_FIXTURE_RESULT", "PRIVATE_FIXTURE_RESULT")
-if builder_id and "FACTORY_FIXTURE_RESULT" not in os.environ:
-    result = f"Builder return ID: {builder_id}\n{result}"
-if dispatch["worker_role"] == "verifier" and "FACTORY_FIXTURE_RESULT" not in os.environ:
+if role == "builder":
+    report = dict(invocation_id=dispatch_id, summary="PRIVATE_FIXTURE_RESULT", changes=[], checks=[],
+                  requirement_references=["requirements.md"], unresolved_issues=[])
+elif role == "observer":
+    report = dict(invocation_id=dispatch_id, observed_discrepancy="PRIVATE_FIXTURE_RESULT",
+                  evidence_references=[], suspected_cause="", alternative_explanation="",
+                  proposed_bounded_correction="", expected_check="", uncertainty="")
+else:
     state = json.loads(Path(run_path.decode()).read_bytes())
     candidate = state["candidate"]
     latest = {record["check_id"]: record["id"] for record in state["checks"]}
-    result = json.dumps({
+    report = {
         "verdict": os.environ.get("FACTORY_FIXTURE_VERDICT", "pass"),
         "review_id": review_id,
-        "candidate_commit": candidate["commit"] if candidate else state["starting_commit"],
+        "candidate_commit": candidate["commit"],
         "accepted_input_fingerprint": state["accepted_input_fingerprint"],
         "required_check_ids": state["required_check_ids"],
         "evidence_ids": [latest[key] for key in state["required_check_ids"] if key in latest],
         "requirement_references": [state["assignments"][0]["path"]],
         "omissions": [],
         "findings": "PRIVATE_FIXTURE_RESULT",
-    })
-envelope = {"type": "result", "session_id": session, "result": result, "usage": {"input_tokens": 42}}
+    }
+report.update(json.loads(os.environ.get("FACTORY_FIXTURE_REPORT_FIELDS", "{}")))
+if not os.environ.get("FACTORY_FIXTURE_MISSING"):
+    (capture / "report.json").write_text(os.environ.get("FACTORY_FIXTURE_RESULT", json.dumps(report)))
+envelope = {"type": "result", "session_id": session, "result": "Fixture done.", "usage": {"input_tokens": 42}}
 print(json.dumps(envelope))
 if os.environ.get("FACTORY_FIXTURE_DUPLICATE_RESULT"):
     print(json.dumps(envelope))

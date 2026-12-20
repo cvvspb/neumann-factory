@@ -578,10 +578,8 @@ else:
             assert home == Path(option("--output-last-message")).parent / "private-runtime"
             assert Path.home() == home.parent / "scratch"
             assert (home / "auth.json").read_bytes() == b"fixture sign-in"
-            for role in ("builder", "verifier", "observer"):
-                config = home / (role + ".toml")
-                assert "agents." + role + ".config_file=" + json.dumps(str(config)) in sys.argv
-                assert config.read_text() == 'model = "fixture-model"\\nmodel_reasoning_effort = "xhigh"\\n'
+            assert 'agents.enabled=false' in sys.argv
+            assert not list(home.glob("*.toml"))
             brief = sys.stdin.read()
             result = Path(option("--output-last-message"))
             transport = result.parent / "test-command"
@@ -597,14 +595,13 @@ else:
                 poll = 'text(await tools.write_stdin({session_id:ID,chars:"",yield_time_ms:5000}));'
                 assert poll in assignment.splitlines()
                 assert "Repeat empty polls in separate calls until the raw shell result contains an exit code." in assignment
-                assert coordinator.index("wait for the raw terminal result before launching any workers") < coordinator.index(
-                    "native spawn_agent tool in separate calls"
-                )
-                assert "agent_type builder, verifier, observer" in coordinator
-                assert "only the text between the probe assignment markers, verbatim" in coordinator
-                assert "spawn_agent" not in assignment
+                assert coordinator.index("wait for the terminal shell result") < coordinator.index("dispatch --brief")
+                assert coordinator.count("dispatch --brief") == 3
+                assert "dispatch --role observer --brief" in coordinator
+                assert "spawn_agent" not in brief
+                assert (transport / "worker-probe.md").is_file()
             else:
-                assert "configured native agent_type" in brief
+                assert "helper's dispatch for workers" in brief
                 assert "--overrides " + json.dumps(str(transport / "overrides.json")) in brief
                 assert "--role-settings" not in brief
                 assert "--role-overrides" not in brief and "--coordinator-selection" not in brief

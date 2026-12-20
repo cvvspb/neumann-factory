@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coordinate Neumann Factory runs, dispatch Claude Code workers and record evidence."""
+"""Coordinate Neumann Factory runs, dispatch workers and record evidence."""
 import argparse
 import json
 import os
@@ -25,11 +25,15 @@ from neumann_factory.run import Run, dispatch_session, lock_checkout, lookup_rol
 
 
 def add_dispatch_arguments(parser):
-    parser.add_argument("--role", choices=RUN_ROLES,
+    parser.add_argument("--role", choices=REPORT_ROLES,
                         help="Pinned delivery role (default: builder in building, verifier in verifying). "
                              "Explicit builder or verifier starts a fresh conversation.")
     parser.add_argument("--brief", type=Path, dest="brief_path", metavar="FILE",
                         help="Add a focused task within the saved agreement")
+
+    operations = parser.add_mutually_exclusive_group()
+    operations.add_argument("--recover", metavar="ID", help="Reconcile a finished invocation.")
+    operations.add_argument("--abandon", metavar="ID", help="Confirm a stopped invocation has been accounted for.")
 
 
 def add_feedback_arguments(subparsers):
@@ -69,15 +73,9 @@ def parser():
     begin.add_argument("--overrides", type=Path, metavar="FILE",
                        help="Caller role overrides JSON, as for roles.")
     add_dispatch_arguments(sub.add_parser("dispatch", allow_abbrev=False,
-                                          help="Dispatch a Claude Code worker."))
-    report = sub.add_parser("report", allow_abbrev=False, help="Record a worker return with available identity.")
-    report.add_argument("role", choices=REPORT_ROLES)
-    report.add_argument("file", type=Path, metavar="FILE")
-    report.add_argument("--session-id", metavar="ID")
-    integrate = sub.add_parser("integrate", allow_abbrev=False,
-                               help="Pin the reviewed clean commit and capture required checks.")
-    integrate.add_argument("--report", type=Path, metavar="FILE")
-    integrate.add_argument("--session-id", metavar="ID")
+                                          help="Launch or reconcile a Factory worker."))
+    sub.add_parser("integrate", allow_abbrev=False,
+                   help="Pin the reviewed clean commit and capture required checks.")
     repair = sub.add_parser("repair", allow_abbrev=False, help="Start another Builder attempt.")
     repair.add_argument("assignment", nargs="?", type=Path, metavar="FILE",
                         help="Use a materially revised brief within the original agreement.")
@@ -105,10 +103,8 @@ def execute_record_command(args, root):
         with run.observe_updates() as receipt:
             if args.command == "resume":
                 result = run.takeover()
-            elif args.command == "report":
-                result = run.report(args.role, args.file, args.session_id)
             elif args.command == "integrate":
-                result = run.integrate(args.report, args.session_id)
+                result = run.integrate()
             elif args.command == "repair":
                 result = run.repair(assignment=args.assignment)
             elif args.command == "cancel":
@@ -131,8 +127,11 @@ def execute_record_command(args, root):
 def main():
     cli = parser()
     args = cli.parse_args()
-    if args.command == "integrate" and args.session_id is not None and args.report is None:
-        cli.error("integrate --session-id requires --report")
+    if args.command == "dispatch" and (args.recover is not None or args.abandon is not None):
+        if args.role is not None or args.brief_path is not None:
+            cli.error("dispatch --recover and --abandon cannot be combined with launch options")
+        if not (args.recover or args.abandon):
+            cli.error("dispatch recovery and abandonment require a nonempty invocation ID")
     try:
         if args.command == "feedback":
             from neumann_factory import feedback_hosts

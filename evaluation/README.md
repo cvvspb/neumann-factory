@@ -162,27 +162,37 @@ the same raw `overrides.json` used for lookup and passes it to
 `start ASSIGNMENT --overrides FILE`. Both lookup and startup use
 the attempt's scratch directory as `HOME`, so your personal Factory role
 defaults stay out of the evaluation. Codex still uses your sign-in.
-With the streamlined delivery CLI, integration captures the configured public
-check. The Coordinator obtains a new native verdict against those evidence
-IDs and records the return before completion. When the pinned helper exposes
-a review ID, the native Verifier echoes it in the verdict. The Coordinator
-continues a usable same-run Verifier on repairs according to the pinned
-workflow. The Coordinator also follows the pinned Builder session policy and
-supplies the current Builder return ID when available. The runtime preflight
-checks fresh worker isolation and Builder repair settings. Temporary simulated
-Claude fixtures exercise continuation and fallback for both roles without
-model calls. The evaluation driver still
-validates observed runtime settings separately from the saved choices.
-Use the matching driver when evaluating an older Factory interface.
+The driver uses the worker route of the exported Factory revision. Current
+Factory delivery dispatches through the installed Codex CLI. Runtime preflight
+links four worker turns to exact invocation IDs and private Codex rollouts.
+Two Builder turns share a conversation. The Verifier and Observer use
+separate conversations. The Coordinator and four worker turns each need
+their own successful public relay receipt. The historical revision retains
+its native Codex route and its own preflight.
+
+The Django 11400 dispatch cutover pairs the native baseline
+`740742755ec69a6d1bb3ee5b7986a2594e794dfd` with the shared dispatcher using
+`gpt-5.6-luna` at medium effort and the same qualified CLI version. Prepare
+a freeze and runtime preflight for each revision. Use the normal compare
+command with `--factory-only`, the baseline and then the candidate
+`--factory-revision`, the candidate's `--suite` and `--runtime-preflight`,
+and the baseline's `--baseline-suite` and `--baseline-runtime-preflight`.
+The cutover runs the Django 11400 case. Attempt records keep worker
+report registration, integrity and recovery separate from the grade.
+Record any gaps in original native report fidelity as unknown.
+
+The subprocess fixtures exercise worker and evaluator handling with simulated
+CLI output. Actual CLI qualification needs separate captures of fresh launch,
+continuation and an interrupted registration recovered by invocation ID.
 
 `NEUMANN_EVAL_MODEL` and `NEUMANN_EVAL_EFFORT` set the standalone selection
 and can also set the Factory Coordinator fields.
 `NEUMANN_EVAL_ROLE_OVERRIDES_FILE` accepts any supported role overrides, with
 the bundled driver's existing sandbox limited to Codex delivery roles. Set
 the Verifier to Codex explicitly when using a revision that ships a Claude
-Code default. The isolated driver uses native Codex for worker sessions. A
-Claude Code worker outside the driver uses `dispatch` on
-Factory revisions that support the command. If a Factory revision predates role
+Code default. The isolated driver keeps worker execution within the Codex
+attempt. Factory workers outside this evaluator use either installed CLI as
+selected by the saved role. If a Factory revision predates role
 settings, unset the override-file variable to use its historical launch route.
 
 Repeat `--case` with case IDs or manifest paths in the order you want them

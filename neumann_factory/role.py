@@ -8,7 +8,6 @@ from .common import Refused, digest, local, require
 RUN_ROLES = ("designer", "coordinator", "builder", "verifier", "observer")
 REPORT_ROLES = ("builder", "verifier", "observer")
 REVIEW_ROLES = {"verifier", "observer"}
-CONTINUING_ROLES = {"builder", "verifier"}
 ROLE_DEFAULTS = {
     role: {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
     for role in ("designer", "coordinator", "builder", "observer", "explorer", "architect")
@@ -133,12 +132,8 @@ def select_worker(state, requested_role):
     """Select a named delivery role and use the run's saved settings."""
     phase = state["phase"]
     role_name = requested_role or {"building": "builder", "verifying": "verifier"}.get(phase)
-    require(role_name in RUN_ROLES, f"Select a named Factory role with --role in the {phase} phase.")
-    role_settings = state.get("role_settings", {}).get(role_name)
-    if role_settings:
-        require(role_settings["runtime"] == "claude-code",
-                f"{role_name}: saved runtime is {role_settings['runtime']}; launch the saved selection in that runtime.")
-    return role_name, role_settings
+    require(role_name in REPORT_ROLES, f"Select a worker role with --role in the {phase} phase.")
+    return role_name, state["role_settings"][role_name]
 
 
 def read_instructions(run, state, role):

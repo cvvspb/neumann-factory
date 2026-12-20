@@ -81,63 +81,32 @@ use `resume` against the actual checkout and resolve mismatches before any
 dispatch, including the first Builder dispatch. Confirm unfinished workers have
 stopped and investigate their effects before retrying integration or cancelling.
 
-Read each role's saved runtime, model and effort from `run.json` before dispatch.
-For Codex, apply the selection using the host's per-session controls or the
-native CLI. Use [Claude Code dispatch](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker)
-only in trusted projects. Unattended startup can run project and user hooks
-without a trust prompt, even with Factory tracing off. Run
-`python3 "$FACTORY/neumann-factory" dispatch` in the
-feature worktree. From elsewhere, put `--project "$PROJECT"` before `dispatch`.
-Dispatch uses the pinned role and applies its saved model and effort. Any
-configured tracing runs automatically and is separate from delivery evidence.
-Omit `--role` to select Builder in building or Verifier in verifying and
-continue an eligible conversation for that role.
-The helper records the current unambiguous Coordinator thread and any
-available active turn automatically.
-Use `dispatch --brief FILE` to provide focused repair feedback or a review
-brief with the usual session policy. Use `dispatch --role builder` or
-`dispatch --role verifier` to request a fresh conversation with the saved
-settings when direction changes, context is unreliable, findings conflict
-or misunderstandings repeat. Account for any outstanding worker first. Dispatch
-supplies a local Git diff to Verifier and Observer. The runtime controls
-tool availability and permissions for every session. Use available tools for
-the agreed lifecycle and integration steps. If required access is unavailable,
-record the limitation and continue independent work.
-Dispatch records its invocation, observations and validated return automatically.
+Use [worker dispatch](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime)
+for Builder, Verifier and advisory Observer. Run
+`python3 "$FACTORY/neumann-factory" dispatch` in the feature worktree.
+From elsewhere, put `--project "$PROJECT"` before `dispatch`. Factory applies
+the saved runtime, model and effort, builds the pinned opening and registers
+the worker's `report.json` in its invocation directory. The runtime controls
+tools and permissions. Unattended Claude Code startup can run project and user
+hooks. Before sending material to Claude Code, confirm the consent described
+above covers the actual recipient and material.
 
-Plain `resume` is read-only for saved run state and regenerates the handoff. With
-unchanged request context it returns the same native Builder or Verifier ID.
-Before replacing an outstanding native request whose report has yet to be
-registered, account for outstanding workers, confirm the displaced turn has
-ended, inspect any work it left and preserve the original request and evidence.
-Run `resume --takeover` before launching the replacement, even in the same
-Coordinator session. Give the replacement the fresh `builder_return_id` or
-`verifier_review_id` and the current assignment or review context. Reject any
-delayed response bearing the retired ID.
+Default dispatch selects Builder in building or Verifier after required checks
+pass. It continues a usable conversation. Use `--brief FILE` for focused repair
+feedback or a review brief. Explicit `--role builder` and `--role verifier`
+start fresh conversations. Use `--role observer` for a fresh advisory
+investigation. A runtime mismatch or launch failure stays with its invocation.
+Retry the saved selection when available. To change the selection, account
+for outstanding workers, cancel and start a linked run with the replacement
+settings. Obtain the user's scope decision if the repair budget is exhausted.
 
-For native workers, submit the original return with `report ROLE FILE` and
-include `--session-id ID` when available. Use the producing worker's identity.
-If the native host reports a mismatch, preserve its evidence and obtain a
-fresh return using the saved settings before submitting it. Preserve the role,
-setting and diagnostic if a launch fails. Retry saved settings when available.
-To change settings, account for surviving workers, end the old run with `cancel` and
-include its ID and the reason for replacement in the new run's assignment.
-Resolve the replacement choices with `roles coordinator` and
-pass any original caller overrides to `start ASSIGNMENT --overrides FILE`.
-If the old run exhausted its repair budget, obtain the user's scope decision
-before proceeding.
+Use `resume` to inspect outstanding invocations. Recover a trustworthy terminal
+capture with `dispatch --recover ID`. If there is no trustworthy outcome,
+confirm the worker has stopped, review its effects and run
+`dispatch --abandon ID`. Takeover changes Coordinator ownership and preserves
+unresolved invocations for reconciliation. An earlier Verifier pass stays
+ineligible once a newer review has been reserved.
 
-Start the first Builder with the run's saved settings. Normally continue that
-conversation on repairs and revised assignments when the host can address it
-reliably and its prior turn has ended. Account for outstanding work before you
-resume or replace it. For native Builders, use the host's turn identity to
-collect the requested return and discard delayed returns from displaced turns.
-Use a fresh Builder if the prior outcome is uncertain, continuation is
-unavailable or a new conversation would serve the assignment better.
-Give each native Builder the pinned role, saved original agreement, current
-assignment, relevant sources and repair findings. Have it inspect the checkout
-before editing. For a native return, supply the current `builder_return_id`
-from `resume` with the task and import the original response bearing that ID.
 To add a skill for this task, give its path, the role and reason for reading it,
 and say if a procedure is mandatory. Use
 the shared Factory installation or name a skill in the target project. Carry
@@ -145,8 +114,9 @@ decisions and references into handoffs. Keep skill bodies and previous roles'
 prompts out of briefs, and let later assignments start from their own defaults.
 Review the work and commit only authorised changes. During building, run
 development diagnostics directly. Use `integrate` to pin the clean reviewed
-commit and capture every configured check. Optionally include the native Builder
-claim with `--report FILE [--session-id ID]`. Inspect failures or interruptions
+commit and capture every configured check. Settle any outstanding Builder first.
+Integration can adopt reviewed work with a failed Builder handoff or work
+produced by the Coordinator. Inspect failures or interruptions
 and retry with `integrate` on the same clean pin. It retries failed and missing
 checks, retains eligible passes and clears approval if a new check runs.
 Once the current required results qualify, obtain a new Verifier verdict.
@@ -154,28 +124,18 @@ Give each review the saved original agreement, authoritative requirements and
 references to the current candidate and captured evidence. Reconcile changes
 to referenced requirements against the agreement.
 
-Open the first Verifier separately from the Builder. In the initial brief,
-supply the pinned Verifier role and references to the pre-change baseline and
-review diff. Omit Builder conclusions, solution summaries,
-inline implementation diffs and implementation tests. Have the Verifier derive
-scenarios from the agreement and baseline before inspecting implementation
-material. For Claude Code, supply the opening with `dispatch --brief FILE`,
-which already supplies a `review.diff` reference.
+Start the first Verifier independently of the Builder. For a focused initial
+brief, cite the pre-change baseline, accepted requirements, pinned candidate
+and captures. Keep Builder conclusions, solution summaries, inline diffs and
+implementation tests out of the opening. Factory provides the review ID and
+paths to the current evidence and local diff. The Verifier first derives
+scenarios from the agreement and pre-change behaviour.
 
-Continue that same run's Verifier after a repair or revised assignment if the
-host can reliably address the original session and you can confirm that its
-prior turn ended.
-Use a fresh Verifier when the conversation is unavailable, exhausted,
-unreliable, or the prior turn's outcome is unknown. Account for any surviving
-worker and preserve its evidence before starting a new review.
-Before sharing Builder explanations on a follow-up, give the Verifier the
-earlier Verifier findings so it can revisit the scenarios and add applicable
-repair and regression cases.
-For native reviews, take the current `verifier_review_id` from `resume` after
-integration and check capture and include it in the worker's review brief.
-Record the original JSON and available producer identity using
-`report verifier FILE [--session-id ID]`. Use only a Verifier conversation
-opened for this run. Keep the ID with its original request and report.
+Continue the Verifier after a repair or revised assignment when its previous
+turn qualifies for reuse. It gets the current evidence and prior findings
+for scenario reuse. Request a fresh Verifier when the prior context is
+unavailable, exhausted or unreliable. Reconcile any outstanding turn before
+dispatching again. A fresh Verifier follows the initial scenario procedure.
 
 Check each blocker against the accepted requirements and evidence.
 If you disagree, give the Verifier the contrary evidence and request

@@ -23,13 +23,13 @@ diagnostics. If the runtime denies required access, report the limitation and
 continue independent work. Report what you observed so the Coordinator can
 capture the required checks separately.
 
-Begin each delivery return with `Builder return ID: ID` on its own line,
-copying the current ID supplied with the task. Follow with changes, checks
-actually executed, unresolved issues, requirement references and the next
-useful action. Preserve the ID with this turn's original return. Include
-available native session identity in the handoff metadata and mark unavailable
-runtime, model or session details `unknown`.
-The Coordinator records the report as a claim and captures verification evidence
+Write one JSON object at the assigned `report.json` path. Copy the current ID
+to `invocation_id`. Include a `summary` and arrays for `changes`, `checks`
+actually executed with their outcomes, `requirement_references` and
+`unresolved_issues`. Give the Coordinator the next useful action in the
+summary or unresolved issues. Include available session identity and mark
+unavailable runtime, model or session details `unknown`. Factory registers
+this file as a claim. The Coordinator captures verification evidence separately
 during integration.
 
 When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),

@@ -42,8 +42,9 @@ an introduced regression or invalid or missing mandatory evidence.
 Pre-existing defects block only when they prevent the agreed outcome.
 Report other findings as non-blocking.
 
-On a follow-up, reuse the scenarios and preserve the expectations from your
-earlier findings, adding applicable repair and regression cases. Explain any
+On a recheck in the same conversation, reuse the scenarios and preserve the
+expectations from your earlier findings, adding applicable repair and regression
+cases. Explain any
 material revisions to those expectations in `findings` and identify the
 independent evidence that justifies them. Assess the current assignment against
 the accepted requirements. Review the current candidate and captured checks and
@@ -51,7 +52,7 @@ return a new verdict, even when your findings are unchanged. A failing verdict
 can be followed by a passing verdict in the same conversation. Tell the
 Coordinator if the earlier context is unavailable, exhausted or unreliable.
 
-In a Claude Code dispatch, use the supplied `review.diff` reference when you
+Use the supplied `review.diff` reference when you
 reach implementation review. Read project files and ignored evidence at
 their recorded paths. Report any access limitation and continue independent
 work.
@@ -79,9 +80,8 @@ Return JSON with `verdict` (`pass`, `fail`, `inconclusive`),
 Include actual session/runtime/model identity when observable, otherwise unknown.
 List every configured check and cite its latest captured result. A pass
 requires eligible passing evidence for each check and no blocking omissions.
-For a Factory dispatch, put the single JSON object in the final response.
-For a native session, return the original report and available session identity
-together so the Coordinator can record them.
+Write this single JSON object at the assigned `report.json` path. Use the
+final chat response for a short status.
 
 When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),
 continue the user's ordinary request within this role's authority. A separate

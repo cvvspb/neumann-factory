@@ -423,6 +423,67 @@ class ScoredPilotTests(unittest.TestCase):
             json.dumps({"type": kind, "payload": data}) + "\n" for kind, data in entries
         ))
 
+    def test_dispatch_preflight_links_four_turns_to_captures_and_distinct_receipts(self):
+        attempt = self.root / "attempt"
+        folder = self.root / "saved"
+        folder.mkdir()
+        private = attempt / "private-runtime/sessions"
+        probe = attempt / "test-command/probe.py"
+        metadata = {"runtime": self.settings["runtime"], "session_id": str(UUID(int=1)),
+                    "probe_nonce": "a" * 32, "worker_route": "dispatch"}
+        marker = runtime_evidence.runtime_probe_marker(metadata, "factory", FACTORY_REVISION)
+        run = folder / "factory-runs/run"
+        run.mkdir(parents=True)
+        state = {"invocations": [], "reports": [], "history": []}
+        self.write_rollout(private, metadata["session_id"], probe=(probe, marker, "1" * 32))
+        for index, (role, session_number) in enumerate(
+            (("builder", 2), ("builder", 2), ("verifier", 3), ("observer", 4)), start=2
+        ):
+            invocation, session = str(UUID(int=index + 10)), str(UUID(int=session_number))
+            attempt_path = private / f"turn-{index}.jsonl"
+            self.write_rollout(private, session, filename=attempt_path.stem,
+                               probe=(probe, marker, f"{index:032x}"))
+            events = attempt_path.read_text().splitlines()
+            opening = f"Factory role: {role}\nCurrent invocation ID: {invocation}\n"
+            events.insert(3, json.dumps({"type": "event_msg", "payload": {
+                "type": "user_message", "message": opening,
+            }}))
+            if index == 3:
+                original = private / "turn-2.jsonl"
+                original.write_text(original.read_text() + "\n".join(events[1:]) + "\n")
+                attempt_path.unlink()
+            else:
+                attempt_path.write_text("\n".join(events) + "\n")
+            path = f"artifacts/{role}-{invocation}"
+            capture_dir = run / path
+            capture_dir.mkdir(parents=True)
+            capture = capture_dir / "invocation.json"
+            capture.write_text(json.dumps({
+                "dispatch_id": invocation, "worker_role": role, "run_id": "run", "session_id": session,
+                "resumed": index == 3, "finished_at": "recorded", "requested": {"runtime": "codex"},
+            }))
+            report = capture_dir / "report.json"
+            report.write_text("{}")
+            artifact = {"path": f"{path}/report.json", "sha256": grading.sha256(report.read_bytes())}
+            state["invocations"].append({"id": invocation, "role": role, "settlement": {
+                "capture": {"sha256": grading.sha256(capture.read_bytes())}, "report": artifact,
+                "report_id": invocation, "outcome": "registered",
+            }})
+            state["reports"].append({**artifact, "id": invocation, "invocation_id": invocation})
+        (run / "run.json").write_text(json.dumps(state))
+        process = {"exit_code": 0}
+        result = runtime_evidence.collect_runtime(attempt, folder, metadata, self.settings, "factory",
+                                                  process, factory_revision=FACTORY_REVISION)
+        self.assertTrue(runtime_evidence.evidence_ready(result, "factory"))
+        self.assertEqual(result["usage"]["input_tokens"], 80)
+        self.assertEqual(len(set(runtime_evidence.probe_requests(result))), 5)
+        self.assertEqual(runtime_evidence.verify_runtime_records(
+            folder, result, metadata, self.settings, "factory", process, attempt, FACTORY_REVISION), result)
+        report.write_text("altered")
+        with self.assertRaises(resources.EvaluationError):
+            runtime_evidence.verify_runtime_records(
+                folder, result, metadata, self.settings, "factory", process, attempt, FACTORY_REVISION)
+
     def native_call(self, call_id, script):
         return {"type": "custom_tool_call", "call_id": call_id, "name": "exec", "input": script}
 

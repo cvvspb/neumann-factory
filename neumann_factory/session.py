@@ -1,17 +1,22 @@
-"""Launch and capture workers, record observations and link reports to the producing session."""
+"""Prepare worker openings and preserve a local invocation's terminal capture."""
 import json
+import os
+from pathlib import Path
 import re
+import subprocess
+import sys
+import time
 import uuid
 
-from . import claude
-from .common import FACTORY_ROOT, Refused, digest, encoded, intact, local, now, require, runtime_identity, slug
-from .role import (
-    CONTINUING_ROLES, REPORT_ROLES, ROLE_FIELDS, find_setting_mismatches, get_requested_settings,
-    read_instructions,
-)
+from . import claude, codex, tracing
+from .common import (FACTORY_ROOT, FEEDBACK_CHAT_ENV, RUNTIME_IDENTITY_ENV, Refused,
+                     atomic, digest, git, intact, local, now, read_intact, require, runtime_identity)
+from .role import REVIEW_ROLES, ROLE_FIELDS, find_setting_mismatches, get_requested_settings, read_instructions
+
+RUNTIMES = {"codex": codex, "claude-code": claude}
 
 
-def _capture_identity(state):
+def assignment_identity(state):
     """Bind both launch and import to the same checkout, run and assignment attempt."""
     assignment = state["assignments"][-1]
     return {
@@ -25,7 +30,7 @@ def _capture_identity(state):
     }
 
 
-def _verification_context(state):
+def verification_context(state):
     """Identify the integration and check results available to a Verifier at launch."""
     latest = {check["check_id"]: check["id"] for check in state["checks"]}
     return {
@@ -41,149 +46,29 @@ def _last_report(state, role):
     return next((item for item in reversed(state["reports"]) if item["kind"] == role), {})
 
 
-def _coordinator_generation(state):
-    return len(_native_coordinator_sessions(state))
 
-
-def native_review_id(state):
-    """Bind a native review request to the evidence and review order at handoff."""
-    context = (_capture_identity(state), _verification_context(state),
-               state.get("verifier_dispatch"), _last_report(state, "verifier").get("id"),
-               _coordinator_generation(state))
-    return "native-" + digest(encoded(context))
-
-
-def native_builder_return_id(state):
-    """Issue another ID only after the prior turn is registered or its context changes."""
-    context = (_capture_identity(state), state.get("builder_dispatch"),
-               _last_report(state, "builder").get("id"), _coordinator_generation(state))
-    return "native-" + digest(encoded(context))
-
-
-def builder_return_id(data):
-    first, _, body = data.partition(b"\n")
-    match = re.fullmatch(rb"Builder return ID: (native-[0-9a-f]{64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})",
-                         first.rstrip(b"\r"))
-    require(match and body.strip(), "Missing/invalid Builder return ID or report body.")
-    return match[1].decode()
+def coordinator_generation(state):
+    return len(_coordinator_sessions(state))
 
 
 def dispatch_context(state, role, checkout):
-    context = {"identity": _capture_identity(state), "phase": state["phase"]}
-    if role in {"verifier", "observer"}:
-        context.update(verification=_verification_context(state), checkout=checkout)
-    if role in CONTINUING_ROLES:
-        context["coordinator_generation"] = _coordinator_generation(state)
-        context[f"{role}_dispatch"] = state.get(f"{role}_dispatch")
-        key = "last_verifier_review" if role == "verifier" else "last_builder_return"
-        context[key] = _last_report(state, role).get("id")
+    context = {"identity": assignment_identity(state), "phase": state["phase"],
+               "coordinator_generation": coordinator_generation(state)}
+    if role in REVIEW_ROLES:
+        context.update(verification=verification_context(state), checkout=checkout)
     return context
 
 
-def resumable_dispatch(run, state, role):
-    """Continue only the last accepted dispatch, with observed Claude identity."""
-    report = _last_report(state, role)
-    if not report:
-        return None
-    producer = state["sessions"][report["session_index"]]
-    if (producer.get("dispatch_id") == state.get(f"{role}_dispatch")
-            and producer.get("session_initialised") and intact(run, report)
-            and not _find_session_problem(run, state, producer)):
-        return producer["session_id"]
-    return None
+def capture_directory(invocation):
+    return f"artifacts/{invocation['role']}-{invocation['id']}"
 
 
-def dispatch_worker(project, run, state, assignment, worker, brief_path, *, revalidate, revalidate_return,
-                    finalize, context, resume_session, dispatch_id, fallback_from, worker_fds):
-    """Launch the selected worker and reconcile its finished capture."""
-    role_name, role_settings = worker
-    instructions = read_instructions(run, state, role_name)
-    prompt = _build_worker_prompt(project, run, state, role_name, instructions, assignment, brief_path,
-                                  dispatch_id)
-    return claude.capture(project, run, role_name=role_name, role_settings=role_settings,
-                          prompt=prompt, identity=_capture_identity(state), starting_commit=state["starting_commit"],
-                          candidate=state["candidate"], revalidate=revalidate, revalidate_return=revalidate_return,
-                          finalize=finalize, dispatch_id=dispatch_id, resume_session=resume_session,
-                          fallback_from=fallback_from, worker_fds=worker_fds,
-                          verification=context.get("verification") if role_name == "verifier" else None, launch_context=context)
+def capture_path(invocation):
+    return capture_directory(invocation) + "/invocation.json"
 
 
-def _build_worker_prompt(project, run, state, role_name, instructions, assignment, brief_path, dispatch_id):
-    context = (
-        f"Target checkout: {project}\nFactory checkout: {FACTORY_ROOT}\n"
-        f"Pinned Factory revision: {state['framework_revision']}\n"
-        f"Factory role: {role_name}\n"
-        f"Run and evidence: {run / 'run.json'}\n"
-        f"Original agreement: {run / state['assignments'][0]['path']}\n"
-        f"Current execution brief: {run / state['assignments'][-1]['path']}\n"
-        "Read the original agreement and reconcile its authoritative references before acting. "
-        "Follow the current assignment and any focused task within that agreement.\n"
-    ).encode()
-    if role_name == "verifier":
-        assignment_record = state["assignments"][-1]
-        verification = _verification_context(state)
-        checks = {name: verification["checks"].get(name) for name in state["required_check_ids"]}
-        context += (
-            f"Current review ID: {dispatch_id}\n"
-            f"Assignment {assignment_record['id']}, attempt {assignment_record['attempt']}\n"
-            f"Accepted input fingerprint: {verification['accepted_input_fingerprint']}\n"
-            f"Current required check results: {json.dumps(checks)}\n"
-        ).encode()
-        previous = _last_report(state, "verifier")
-        if previous:
-            context += f"Prior Verifier findings: {run / previous['path']}\n".encode()
-    elif role_name == "builder":
-        current = state["assignments"][-1]
-        context += (
-            f"Current Builder return ID: {dispatch_id}\n"
-            f"Assignment {current['id']}, attempt {current['attempt']}\n"
-            "Inspect Git HEAD, status and relevant changes in this checkout before editing. "
-            "Preserve work integrated since your last turn.\n"
-        ).encode()
-        previous = _last_report(state, "verifier")
-        if previous:
-            context += f"Prior Verifier findings: {run / previous['path']}\n".encode()
-        if state["phase"] == "verifying":
-            context += b"Preserve the pinned candidate. Use this invocation for investigation.\n"
-    if brief_path:
-        task = brief_path.read_bytes()
-        require(task.strip(), "An explicit worker brief must contain a task.")
-        if role_name == "builder":
-            context += b"\nCoordinator's saved assignment\n\n" + assignment + b"\n"
-    else:
-        scope = (f"Apply the shared requirements and the duties assigned to your role ({role_name}). "
-                 "Treat other roles' duties and skill references as context only.").encode()
-        task = scope + b"\n\nCoordinator's saved assignment\n\n" + assignment
-    return instructions + b"\n\n" + context + b"\nCurrent task\n\n" + task
-
-
-def _describe_launch(state, role, session_id, observations, **evidence):
-    selection = state.get("role_settings", {}).get(role)
-    metadata = {"role": role, "session_id": session_id, "at": now(), **evidence}
-    assignment = state["assignments"][-1]
-    if role in REPORT_ROLES or selection is not None:
-        metadata.setdefault("assignment_id", assignment["id"])
-        metadata.setdefault("attempt", assignment["attempt"])
-    if selection is None:
-        return {**metadata, "runtime": observations["runtime"], "model": observations["model"]}
-    return {**metadata, "requested": get_requested_settings(selection), "observed": observations,
-            "mismatches": find_setting_mismatches(selection, observations)}
-
-
-def _list_attempt_sessions(state, role):
-    assignment = state["assignments"][-1]
-    return [session for session in state["sessions"] if session["role"] == role and
-            (role == "coordinator" or (session.get("assignment_id"), session.get("attempt")) ==
-             (assignment["id"], assignment["attempt"]))]
-
-
-def find_latest_session(state, role):
-    sessions = _list_attempt_sessions(state, role)
-    return sessions[-1] if sessions else None
-
-
-def _native_coordinator_sessions(state):
-    return [item for item in _list_attempt_sessions(state, "coordinator") if not item.get("capture")]
+def _coordinator_sessions(state):
+    return [item for item in state["sessions"] if item["role"] == "coordinator"]
 
 
 def session_identity(value):
@@ -194,59 +79,10 @@ def session_identity(value):
         return value
 
 
-def _find_session_problem(run, state, session, *, for_report=False):
-    if session is None:
-        return None
-    role, session_id = session["role"], session["session_id"]
-    thread_id = session.get("thread_id", "unknown")
-    label = f"{role} session {session_id}"
-    related = [session]
-    if role in CONTINUING_ROLES:
-        label = (f"verifier review {session.get('review_id', session_id)}" if role == "verifier"
-                 else f"builder return {session.get('builder_return_id', session_id)}")
-    elif thread_id != "unknown":
-        label = f"{role} thread {thread_id}"
-        related = [item for item in state["sessions"] if item["role"] == role and item.get("thread_id") == thread_id]
-    elif session_id != "unknown":
-        identity = session_identity(session_id)
-        related = [item for item in state["sessions"] if item["role"] == role
-                   and item.get("thread_id", "unknown") == "unknown"
-                   and session_identity(item["session_id"]) == identity]
-    if session not in related:
-        related.append(session)
-    for item in related:
-        # An interactive Coordinator reports observations. Captured dispatches must match their launch.
-        if item.get("mismatches") and (role != "coordinator" or item.get("capture")):
-            return f"{label} reported a settings mismatch: " + "; ".join(item["mismatches"])
-        if item.get("launch_failure"):
-            return f"{label} failed with settings {item.get('requested', 'unknown')}: {item['launch_failure']}"
-        if item.get("review_problem"):
-            return f"{label} review became invalid: {item['review_problem']}"
-        if item.get("return_problem"):
-            return f"{label} return was refused: {item['return_problem']}"
-        if item.get("capture") and not all(intact(run, artifact) for artifact in
-                                           [item["capture"], *item["capture_outputs"]]):
-            return f"{label} capture was altered or removed."
-    if for_report and role == "verifier":
-        current = _verification_context(state)
-        if (session.get("verification") != current or current["phase"] != "verifying"
-                or current["candidate"] is None):
-            return (f"{label} does not match the current integrated candidate, inputs and check results "
-                    "at verification launch. Obtain a fresh Verifier review.")
-    return None
-
-
-def require_coordinator_session(run, state):
-    """Refuse a state change if the latest Coordinator session has an unresolved problem."""
-    problem = latest_session_problem(run, state, "coordinator")
-    if problem:
-        raise Refused(problem + " Record a fresh Coordinator using the saved settings.")
-
-
 def require_current_coordinator(state, *, identity=None):
     """Compare native threads first, falling back to independently known sessions."""
     runtime, session_id, thread_id = runtime_identity() if identity is None else identity
-    coordinators = _native_coordinator_sessions(state)
+    coordinators = _coordinator_sessions(state)
     if runtime is None or not coordinators:
         return
 
@@ -269,25 +105,6 @@ def require_current_coordinator(state, *, identity=None):
             "Inspect with resume, then explicitly take over with resume --takeover.")
 
 
-def require_capture_owner(state, capture):
-    """Check the launch owner even when another caller imports the capture."""
-    identity = capture.get("coordinator_identity")
-    if identity is None and (thread_id := capture.get("coordinator_chat_id")):
-        identity = ("codex", None, thread_id)
-    if identity is not None:
-        try:
-            require_current_coordinator(state, identity=identity)
-        except Refused as error:
-            raise Refused("Capture is stale: it was launched by a different Coordinator.") from error
-
-
-def require_capture_coordinator(state, capture):
-    """Reject delayed returns even if the launch owner has since taken over again."""
-    require_capture_owner(state, capture)
-    require(capture["launch_context"].get("coordinator_generation") == _coordinator_generation(state),
-            "Capture is stale: Coordinator ownership changed after launch.")
-
-
 def record_coordinator(state):
     """Retain available native identity independently of the saved choices."""
     runtime, session_id, thread_id = runtime_identity()
@@ -297,209 +114,38 @@ def record_coordinator(state):
     ))
 
 
-def claimed_identity(report, supplied):
-    """Resolve optional native identity without treating report claims as observations."""
-    nested = report.get("session")
-    values = [supplied, report.get("session_id"), nested.get("session_id") if isinstance(nested, dict) else None]
-    require(supplied is None or supplied != "unknown", "--session-id requires a concrete runtime session ID.")
-    claims = [slug(value) for value in values if value not in (None, "unknown")]
-    identities = {session_identity(value) for value in claims}
-    require(len(identities) <= 1, "Conflicting report session IDs.")
-    return claims[0] if claims else None
-
-
-def capture_path(capture_id):
-    return f"artifacts/claude-{capture_id}/invocation.json"
-
-
-def read_capture(run, state, capture_id):
-    """Read a finished capture from its exact identity and validate its saved output."""
-    relative = capture_path(capture_id)
-    raw = local(run, relative).read_bytes()
-    capture = json.loads(raw)
-    session_id = capture["claude_session_id"]
-    role = capture["worker_role"]
-    require(str(uuid.UUID(session_id)) == session_id and capture.get("finished_at")
-            and capture_id == (capture["dispatch_id"] if role in CONTINUING_ROLES else session_id)
-            and capture.get("capture_id", session_id) == capture_id
-            and all(capture.get(key) == state[value] for key, value in
-                    (("project_id", "project_id"), ("project_root", "checkout_root"), ("run_id", "run_id"))),
-            "Capture must be finished and belong to this checkout and run.")
-    require(capture.get("original_assignment_sha256") == state["assignments"][0]["sha256"]
-            and type(capture.get("attempt")) is int and any(
-        capture.get("assignment_id") == assignment["id"]
-        and capture.get("assignment_sha256") == assignment["sha256"]
-        and 1 <= capture["attempt"] <= assignment["attempt"] for assignment in state["assignments"]
-    ), "Capture has invalid assignment provenance.")
+def _describe_launch(state, role, session_id, observations, **evidence):
     selection = state.get("role_settings", {}).get(role)
-    require((selection is None and "role_settings" not in state and "requested" not in capture)
-            or (selection and selection["runtime"] == "claude-code"
-                and capture.get("requested") == get_requested_settings(selection)),
-            f"{role}: capture does not apply the saved Claude Code selection.")
-    values = capture["observed"]
-    require(isinstance(values, dict) and values.keys() == set(ROLE_FIELDS) and
-            all(isinstance(value, str) and value for value in values.values()),
-            f"{role}: capture has invalid observations.")
-    outputs = capture["capture_outputs"]
-    expected = {"stdout.jsonl", "stderr.log"}
-    if role in CONTINUING_ROLES:
-        expected.update({"events.jsonl", "prompt.md"})
-    if role == "verifier":
-        expected.add("review.diff")
-    paths = {item["path"] for item in outputs}
-    expected_paths = {f"artifacts/claude-{capture_id}/{name}" for name in expected}
-    require(len(paths) == len(outputs) and paths <= expected_paths
-            and (capture["exit_status"] != 0 or paths == expected_paths)
-            and all(intact(run, item) for item in outputs), "Capture output altered or missing.")
-    evidence = {
-        "capture": {"path": relative, "sha256": digest(raw)}, "capture_outputs": outputs,
-        "assignment_id": capture["assignment_id"], "attempt": capture["attempt"],
-        "dispatch_id": capture["dispatch_id"],
-    }
-    if role in CONTINUING_ROLES:
-        require(capture["launch_context"].get(f"{role}_dispatch") == capture_id,
-                f"{role.capitalize()} capture has invalid invocation identity.")
-        evidence["session_initialised"] = capture.get("session_initialised") is True
-    if role == "verifier":
-        evidence.update(verification=capture.get("verification"), review_id=capture_id)
-    if role == "builder":
-        evidence["builder_return_id"] = capture_id
-    if capture.get("review_problem"):
-        evidence["review_problem"] = capture["review_problem"]
-    if capture["exit_status"] != 0:
-        failure = capture.get("launch_error") or (
-            "interrupted" if capture.get("interrupted") else f"exit status {capture['exit_status']}"
-        )
-        evidence["launch_failure"] = failure + f". See artifacts/claude-{capture_id}/stderr.log"
-    producer = _describe_launch(state, role, session_id, values, **evidence)
-    return producer, capture
-
-
-def captured_report(run, capture, producer):
-    """Require a single final result from the exact reporting worker."""
-    session_id = capture["claude_session_id"]
-    paths = {artifact["path"] for artifact in producer["capture_outputs"]}
-    path = producer["capture"]["path"].removesuffix("invocation.json") + "stdout.jsonl"
-    stderr = producer["capture"]["path"].removesuffix("invocation.json") + "stderr.log"
-    require({path, stderr} <= paths,
-            "Capture is missing worker output.")
-    raw = local(run, path).read_bytes()
-    require(digest(raw) == next(item["sha256"] for item in producer["capture_outputs"] if item["path"] == path),
-            "Capture stdout was altered.")
-
-    def unique_fields(pairs):
-        event = dict(pairs)
-        require(len(event) == len(pairs), "Duplicate Claude stream field.")
-        return event
-
-    events = [json.loads(line, object_pairs_hook=unique_fields) for line in raw.splitlines() if line.strip()]
-    require(all(isinstance(event, dict) for event in events), "Invalid Claude stream output.")
-    require(all(event.get("session_id", session_id) == session_id for event in events),
-            "Claude stream contains a different producer.")
-    results = [event for event in events if event.get("type") == "result"]
-    require(len(results) == 1 and results[0] is events[-1] and results[0].get("session_id") == session_id,
-            "Expected a single final result from the captured Claude session.")
-    result = results[0]
-    require(not result.get("is_error") and result.get("subtype", "success") == "success"
-            and isinstance(result.get("result"), str) and result["result"].strip(),
-            "Claude did not return a successful nonempty report.")
-    require(capture["observed"] == claude.role_observations(events, capture),
-            "Capture observations differ from stdout.")
-    if producer["role"] in CONTINUING_ROLES:
-        require(capture.get("session_initialised") is claude.session_initialised(events, capture),
-                "Capture session initialization differs from stdout.")
-    return result["result"].encode()
-
-
-def find_session(state, session_id, *, exclude_role=None):
-    identity = session_identity(session_id)
-    return next((item for item in state["sessions"] if item["role"] != exclude_role
-                 and (session_identity(item["session_id"]) == identity
-                      or session_identity(item.get("thread_id", "unknown")) == identity)), None)
-
-
-def find_capture_producer(state, capture_id):
-    path = capture_path(capture_id)
-    return next((item for item in state["sessions"] if item.get("capture", {}).get("path") == path), None)
-
-
-def unregistered_builder_dispatch(state):
-    dispatch_id = state.get("builder_dispatch")
-    if dispatch_id and find_capture_producer(state, dispatch_id) is None:
-        return dispatch_id
-    return None
-
-
-def has_capture_identity(run, state, identity):
-    """Recognise conversation IDs and capture IDs, including unregistered invocations."""
-    if (identity in (state.get("builder_dispatch"), state.get("verifier_dispatch"))
-            or any(item.get("dispatch_id") == identity for item in state["sessions"])
-            or local(run, capture_path(identity)).parent.exists()):
-        return True
-    for path in local(run, "artifacts").glob("claude-*/invocation.json"):
-        relative = str(path.relative_to(run))
-        capture = json.loads(local(run, relative).read_bytes())
-        if identity in (capture.get("claude_session_id"), capture.get("dispatch_id")):
-            return True
-    return False
-
-
-def pending_capture(run, state, role):
-    """Find an unregistered invocation that makes an anonymous return ambiguous."""
-    stored = {item["capture"]["path"] for item in state["sessions"] if item.get("capture")}
-    identity = _capture_identity(state)
-    for path in local(run, "artifacts").glob("claude-*/invocation.json"):
-        relative = str(path.relative_to(run))
-        if relative in stored:
-            continue
-        capture = json.loads(local(run, relative).read_bytes())
-        if capture.get("worker_role") == role and all(capture.get(key) == value for key, value in identity.items()):
-            if role != "verifier" or capture["dispatch_id"] == state.get("verifier_dispatch"):
-                return path.parent.name.removeprefix("claude-")
-    return None
-
-
-def native_producer(state, role, session_id, *, review_id=None, builder_return_id=None):
-    return _describe_launch(
-        state, role, session_id or "unknown", {field: "unknown" for field in ROLE_FIELDS},
-        **({"verification": _verification_context(state), "review_id": review_id} if role == "verifier" else {}),
-        **({"builder_return_id": builder_return_id, "builder_dispatch": state.get("builder_dispatch")}
-           if role == "builder" else {}),
-    )
-
-
-def require_current_producer(run, state, producer, role):
+    metadata = {"role": role, "session_id": session_id, "at": now(), **evidence}
     assignment = state["assignments"][-1]
-    require(producer["role"] == role, "Report session belongs to a different role.")
-    require((producer.get("assignment_id"), producer.get("attempt")) == (assignment["id"], assignment["attempt"]),
-            "Report session belongs to a previous assignment or attempt.")
-    if role == "builder":
-        dispatch_id = producer.get("dispatch_id") if producer.get("capture") else producer["builder_dispatch"]
-        require(dispatch_id == state.get("builder_dispatch"), "Builder return ID is stale. Obtain a new Builder return.")
-    problem = _find_session_problem(run, state, producer, for_report=True)
-    require(not problem, problem)
+    if selection is not None:
+        metadata.setdefault("assignment_id", assignment["id"])
+        metadata.setdefault("attempt", assignment["attempt"])
+    if selection is None:
+        return {**metadata, "runtime": observations["runtime"], "model": observations["model"]}
+    return {**metadata, "requested": get_requested_settings(selection), "observed": observations,
+            "mismatches": find_setting_mismatches(selection, observations)}
 
-
-def find_producer_problem(run, state, metadata):
-    """Recheck the recorded producer, including applicable verification context."""
-    producer = state["sessions"][metadata["session_index"]]
-    try:
-        require_current_producer(run, state, producer, metadata["kind"])
-    except Refused as error:
-        return str(error)
-    return None
 
 
 def latest_session_problem(run, state, role):
-    """Inspect the latest recorded session for this role and assignment attempt."""
-    return _find_session_problem(run, state, find_latest_session(state, role))
+    context = assignment_identity(state)
+    producer = next((item for item in reversed(state["sessions"]) if item["role"] == role
+                     and item.get("assignment_id") == context["assignment_id"]
+                     and item.get("attempt") == context["attempt"]), None)
+    return producer.get("return_problem") if producer else None
 
 
-def attempt_session_problem(run, state, role):
-    for item in reversed(_list_attempt_sessions(state, role)):
-        problem = _find_session_problem(run, state, item)
-        if problem:
-            return problem
+def find_producer_problem(run, state, metadata):
+    producer = state["sessions"][metadata["session_index"]]
+    identity = assignment_identity(state)
+    if (producer["role"] != metadata["kind"]
+            or any(producer.get(key) != identity[key] for key in ("assignment_id", "attempt"))):
+        return "Report belongs to a previous assignment or attempt."
+    if producer["role"] == "verifier" and producer["verification"] != verification_context(state):
+        return "Verifier report does not match the current integrated candidate, inputs and checks."
+    if not all(intact(run, item) for item in [producer["capture"], *producer["capture_outputs"]]):
+        return f"Worker capture was altered or removed for {metadata['id']}."
     return None
 
 
@@ -515,3 +161,282 @@ def describe_settings(run, state):
             if problem:
                 rows.append(f"  - {problem}")
     return rows
+
+
+def _build_worker_prompt(project, run, state, role_name, instructions, assignment, brief, reservation):
+    dispatch_id = reservation["id"]
+    report = local(run, capture_directory(reservation) + "/report.json")
+    context = (
+        f"Target checkout: {project}\nFactory checkout: {FACTORY_ROOT}\n"
+        f"Pinned Factory revision: {state['framework_revision']}\n"
+        f"Factory role: {role_name}\n"
+        f"Run and evidence: {run / 'run.json'}\n"
+        f"Original agreement: {run / state['assignments'][0]['path']}\n"
+        f"Current execution brief: {run / state['assignments'][-1]['path']}\n"
+        f"Current invocation ID: {dispatch_id}\n"
+        f"Assigned report path: {report}\n"
+        "Write your single JSON report at that exact path before ending this turn. "
+        "The report is a claim. Keep your final chat response to a short status. "
+        "Leave the Factory run state untouched.\n"
+        "Read the original agreement and reconcile its authoritative references before acting. "
+        "Follow the current assignment and any focused task within that agreement.\n"
+    ).encode()
+    if role_name == "verifier":
+        assignment_record = state["assignments"][-1]
+        verification = verification_context(state)
+        checks = {name: verification["checks"].get(name) for name in state["required_check_ids"]}
+        outputs = {c["id"]: [str(run / path) for path in c["output_paths"]]
+                   for c in state["checks"] if c["id"] in checks.values()}
+        context += (
+            f"Current review ID: {dispatch_id}\n"
+            f"Assignment {assignment_record['id']}, attempt {assignment_record['attempt']}\n"
+            f"Accepted input fingerprint: {verification['accepted_input_fingerprint']}\n"
+            f"Current required check results: {json.dumps(checks)}\n"
+            f"Check capture paths: {json.dumps(outputs)}\n"
+        ).encode()
+        context += (b"Follow the recheck scenario procedure.\n" if reservation["resume_session"]
+                    else b"Follow the initial independent review procedure.\n")
+        previous = _last_report(state, "verifier")
+        if previous:
+            context += (f"Prior Verifier findings: {run / previous['path']}\n"
+                        "On an initial review, consult earlier findings after deriving scenarios.\n").encode()
+    elif role_name == "builder":
+        current = state["assignments"][-1]
+        context += (
+            f"Assignment {current['id']}, attempt {current['attempt']}\n"
+            "Inspect Git HEAD, status and relevant changes in this checkout before editing. "
+            "Preserve work integrated since your last turn.\n"
+        ).encode()
+        previous = _last_report(state, "verifier")
+        if previous:
+            context += f"Prior Verifier findings: {run / previous['path']}\n".encode()
+        if state["phase"] == "verifying":
+            context += b"Preserve the pinned candidate. Use this invocation for investigation.\n"
+    if brief is not None:
+        task = brief
+        if role_name == "builder":
+            context += b"\nCoordinator's saved assignment\n\n" + assignment + b"\n"
+    else:
+        scope = (f"Apply the shared requirements and the duties assigned to your role ({role_name}). "
+                 "Treat other roles' duties and skill references as context only.").encode()
+        task = scope + b"\n\nCoordinator's saved assignment\n\n" + assignment
+    return instructions + b"\n\n" + context + b"\nCurrent task\n\n" + task
+
+
+def _review_diff(project, starting_commit, candidate_commit):
+    require(isinstance(starting_commit, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", starting_commit),
+            "Invalid starting commit for the review diff.")
+    diff = ("--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv",
+            "--no-color", "--submodule=short", "--ignore-submodules=none")
+    if candidate_commit is not None:
+        heading = f"Committed changes from run start {starting_commit} to pinned candidate {candidate_commit}\n\n"
+        committed = git(project, *diff, starting_commit, candidate_commit, "--").stdout
+        return heading.encode() + committed
+    head = git(project, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
+    committed = git(project, *diff, starting_commit, head, "--").stdout
+    working_tree = git(project, *diff, head, "--").stdout
+    return (f"Committed changes from run start {starting_commit} to dispatch HEAD {head}\n\n".encode()
+            + committed + b"\nTracked working-tree changes relative to dispatch HEAD\n\n" + working_tree)
+
+
+
+def _worker_environment(runtime):
+    env = os.environ.copy()
+    for key in (*RUNTIME_IDENTITY_ENV, FEEDBACK_CHAT_ENV):
+        env.pop(key, None)
+    if runtime == "claude-code":
+        for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+                    "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
+            env.pop(key, None)
+        env["TRACE_TO_LANGSMITH"] = "false"
+    return env
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    require(len(fields) == len(pairs), "Duplicate runtime stream field.")
+    return fields
+
+
+def _runtime_outcome(record, stdout, stderr):
+    runtime = RUNTIMES[record["requested"]["runtime"]]
+    try:
+        events = [json.loads(line, object_pairs_hook=_unique_fields)
+                  for line in stdout.splitlines() if line.strip()]
+        if not all(isinstance(event, dict) for event in events):
+            events = None
+    except (ValueError, Refused):
+        events = None
+    return runtime.outcome(record, events, stderr)
+
+
+def _artifact(run, path):
+    relative = str(path.relative_to(run))
+    path = local(run, relative)
+    require(path.is_file(), f"Missing or invalid invocation file: {relative}")
+    return {"path": relative, "sha256": digest(path.read_bytes())}
+
+
+def _write_event(stream, identity, kind, timestamp, **details):
+    stream.write(json.dumps({"event": kind, "timestamp": timestamp, **identity, **details}) + "\n")
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def capture_worker(project, run, state, assignment, brief, invocation, *,
+                   startup, revalidate_return, worker_fds):
+    """Run a reserved invocation and persist the terminal record before registration."""
+    directory = local(run, capture_directory(invocation))
+    role = invocation["role"]
+    requested = invocation["requested"]
+    runtime = requested["runtime"]
+    resumed = invocation["resume_session"]
+    worker_session = (resumed or str(uuid.uuid4())) if runtime == "claude-code" else resumed
+    context = codex.coordinator_context()
+    originator = context.pop("originator", None)
+    identity = {**invocation["context"]["identity"], **context, "dispatch_id": invocation["id"],
+                "capture_id": invocation["id"], "worker_role": role, "resumed": bool(resumed)}
+    if runtime == "claude-code":
+        identity["claude_session_id"] = worker_session
+    record = {**identity, "requested": requested, "launch_context": invocation["context"],
+              "resume_session": resumed, "started_at": now(), "finished_at": None, "exit_status": None,
+              "stdout": "stdout.jsonl", "stderr": "stderr.log", "prompt": "prompt.md",
+              "events": "events.jsonl"}
+    if invocation["fallback_from"]:
+        record["fallback_from"] = invocation["fallback_from"]
+    instructions = read_instructions(run, state, role)
+    prompt = _build_worker_prompt(project, run, state, role, instructions, assignment, brief, invocation)
+    if role in REVIEW_ROLES:
+        candidate = state["candidate"]
+        commit = candidate["commit"] if candidate else None
+        review = directory / "review.diff"
+        atomic(review, _review_diff(project, state["starting_commit"], commit))
+        heading = f"Pinned candidate: {commit}\n" if commit else ""
+        prompt = f"{heading}Git changes captured at dispatch: {review}\n\n".encode() + prompt
+    atomic(directory / "prompt.md", prompt)
+    atomic(directory / "invocation.json", json.dumps(record, indent=2).encode() + b"\n")
+
+    env = _worker_environment(runtime)
+    command = (claude.command(requested, worker_session, bool(resumed)) if runtime == "claude-code"
+               else codex.command(requested, resumed))
+    plugin = tracing.tracing_plugin(project, run)
+    trace_env = None
+    if plugin == "langsmith":
+        try:
+            options, trace_env, env, trace_record, trace_identity = tracing.prepare_langsmith(
+                project, directory, record, env, originator)
+            command.extend(options)
+            identity.update(trace_identity)
+            record.update(trace_record, **trace_identity)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired, Refused) as error:
+            print(f"LangSmith tracing unavailable for this dispatch: {error}", file=sys.stderr)
+            plugin = None
+
+    started = time.monotonic()
+    with (directory / "events.jsonl").open("x", encoding="utf-8") as events:
+        _write_event(events, identity, "worker_dispatched", record["started_at"], launcher_cwd=str(Path.cwd()))
+        if plugin:
+            tracing.notify_worker(project, plugin, directory, record, "worker_dispatched", trace_env)
+        with (directory / "stdout.jsonl").open("xb") as out, (directory / "stderr.log").open("xb") as err:
+            try:
+                if runtime == "claude-code":
+                    description = f"{role} Claude Code with model {requested['model']} and effort {requested['effort']}"
+                    claude.prepare(project, env, description)
+                with startup():
+                    process = subprocess.Popen(command, cwd=project, env=env, stdin=subprocess.PIPE,
+                                               stdout=out, stderr=err, pass_fds=worker_fds)
+                with process:
+                    process.communicate(prompt)
+                record["exit_status"] = process.returncode
+            except (OSError, Refused, subprocess.TimeoutExpired, ValueError) as error:
+                record["launch_error"] = str(error)
+            except KeyboardInterrupt:
+                record["interrupted"] = True
+                # Popen's context does not wait to completion on KeyboardInterrupt.
+                if "process" in locals():
+                    process.kill()
+                    process.wait()
+        if role in REVIEW_ROLES:
+            try:
+                revalidate_return()
+            except (OSError, ValueError, TypeError, KeyError, Refused) as error:
+                record["review_problem"] = str(error) or "Review revalidation was incomplete."
+        record.update(finished_at=now(), duration_ms=round((time.monotonic() - started) * 1000))
+        stdout, stderr = ((directory / name).read_bytes() for name in ("stdout.jsonl", "stderr.log"))
+        record.update(_runtime_outcome(record, stdout, stderr))
+        record["mismatches"] = find_setting_mismatches(requested, record["observed"])
+        report_path = directory / "report.json"
+        if report_path.exists() or report_path.is_symlink():
+            try:
+                record["report"] = _artifact(run, report_path)
+            except (OSError, Refused) as error:
+                record["report_problem"] = str(error)
+        outcome = {key: record[key] for key in ("exit_status", "duration_ms", "launch_error",
+                                               "interrupted", "review_problem") if key in record}
+        _write_event(events, identity, "worker_outcome", record["finished_at"],
+                     invocation_record=capture_path(invocation), **outcome)
+
+    names = ["prompt.md", "events.jsonl", "stdout.jsonl", "stderr.log"]
+    if role in REVIEW_ROLES:
+        names.append("review.diff")
+    record["capture_outputs"] = [_artifact(run, directory / name) for name in names]
+    atomic(directory / "invocation.json", json.dumps(record, indent=2).encode() + b"\n")
+    return record, plugin, trace_env
+
+
+def read_terminal(run, invocation):
+    """Validate a finished invocation against its reservation and original capture."""
+    relative = capture_path(invocation)
+    raw = local(run, relative).read_bytes()
+    record = json.loads(raw, object_pairs_hook=_unique_fields)
+    expected = {**invocation["context"]["identity"], "dispatch_id": invocation["id"],
+                "capture_id": invocation["id"], "worker_role": invocation["role"],
+                "requested": invocation["requested"], "launch_context": invocation["context"],
+                "resume_session": invocation["resume_session"],
+                "resumed": bool(invocation["resume_session"])}
+    status = record.get("exit_status")
+    require(all(record.get(key) == value for key, value in expected.items())
+            and isinstance(record.get("finished_at"), str) and record["finished_at"]
+            and (type(status) is int or (status is None and (record.get("launch_error") or record.get("interrupted")))),
+            "No trustworthy terminal outcome for this reservation.")
+    directory = capture_directory(invocation)
+    names = ["prompt.md", "events.jsonl", "stdout.jsonl", "stderr.log"]
+    if invocation["role"] in REVIEW_ROLES:
+        names.append("review.diff")
+    artifacts = record["capture_outputs"]
+    require([item["path"] for item in artifacts] == [directory + "/" + name for name in names],
+            "Terminal capture has unexpected output paths.")
+    outputs = dict(zip(names, (read_intact(run, item) for item in artifacts)))
+    require(all(data is not None for data in outputs.values()), "Capture output altered or missing.")
+    first, last = map(json.loads, outputs["events.jsonl"].splitlines())
+    identity = (*invocation["context"]["identity"], "dispatch_id", "capture_id", "worker_role", "resumed",
+                "claude_session_id", "coordinator_chat_id", "coordinator_turn_id")
+    require(first["event"] == "worker_dispatched" and last["event"] == "worker_outcome"
+            and all(event.get(key) == record.get(key) for event in (first, last) for key in identity)
+            and first.get("timestamp") == record["started_at"]
+            and last.get("invocation_record") == relative and last.get("timestamp") == record["finished_at"]
+            and all(last.get(key) == record.get(key) for key in
+                    ("exit_status", "duration_ms", "launch_error", "interrupted", "review_problem")),
+            "Capture lifecycle disagrees with its terminal record.")
+    observed = _runtime_outcome(record, outputs["stdout.jsonl"], outputs["stderr.log"])
+    require(all(record.get(key) == value for key, value in observed.items())
+            and record.get("mismatches") == find_setting_mismatches(record["requested"], observed["observed"]),
+            "Capture observations disagree with the runtime output.")
+    return record, {"path": relative, "sha256": digest(raw)}
+
+
+def terminal_problem(record):
+    if record.get("launch_error"):
+        return record["launch_error"]
+    if record.get("interrupted"):
+        return "Worker execution was interrupted."
+    if record["exit_status"] != 0:
+        return f"Worker returned exit status {record['exit_status']}."
+    if record["mismatches"]:
+        return "Worker reported a settings mismatch: " + ", ".join(record["mismatches"])
+    if record.get("review_problem"):
+        return record["review_problem"]
+    if not record["runtime_success"]:
+        return "Expected one successful terminal turn from the addressed worker."
+    return record.get("report_problem")

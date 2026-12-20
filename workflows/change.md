@@ -74,27 +74,13 @@ mandatory, block the dependent step and continue independent work.
    commands use the active run in this worktree. It starts in building with
    a historical starting commit and no pinned candidate. Its handoff includes
    the saved original agreement and dispatch instructions.
-3. Start the first Builder directly using the pinned role snapshot, original
-   agreement, current assignment and saved role settings. Keep the agreement in
-   every native or focused handoff. After an interruption, run `resume` and
-   resolve mismatches before dispatch, even if the Builder has yet to start.
-   For Codex, use the host or native CLI.
-   For [Claude Code](../docs/OPERATING_GUIDE.md#dispatch-a-claude-code-worker),
-   use `dispatch` to select the Builder in building. Dispatch preserves the
-   invocation and records its validated return. Give a native Builder the
-   current `builder_return_id` from `resume` to echo on the first line of
-   its original return as `Builder return ID: ID`. For native workers use
-   `report ROLE FILE [--session-id ID]` with the original return and available
-   identity. A runtime-reported mismatch blocks that worker's result. Only the
-   Coordinator writes run state.
-
-   For either native role, plain `resume` is read-only for run state and
-   returns the same request ID while the context is unchanged. To replace an
-   outstanding request before its report is registered, account for workers
-   and prior work, confirm the displaced turn has ended and preserve the
-   original evidence. Run `resume --takeover` even in the same Coordinator
-   session. Send the replacement the fresh ID and current context. Reject
-   delayed responses bearing the retired ID.
+3. Use [worker dispatch](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime)
+   to launch the Builder with its saved runtime, settings and pinned opening.
+   Each worker writes a report at its invocation's assigned path. Only the
+   Coordinator writes run state. After interruption, run `resume` and resolve
+   mismatches. Use `dispatch --recover ID` for a terminal capture. If the
+   terminal outcome is unavailable, confirm the worker stopped, account for
+   its effects and use `dispatch --abandon ID`.
 4. Follow [the Coordinator role](../roles/coordinator.md) for delivery decisions.
    Review and commit authorised work. During building, run independent
    diagnostics directly and update implementation and ordinary guides as
@@ -103,26 +89,17 @@ mandatory, block the dependent step and continue independent work.
    and start a linked run with a new original assignment. Retain
    the old evidence and obtain the user's scope decision before replacement
    work at the repair limit.
-5. Use `integrate` to pin the clean reviewed commit and capture every configured
-   check. Optionally include a native Builder claim with
-   `--report FILE [--session-id ID]`. When safety and the pin allow, repeat
-   `integrate` to capture only the failed or missing results. Investigate
-   unfinished checks and account for stopped workers and descendants before
-   retrying or cancelling. Get a new Verifier verdict once the required checks
-   qualify. Start the first Verifier independently of the Builder. Use the
-   [Coordinator role's initial brief](../roles/coordinator.md) to give the
-   agreement and evidence references so the Verifier can derive scenarios
-   before inspecting implementation material. Continue the same run's Verifier
-   after repairs and revised assignments when usable, with current evidence and
-   earlier findings for scenario reuse.
-   Use a fresh conversation with the saved settings when continuation is
-   unavailable or unreliable, or a prior turn's outcome is unknown.
-   Claude dispatch captures each return.
-   For a native Verifier, submit the original verdict and available producer
-   identity with `report verifier FILE [--session-id ID]`. The Coordinator
-   sends the current review ID from `resume` with the review request after
-   integration and check capture. The verdict echoes that ID. Follow step 3's
-   native replacement procedure when replacing an outstanding request.
+5. After any Builder has stopped and its invocation is settled, use
+   `integrate` to pin the clean reviewed commit and capture every configured
+   check. Reviewed direct Coordinator work and work with a settled failed
+   Builder handoff can both be integrated. When safety and the pin allow,
+   repeat `integrate` to capture only the failed or missing results. Account
+   for stopped check workers and descendants before retrying or cancelling.
+   Dispatch a Verifier after the required checks qualify. The first review
+   derives scenarios independently before inspecting the implementation.
+   Continue a usable Verifier conversation for repairs and revised assignments.
+   A fresh Verifier uses the initial review procedure. Each review uses its
+   own ID, current evidence and assigned report path.
 6. Use `repair` to release the pin and start another attempt. This also lets
    the Coordinator recover from checkout drift. Restore unavailable ordinary
    guides and configured check directories before integrating. Use

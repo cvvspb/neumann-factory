@@ -16,8 +16,6 @@ import unittest
 import uuid
 from unittest.mock import Mock, patch
 
-from neumann_factory.session import native_builder_return_id, native_review_id
-
 SOURCE = Path(__file__).resolve().parents[1]
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
 STANDALONE_ROLES = ("explorer", "architect")
@@ -240,35 +238,11 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(record.read_bytes(), before)
         return saved
 
-    def verifier_file(self, **overrides):
-        state = self.state()
-        latest = {c["check_id"]: c for c in state["checks"]}
-        report = {"verdict": "pass", "review_id": native_review_id(state),
-                  "candidate_commit": state["candidate"]["commit"],
-                  "accepted_input_fingerprint": state["accepted_input_fingerprint"],
-                  "required_check_ids": state["required_check_ids"],
-                  "evidence_ids": [latest[k]["id"] for k in state["required_check_ids"] if k in latest],
-                  "requirement_references": [state["assignments"][0]["path"]], "omissions": []}
-        report.update(overrides)
-        path = self.area / "report.json"
-        path.write_text(json.dumps(report))
-        return path
-
-    def builder_file(self, body, *, return_id=None):
-        path = self.area / "builder.md"
-        path.write_text(f"Builder return ID: {return_id or native_builder_return_id(self.state())}\n{body}")
-        return path
-
-    def captured_builder_file(self, capture):
-        path = self.area / "builder.md"
-        stream = (Path(capture["capture_directory"]) / "stdout.jsonl").read_bytes()
-        path.write_text(json.loads(stream.splitlines()[-1])["result"])
-        return path
-
-    def report(self, *, expected=0, session_id=None, **overrides):
-        path = self.verifier_file(**overrides)
-        identity = ("--session-id", session_id) if session_id else ()
-        return self.call("report", "verifier", str(path), *identity, expected=expected)
+    def report(self, *, expected=0, **overrides):
+        self.fixture_executable("claude")
+        process = self.dispatch("--role", "verifier", expected=expected,
+                                env=self.worker_env(FACTORY_FIXTURE_REPORT_FIELDS=json.dumps(overrides)))
+        return json.loads(process.stdout) if expected == 0 else process
 
     def worker_env(self, **extra):
         return dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"],
@@ -494,7 +468,7 @@ class FactoryTests(unittest.TestCase):
         help_text = subprocess.check_output([sys.executable, str(self.framework / "neumann-factory"),
                                              "resume", "--help"], text=True)
         self.assertNotIn("--run", help_text)
-        for command, args in (("dispatch", ()), ("report", ("builder", str(self.assignment))),
+        for command, args in (("dispatch", ()),
                               ("integrate", ()), ("repair", ()), ("cancel", ()),
                               ("resume", ()), ("complete", ())):
             with self.subTest(command=command):
@@ -510,7 +484,7 @@ class FactoryTests(unittest.TestCase):
 
     def test_active_commands_refuse_zero_or_multiple_runs(self):
         commands = (("resume",), ("resume", "--takeover"), ("dispatch",),
-                    ("report", "builder", str(self.assignment)), ("integrate",), ("repair",),
+                    ("integrate",), ("repair",),
                     ("cancel",), ("complete",))
         for args in commands:
             self.assertIn("No active run", self.call(*args, expected=2).stderr)
@@ -570,7 +544,7 @@ class FactoryTests(unittest.TestCase):
                 record.write_text(json.dumps(previous | {field: value}))
                 self.assertIn(str(record), self.call("cancel", expected=2).stderr)
         self.assertEqual((self.directory / "run.json").read_bytes(), before)
-        self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+        self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
         self.assertIn(str(record), self.call("resume", expected=2).stderr)
         record.write_text(json.dumps(previous))
         self.assertEqual(self.call("resume")["run_id"], self.run_id)
@@ -696,10 +670,8 @@ class FactoryTests(unittest.TestCase):
         state_file = self.directory / "run.json"
         before = state_file.read_bytes()
         initial = Path(started["handoff"]).read_bytes()
-        self.assertIn(b"Dispatch the Builder directly", initial)
-        self.assertIn(b"Use the Codex host or CLI", initial)
-        self.assertIn(b"run `resume`", initial)
-        self.assertNotIn(b"integrate", initial)
+        self.assertIn(b"Run `dispatch`", initial)
+        self.assertIn(b"work produced by the Coordinator", initial)
         resumed = self.call("resume")
         self.assertEqual(resumed["run_id"], started["run_id"])
         self.assertEqual(resumed["phase"], "building")
@@ -772,89 +744,6 @@ class FactoryTests(unittest.TestCase):
         selected = self.call("roles", "coordinator")
         self.assertEqual(selected["role_settings"]["coordinator"]["model"], "gpt-6.2-sol")
 
-    def test_native_builder_report_records_dirty_building_progress_atomically(self):
-        self.create_run()
-        original = self.state()
-        (self.root / "code.py").write_text("uncommitted work")
-        builder = self.area / "builder.md"
-        builder.touch()
-        args = ("report", "builder", str(builder), "--session-id", "build-1")
-        self.assertIn("Empty report", self.call(*args, expected=2).stderr)
-        self.assertEqual(self.state(), original)
-        self.builder_file("Implemented R1. Review pending.")
-        recorded = self.call(*args)
-        self.assertIsNone(recorded["candidate"])
-        self.assertEqual(recorded["phase"], "building")
-        self.assert_next_action("Review and integrate the current Builder return", result=recorded)
-        state = self.state()
-        self.assertEqual(state["checks"], [])
-        self.assertEqual(len(state["reports"]), 1)
-        self.assertEqual(recorded["report_id"], self.call(*args)["report_id"])
-        self.assertEqual(self.state(), state)
-        previous = builder.read_bytes()
-        self.builder_file("Conflicting report.", return_id=native_builder_return_id(original))
-        self.assertIn("differ from", self.call(*args, expected=2).stderr)
-        self.assertEqual(self.state(), state)
-
-        # Another native turn can address a follow-up before integration.
-        self.builder_file("Followed up on R1.", return_id=recorded["builder_return_id"])
-        followup = self.call(*args)
-        self.assertNotEqual(followup["report_id"], recorded["report_id"])
-        self.assertNotEqual(followup["builder_return_id"], recorded["builder_return_id"])
-        latest = self.state()
-        self.assertEqual(len(latest["reports"]), 2)
-        builder.write_bytes(previous)
-        self.assertEqual(self.call(*args)["report_id"], recorded["report_id"])
-        self.assertEqual(self.state(), latest)
-
-    def test_integrate_committed_guides_and_builder_return_in_one_update(self):
-        self.create_run()
-        before = self.state()
-        guide = self.root / "AGENTS.md"
-        guide.write_text("Preserve unrelated work and use the new command.\n")
-        builder = self.builder_file("Updated the operating instructions.")
-        args = ("integrate", "--report", str(builder), "--session-id", "build-1")
-        self.assertIn("clean committed candidate", self.call(*args, expected=2).stderr)
-        self.assertEqual(self.state(), before)
-        commit(self.root)
-        head = git(self.root, "rev-parse", "HEAD")
-        self.assertIn("Dispatch the Builder directly", self.call("resume")["next_action"])
-        paths = sorted(self.directory.rglob("*"))
-        self.assertIn("--session-id requires --report",
-                      self.call("integrate", "--session-id", "build-1", expected=2).stderr)
-        self.assertEqual(self.state(), before)
-        for options, error in (
-                (("--report", str(self.area / "missing")), "No such file"),
-        ):
-            with self.subTest(options=options):
-                self.assertIn(error, self.call(*args, *options, expected=2).stderr)
-                self.assertEqual(self.state(), before)
-                self.assertEqual(sorted(self.directory.rglob("*")), paths)
-        integrated = self.call(*args)
-        state = self.state()
-        self.assertEqual(integrated["phase"], "verifying")
-        self.assertEqual(state["candidate"]["commit"], head)
-        self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
-        self.assertNotEqual(state["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
-        self.assertEqual(state["required_check_ids"], before["required_check_ids"])
-        self.assertEqual(len(state["checks"]), 1)
-        self.assertTrue(state["checks"][0]["eligible"])
-        self.assertIsNone(state["active_verifier"])
-        old_guide, = [item for item in before["inputs"] if item["source"] == "AGENTS.md" and item["role"] == "document"]
-        new_guide, = [item for item in state["inputs"] if item["source"] == "AGENTS.md" and item["role"] == "document"]
-        self.assertEqual((self.directory / old_guide["path"]).read_text(), "Preserve unrelated work.\n")
-        self.assertEqual((self.directory / new_guide["path"]).read_bytes(), guide.read_bytes())
-        report, = state["reports"]
-        self.assertEqual(report["classification"], "agent report; not a tool-captured check")
-        self.assertEqual((report["kind"], report["assignment_id"], report["attempt"]), ("builder", 1, 1))
-        self.assertEqual(state["sessions"][report["session_index"]]["session_id"], "build-1")
-        history = next(entry for entry in state["history"] if entry["event"] == "integrate")
-        self.assertEqual(history["event"], "integrate")
-        self.assertIn("Integrated candidate " + head, history["reason"])
-        self.assertIn("committed project guide changes", history["reason"])
-        self.assertLess(state["history"].index(history), next(i for i, entry in enumerate(state["history"]) if entry["event"] == "check-running"))
-        self.assert_next_action("fresh Verifier review", result=integrated)
-
     def test_integrate_refuses_changed_agreement_configuration_and_evidence(self):
         self.create_run()
         before = self.state()
@@ -895,7 +784,6 @@ class FactoryTests(unittest.TestCase):
         code = self.root / "code.py"
         original_code = code.read_bytes()
         self.create_run()
-        builder = self.builder_file("Reviewed the fixture changes.")
         # A committed guide change makes integration prepare a fresh snapshot.
         (self.root / "AGENTS.md").write_text("Updated committed guide.\n")
         commit(self.root)
@@ -909,34 +797,27 @@ class FactoryTests(unittest.TestCase):
         ):
             with self.subTest(drift=drift):
                 instance = delivery.Run.open(self.root.resolve(), self.framework)
-                original_record = instance._record_external
-
-                def record_return(*args):
-                    result = original_record(*args)
-                    if drift == "working tree":
-                        code.write_text("# Changed during report import.\n")
-                    return result
-
                 def prepare_snapshot(*args):
                     manifest = original_snapshot(*args)
+                    if drift == "working tree":
+                        code.write_text("# Changed during integration.\n")
                     if drift == "HEAD":
                         git(self.root, "commit", "--allow-empty", "-qm", "moved HEAD during snapshot")
                     elif drift == "ignored guide":
                         guide.write_text("Changed during snapshot preparation.\n")
                     return manifest
 
-                with (patch.object(instance, "_record_external", side_effect=record_return),
-                      patch.object(delivery, "save_snapshot", side_effect=prepare_snapshot)):
+                with patch.object(delivery, "save_snapshot", side_effect=prepare_snapshot):
                     with self.assertRaises(delivery.Refused) as refused:
-                        instance.integrate(builder, "build-drift")
+                        instance.integrate()
                 self.assertIn(diagnostic, str(refused.exception))
                 self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
                 code.write_bytes(original_code)
                 guide.write_text("Original local guide.\n")
-        self.call("integrate", "--report", str(builder), "--session-id", "build-drift")
+        self.call("integrate")
         accepted = self.state()
         self.assertEqual(accepted["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
-        self.assertEqual(len(accepted["reports"]), 1)
+        self.assertEqual(accepted["reports"], [])
         self.assertTrue(accepted["checks"][0]["eligible"])
 
     def test_integrate_requires_guide_changes_in_the_candidate_commit(self):
@@ -960,249 +841,6 @@ class FactoryTests(unittest.TestCase):
         self.call("integrate")
         self.assertNotEqual(self.state()["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
 
-    def test_integrate_does_not_adopt_candidate_for_failed_or_mismatched_builder(self):
-        self.project_roles({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}})
-        self.create_run()
-        self.fixture_executable("claude")
-        builder = self.area / "builder.md"
-        (self.root / "code.py").write_text("# new implementation")
-        commit(self.root)
-        args = ("integrate", "--report", str(builder))
-        for env, status, diagnostic in (
-                ({"FACTORY_FIXTURE_EXIT": "17"}, 17, "exit status 17"),
-                ({"FACTORY_OBSERVED_EFFORT": "low"}, 2, "settings mismatch"),
-                ({"FACTORY_FIXTURE_DUPLICATE_RESULT": "1"}, 2, "single final result"),
-        ):
-            launch = self.dispatch("--role", "builder", env=self.worker_env(**env), expected=status)
-            captured = json.loads(launch.stdout)
-            self.captured_builder_file(captured)
-            self.assertIn(diagnostic, captured["return_problem"])
-            before = self.state()
-            identity = captured["claude_session_id"]
-            for alias in (identity, identity.upper(), uuid.UUID(identity).hex):
-                self.assertIn(diagnostic, self.call(*args, "--session-id", alias, expected=2).stderr)
-            self.assertIn(diagnostic, self.call(*args, expected=2).stderr)
-            self.builder_file("Attempt to relabel a captured Builder.")
-            self.assertIn("original captured Builder", self.call(*args, "--session-id", identity, expected=2).stderr)
-            self.assertIn("concrete identity", self.call(*args, expected=2).stderr)
-            capture_directory = Path(captured["capture_directory"])
-            moved = capture_directory.rename(self.area / ("displaced-" + captured["dispatch_id"]))
-            try:
-                self.assertIn("original captured Builder",
-                              self.call(*args, "--session-id", captured["dispatch_id"], expected=2).stderr)
-            finally:
-                moved.rename(capture_directory)
-            self.assertEqual(self.state(), before)
-            self.assertIsNone(before["candidate"])
-            self.assertEqual(before["reports"], [])
-            self.assertEqual(before["checks"], [])
-        self.builder_file("A fresh native Builder's return.")
-        self.call(*args, "--session-id", "native-retry")
-        state = self.state()
-        report, = state["reports"]
-        self.assertEqual(state["sessions"][report["session_index"]]["session_id"], "native-retry")
-
-    def test_native_builder_continues_with_a_new_return_for_each_attempt_and_assignment(self):
-        self.create_run()
-        builder = self.builder_file("Builder claim from the original attempt.")
-        commands = (("integrate", "--report", str(builder)), ("report", "builder", str(builder)))
-        self.call(*commands[0], "--session-id", "original")
-        self.call("repair")
-        for attempt in ("retry", "revised"):
-            before = self.state()
-            for command in commands:
-                refusal = self.call(*command, "--session-id", "original", expected=2)
-                self.assertIn("previous assignment or attempt", refusal.stderr)
-                self.assertEqual(self.state(), before)
-            self.builder_file(f"Builder claim from {attempt}.")
-            report = self.call(*commands[1], "--session-id", "original")
-            self.assertEqual(report["report_id"], self.call(*commands[1], "--session-id", "original")["report_id"])
-            self.assertIn("Conflicting report session IDs",
-                          self.call(*commands[1], "--session-id", "different", expected=2).stderr)
-            self.call(*commands[0], "--session-id", "original")
-            state = self.state()
-            self.assertEqual(state["sessions"][state["reports"][-1]["session_index"]]["session_id"], "original")
-            if attempt == "retry":
-                self.assignment.write_text("Materially revised assignment for R1.")
-                self.call("repair", str(self.assignment))
-        self.assertEqual(len(state["reports"]), 3)
-        self.assertEqual(len({s["builder_return_id"] for s in state["sessions"] if s["role"] == "builder"}), 3)
-        self.call("cancel")
-        self.create_run()
-        self.builder_file("A purported new claim from a previous run's Builder.")
-        self.assertIn("another run", self.call(*commands[1], "--session-id", "original", expected=2).stderr)
-
-    def test_dispatch_rejects_stdout_replaced_after_observing_settings(self):
-        from contextlib import redirect_stderr, redirect_stdout
-        from io import StringIO
-        from types import SimpleNamespace
-
-        from neumann_factory import claude, run as delivery
-
-        self.project_roles({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}})
-        self.create_run()
-        self.fixture_executable("claude")
-        record_observations = claude._record_role_observations
-
-        def swap_stdout(directory, record, *args):
-            record_observations(directory, record, *args)
-            path = directory / record["stdout"]
-            original = path.read_bytes()
-            path.write_bytes(original.replace(b'"model": "claude-opus-5-5"', b'"model": "claude-sonnet-5"'))
-
-        summary = StringIO()
-        with (patch.dict(os.environ, self.worker_env()),
-              patch.object(claude, "_record_role_observations", side_effect=swap_stdout),
-              redirect_stdout(summary), redirect_stderr(StringIO())):
-            status = delivery.dispatch_session(self.root.resolve(), SimpleNamespace(role="builder", brief_path=None))
-        record = json.loads(summary.getvalue())
-        self.assertEqual(status, 2, record)
-        self.assertEqual(record["observed"]["model"], "claude-opus-5-5")
-        self.assertIn("Capture output altered", record["return_problem"])
-        stream = Path(record["capture_directory"]) / record["stdout"]
-        self.assertIn(b'"model": "claude-sonnet-5"', stream.read_bytes())
-        self.assertEqual(self.state()["reports"], [])
-
-    def test_dispatch_interrupted_import_recovers_exact_builder_return_once(self):
-        self.project_roles({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}})
-        self.create_run()
-        executable = self.fixture_executable("claude")
-        self.hold_checkout_lock_on_return(executable)
-        result = json.loads(self.dispatch("--role", "builder", env=self.worker_env(FACTORY_HOLD_LOCK="1"),
-                                          expected=2).stdout)
-        self.assertTrue(result["recoverable_capture"])
-        self.assertEqual(self.state()["reports"], [])
-        builder = self.captured_builder_file(result)
-        original = builder.read_bytes()
-        builder.write_bytes(original + b"\nChanged bytes.")
-        args = ("report", "builder", str(builder), "--session-id", result["claude_session_id"])
-        self.wait_for_fixture_lock()
-        self.assertIn("unregistered outcome", self.dispatch(env=self.worker_env(), expected=2).stderr)
-        self.assertIn("Unregistered builder capture",
-                      self.call("report", "builder", str(self.builder_file("Ambiguous native report.")), expected=2).stderr)
-        builder.write_bytes(original + b"\nChanged bytes.")
-        self.assertIn("differ from the captured return", self.call(*args, expected=2).stderr)
-        builder.write_bytes(original)
-        self.assertIn("Conflicting report session IDs",
-                      self.call(*args[:-1], result["dispatch_id"], expected=2).stderr)
-        for name in ("stdout.jsonl", "stderr.log", "prompt.md", "events.jsonl"):
-            artifact = Path(result["capture_directory"]) / name
-            data = artifact.read_bytes()
-            artifact.write_bytes(data + b"changed")
-            self.assertIn("Capture output altered", self.call(*args, expected=2).stderr)
-            artifact.write_bytes(data)
-        capture = Path(result["capture_directory"])
-        stream = capture / result["stdout"]
-        manifest = capture / "invocation.json"
-        original_stdout, original_manifest = stream.read_bytes(), manifest.read_bytes()
-        mismatched = original_stdout.replace(b'"model": "claude-opus-5-5"', b'"model": "claude-sonnet-5"')
-        self.assertNotEqual(mismatched, original_stdout)
-        invocation = json.loads(original_manifest)
-        relative_stdout = str(stream.relative_to(self.directory.resolve()))
-        output = next(item for item in invocation["capture_outputs"] if item["path"] == relative_stdout)
-        output["sha256"] = hashlib.sha256(mismatched).hexdigest()
-        stream.write_bytes(mismatched)
-        manifest.write_text(json.dumps(invocation))
-        before = self.state()
-        self.assertIn("Capture observations differ from stdout", self.call(*args, expected=2).stderr)
-        self.assertEqual(self.state(), before)
-        stream.write_bytes(original_stdout)
-        invocation = json.loads(original_manifest)
-        invocation["session_initialised"] = not invocation["session_initialised"]
-        manifest.write_text(json.dumps(invocation))
-        self.assertIn("Capture session initialization differs from stdout", self.call(*args, expected=2).stderr)
-        self.assertEqual(self.state(), before)
-        manifest.write_bytes(original_manifest)
-        report = self.call(*args)
-        self.assertEqual(self.call(*args)["report_id"], report["report_id"])
-        self.call("integrate", "--report", str(builder), "--session-id", result["claude_session_id"])
-        self.assertEqual(len(self.state()["reports"]), 1)
-
-    def test_builder_and_verifier_continue_with_distinct_returns_on_current_evidence(self):
-        settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
-        self.create_run(*self.start_settings({"builder": settings}))
-        self.fixture_executable("claude")
-        recorder = self.fixture_executable("record_trace")
-        key = "neumannFactory.tracingPlugin"
-        git(self.root, "config", "--local", key, str(recorder))
-        trace_env = patch.dict(os.environ, {"TRACE_FIXTURE_PROJECT": str(self.root)})
-        trace_env.start()
-        self.addCleanup(trace_env.stop)
-        self.user_defaults.parent.mkdir(parents=True, exist_ok=True)
-        self.user_defaults.write_text(json.dumps({"roles": {"builder": {
-            "runtime": "codex", "model": "another-default", "effort": "low",
-        }}}))
-        brief = self.area / "repair.md"
-        brief.write_text("Address the boundary finding in the last verdict.")
-        builder_runs, reviews = [], []
-        original_code = (self.root / "code.py").read_text()
-        for index, code in enumerate(("print('first')\n", "print('fixed')\n", "print('revised')\n")):
-            if index == 1:
-                self.call("repair")
-            if index == 2:
-                self.assignment.write_text("Refine the revised fixture implementation for the same agreement.")
-                self.call("repair", str(self.assignment))
-            options = ("--brief", str(brief)) if index == 1 else ()
-            run = json.loads(self.dispatch(*options, expected=0, env=self.worker_env(
-                FACTORY_EXPECTED_MODEL=settings["model"], FACTORY_EXPECTED_EFFORT=settings["effort"],
-                FACTORY_FIXTURE_EXPECT_CODE=original_code, FACTORY_FIXTURE_EDIT=code,
-            )).stdout)
-            original_code = code
-            builder_runs.append(run)
-            prompt = (Path(run["capture_directory"]) / "prompt.md").read_text()
-            self.assertIn("Inspect Git HEAD, status and relevant changes", prompt)
-            self.assertIn(self.assignment.read_text().strip(), prompt)
-            self.assertEqual(run["requested"], settings)
-            if index:
-                prior_review = next(r for r in self.state()["reports"] if r["id"] == reviews[-1]["report_id"])
-                self.assertIn(prior_review["path"], prompt)
-                old = self.captured_builder_file(builder_runs[index - 1])
-                refused = self.call("report", "builder", str(old), expected=2)
-                self.assertIn("previous assignment or attempt", refused.stderr)
-            if index == 1:
-                self.assertIn(brief.read_text(), prompt)
-            commit(self.root)
-            check, = self.call("integrate")["checks"]
-            review = json.loads(self.dispatch(expected=0, env=self.worker_env(
-                FACTORY_FIXTURE_VERDICT="fail" if index < 2 else "pass",
-            )).stdout)
-            reviews.append(review)
-            state = self.state()
-            verdict = next(r for r in state["reports"] if r["id"] == review["report_id"])
-            self.assertEqual(json.loads((self.directory / verdict["path"]).read_bytes())["evidence_ids"], [check["id"]])
-            if index < 2:
-                self.assertIn("Verifier is fail", self.call("complete", expected=2).stderr)
-
-        for records in (builder_runs, reviews):
-            self.assertEqual([r["resumed"] for r in records], [False, True, True])
-            self.assertEqual(len({r["claude_session_id"] for r in records}), 1)
-            self.assertEqual(len({r["capture_directory"] for r in records}), 3)
-            self.assertEqual(len({r["report_id"] for r in records}), 3)
-        self.assertNotEqual(builder_runs[0]["claude_session_id"], reviews[0]["claude_session_id"])
-        self.assertIn("different role", self.report(session_id=builder_runs[0]["claude_session_id"], expected=2).stderr)
-        metadata = (self.area / "observations.jsonl").read_text()
-        self.assertNotIn("PRIVATE_FIXTURE", metadata)
-        outcomes = [event for event in map(json.loads, metadata.splitlines()) if event["event"] == "worker_outcome"]
-        adapter = runpy.run_path(str(SOURCE / "tracing/langsmith.py"))
-        children = [adapter["langsmith_runs"](event, "fixture")[1] for event in outcomes]
-        self.assertEqual(len({child["id"] for child in children}), 6)
-        self.assertEqual(len({child["extra"]["metadata"]["thread_id"] for child in children}), 2)
-        self.call("complete")
-        old_id = builder_runs[0]["claude_session_id"]
-        self.create_run(*self.start_settings({"builder": settings}))
-        claimed = self.builder_file("An old producer cannot cross runs.")
-        self.assertIn("another run", self.call("report", "builder", str(claimed), "--session-id", old_id, expected=2).stderr)
-        new = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
-        self.assertFalse(new["resumed"])
-        self.assertNotEqual(new["claude_session_id"], old_id)
-        other = self.area / "other"
-        git(self.root, "clone", "--local", str(self.root), str(other))
-        self.call(*self.start_args(), *self.start_settings({"builder": settings}), root=other)
-        with patch.dict(os.environ, self.worker_env()):
-            separate = self.call("dispatch", root=other)
-        self.assertFalse(separate["resumed"])
-        self.assertNotIn(separate["claude_session_id"], {old_id, new["claude_session_id"]})
-
     def test_builder_fallback_and_interruption_keep_each_invocation(self):
         settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
         self.create_run(*self.start_settings({"builder": settings}))
@@ -1214,367 +852,18 @@ class FactoryTests(unittest.TestCase):
         self.assertFalse(fallback["resumed"])
         self.assertEqual(fallback["requested"], settings)
         self.assertNotEqual(fallback["claude_session_id"], first["claude_session_id"])
-        failed_capture = self.directory / "artifacts" / ("claude-" + fallback["fallback_from"])
+        failed_capture = self.directory / "artifacts" / (fallback["worker_role"] + "-" + fallback["fallback_from"])
         failure = json.loads((failed_capture / "invocation.json").read_text())
         self.assertTrue(failure["resume_unavailable"])
         self.assertEqual(failure["claude_session_id"], first["claude_session_id"])
         interrupted = json.loads(self.dispatch(expected=130, env=self.worker_env(FACTORY_FIXTURE_INTERRUPT="1")).stdout)
         self.assertTrue(interrupted["interrupted"])
         self.assertEqual(interrupted["claude_session_id"], fallback["claude_session_id"])
-        self.assertEqual(len(list(self.directory.glob("artifacts/claude-*"))), 4)
+        self.assertEqual(len(list(self.directory.glob("artifacts/*-*/invocation.json"))), 4)
         self.assertEqual(len(self.state()["reports"]), 2)
         replacement = json.loads(self.dispatch("--role", "builder", expected=0, env=self.worker_env()).stdout)
         self.assertFalse(replacement["resumed"])
         self.assertNotEqual(replacement["claude_session_id"], interrupted["claude_session_id"])
-
-    def test_builder_lock_survives_launcher_exit_and_pending_invocation_needs_recovery(self):
-        settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
-        self.create_run(*self.start_settings({"builder": settings}))
-        executable = self.fixture_executable("claude")
-        shebang, script = executable.read_text().split("\n", 1)
-        ready, release, done = (self.area / name for name in ("ready", "release", "done"))
-        executable.write_text(shebang + "\n" + dedent(f"""\
-            import atexit
-            import time
-            from pathlib import Path
-            import sys
-            if sys.argv[1] == "-p" and not Path({str(release)!r}).exists():
-                atexit.register(Path({str(done)!r}).touch)
-                Path({str(ready)!r}).touch()
-                deadline = time.monotonic() + 10
-                while not Path({str(release)!r}).exists() and time.monotonic() < deadline:
-                    time.sleep(0.02)
-            """) + script)
-        process = subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "--project",
-                                    str(self.root), "dispatch"], env=self.worker_env(),
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
-            deadline = time.monotonic() + 10
-            while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue(ready.exists())
-            self.assertIn("Another Builder is active",
-                          self.dispatch("--role", "builder", expected=2, env=self.worker_env()).stderr)
-            self.assertIn("Another Builder is active", self.call("integrate", expected=2).stderr)
-            process.kill()
-            process.communicate(timeout=10)
-            self.assertIn("Another Builder is active",
-                          self.dispatch("--role", "builder", expected=2, env=self.worker_env()).stderr)
-        finally:
-            release.touch()
-            if process.poll() is None:
-                process.kill()
-            process.communicate(timeout=10)
-            deadline = time.monotonic() + 10
-            while not done.exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-        with (self.runs / ".builder.lock").open() as lock:
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(0.02)
-        capture, = self.directory.glob("artifacts/claude-*/invocation.json")
-        self.assertIsNone(json.loads(capture.read_bytes())["finished_at"])
-        self.assertIn("unregistered outcome", self.dispatch(expected=2, env=self.worker_env()).stderr)
-        fresh = json.loads(self.dispatch("--role", "builder", expected=0, env=self.worker_env()).stdout)
-        self.assertFalse(fresh["resumed"])
-        self.assertEqual(len(self.state()["reports"]), 1)
-
-    def test_dispatch_interrupted_import_recovers_exact_verifier_return_once(self):
-        coordinator = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
-        self.start(*self.start_settings({"coordinator": coordinator}))
-        executable = self.fixture_executable("claude")
-        # Share the lock fixture with the Builder recovery scenario by installing
-        # the same wrapper at the worker's final return.
-        self.hold_checkout_lock_on_return(executable)
-        result = json.loads(self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2).stdout)
-        self.assertTrue(result["recoverable_capture"])
-        self.assertIsNone(self.state()["active_verifier"])
-        self.wait_for_fixture_lock()
-        # A captured Coordinator worker does not register ownership.
-        self.dispatch("--role", "coordinator", env=self.worker_env(), expected=0)
-        stream = Path(result["capture_directory"]) / "stdout.jsonl"
-        stdout = stream.read_bytes()
-        report = self.area / "captured-verdict.json"
-        report.write_text(json.loads(stdout.splitlines()[-1])["result"])
-        args = ("report", "verifier", str(report), "--session-id", result["claude_session_id"])
-        stream.write_bytes(stdout + b"\n")
-        self.assertIn("Capture output altered", self.call(*args, expected=2).stderr)
-        stream.write_bytes(stdout)
-        accepted = self.call(*args)
-        self.assertEqual(self.call(*args)["report_id"], accepted["report_id"])
-        self.assertEqual(len(self.state()["reports"]), 1)
-        self.call("complete")
-
-    def test_delayed_dispatch_cannot_replace_a_new_verdict_on_the_same_checks(self):
-        self.start()
-        executable = self.fixture_executable("claude")
-        fresh = self.verifier_file(verdict="fail")
-        command = [sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root),
-                   "report", "verifier", str(fresh), "--session-id", "newer-verifier"]
-        hook = dedent(f"""\
-            import subprocess
-            current = json.loads(subprocess.check_output({command[:4] + ['resume']!r}))
-            report = json.loads(Path({str(fresh)!r}).read_bytes())
-            report["review_id"] = current["verifier_review_id"]
-            Path({str(fresh)!r}).write_text(json.dumps(report))
-            subprocess.run({command!r}, check=True, stdout=subprocess.DEVNULL)
-            """)
-        executable.write_text(executable.read_text().replace("sys.exit(int(os.environ", hook + "sys.exit(int(os.environ"))
-        result = json.loads(self.dispatch(env=self.worker_env(), expected=2).stdout)
-        self.assertIn("stale", result["return_problem"])
-        state = self.state()
-        newest, = state["reports"]
-        self.assertEqual(state["active_verifier"], newest["id"])
-        self.assertEqual(state["sessions"][newest["session_index"]]["session_id"], "newer-verifier")
-        self.call("complete", expected=2)
-
-    def test_displaced_verifier_dispatch_cannot_change_or_recover_over_inherited_verdict(self):
-        original = {"CODEX_SESSION_ID": str(uuid.uuid4())}
-        replacement = {"CODEX_SESSION_ID": str(uuid.uuid4())}
-        executable = self.fixture_executable("claude")
-        with patch.dict(os.environ, original):
-            self.start()
-            accepted = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        inherited = accepted["report_id"]
-        command = [sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root),
-                   "resume", "--takeover"]
-        saved = ("run.json", "handoff.md")
-        hook = dedent(f"""\
-            import subprocess
-            subprocess.run({command!r}, check=True, capture_output=True, env=os.environ | {replacement!r})
-            for name in {saved!r}:
-                (Path({str(self.area)!r}) / name).write_bytes((Path(run_path.decode()).parent / name).read_bytes())
-            """)
-        executable.write_text(executable.read_text().replace("sys.exit(int(os.environ", hook + "sys.exit(int(os.environ"))
-        with patch.dict(os.environ, original):
-            result = json.loads(self.dispatch(env=self.worker_env(), expected=2).stdout)
-        self.assertIn("different Coordinator", result["return_problem"])
-
-        before = [(self.area / name).read_bytes() for name in saved]
-        self.assertEqual([(self.directory / name).read_bytes() for name in saved], before)
-        self.assertEqual(self.state()["active_verifier"], inherited)
-        capture = Path(result["capture_directory"])
-        manifest = (capture / "invocation.json").read_bytes()
-        stream = (capture / "stdout.jsonl").read_bytes()
-        self.assertEqual(json.loads(manifest)["exit_status"], 0)
-        verdict = self.area / "captured-verdict.json"
-        verdict.write_text(json.loads(stream.splitlines()[-1])["result"])
-        args = ("report", "verifier", str(verdict), "--session-id", result["claude_session_id"])
-        with patch.dict(os.environ, replacement):
-            refused = self.call(*args, expected=2)
-            self.assertIn("Capture is stale: it was launched by a different Coordinator", refused.stderr)
-            self.assertEqual([(self.directory / name).read_bytes() for name in saved], before)
-
-        with patch.dict(os.environ, original):
-            self.assertIn("resume --takeover", self.call("resume")["next_action"])
-            self.assertEqual((self.directory / "run.json").read_bytes(), before[0])
-            self.call("resume", "--takeover")
-            self.assertEqual(self.state()["sessions"][-1]["session_id"], original["CODEX_SESSION_ID"])
-            before = [(self.directory / name).read_bytes() for name in saved]
-            refused = self.call(*args, expected=2)
-            self.assertIn("Capture is stale: Coordinator ownership changed after launch", refused.stderr)
-            self.assertEqual([(self.directory / name).read_bytes() for name in saved], before)
-            self.assertEqual(self.state()["active_verifier"], inherited)
-
-            recorded, = self.state()["reports"]
-            retry = self.call("report", "verifier", str(self.directory / recorded["path"]),
-                              "--session-id", accepted["claude_session_id"])
-            self.assertEqual(retry["report_id"], inherited)
-            self.assertEqual((self.directory / "run.json").read_bytes(), before[0])
-            self.assertEqual(self.call("complete")["verifier_report"], inherited)
-        self.assertEqual((capture / "invocation.json").read_bytes(), manifest)
-        self.assertEqual((capture / "stdout.jsonl").read_bytes(), stream)
-
-    def test_native_returns_stay_stale_after_coordinator_ownership_round_trip(self):
-        original, replacement = str(uuid.uuid4()), str(uuid.uuid4())
-
-        def round_trip():
-            with patch.dict(os.environ, {"CODEX_THREAD_ID": replacement}):
-                self.call("resume", "--takeover")
-            self.call("resume", "--takeover")
-
-        with patch.dict(os.environ, {"CODEX_SESSION_ID": str(uuid.uuid4()), "CODEX_THREAD_ID": original}):
-            self.create_run()
-            delayed = self.builder_file("Not registered before takeover.")
-            round_trip()
-            before = self.state()
-            self.assertIn("Builder return ID is stale", self.call(
-                "report", "builder", str(delayed), "--session-id", "same-builder", expected=2,
-            ).stderr)
-            self.assertEqual(self.state(), before)
-            self.call("integrate", "--report", str(self.builder_file("Current work.")), "--session-id", "same-builder")
-            inherited = self.report(session_id="same-verifier")["report_id"]
-            old = self.verifier_file(verdict="fail")
-            round_trip()
-            before = self.state()
-            self.assertIn("review ID is stale", self.call(
-                "report", "verifier", str(old), "--session-id", "same-verifier", expected=2,
-            ).stderr)
-            self.assertEqual(self.state(), before)
-            self.assertEqual(self.call("complete")["verifier_report"], inherited)
-
-    def test_same_coordinator_can_replace_unregistered_native_requests(self):
-        identity = {"CODEX_SESSION_ID": str(uuid.uuid4()), "CODEX_THREAD_ID": str(uuid.uuid4())}
-        with patch.dict(os.environ, identity):
-            self.create_run()
-            record = self.directory / "run.json"
-            initial_state = self.state()
-            before = record.read_bytes()
-            builder_id = self.call("resume")["builder_return_id"]
-            delayed_builder = self.builder_file("Original work.", return_id=builder_id).rename(
-                self.area / "delayed-builder.md")
-            self.assertEqual(self.call("resume")["builder_return_id"], builder_id)
-            self.assertEqual(record.read_bytes(), before)
-
-            replacement_builder_id = self.call("resume", "--takeover")["builder_return_id"]
-            self.assertNotEqual(replacement_builder_id, builder_id)
-            before = record.read_bytes()
-            refused = self.call("report", "builder", str(delayed_builder),
-                                "--session-id", "original-builder", expected=2)
-            self.assertIn("Builder return ID is stale", refused.stderr)
-            self.assertEqual(record.read_bytes(), before)
-
-            builder = self.builder_file("Replacement work.", return_id=replacement_builder_id)
-            integrated = self.call("integrate", "--report", str(builder), "--session-id", "replacement-builder")
-            integrated_state = self.state()
-            builder_report, = integrated_state["reports"]
-            self.assertEqual((self.directory / builder_report["path"]).read_bytes(), builder.read_bytes())
-            self.assertEqual(integrated_state["assignments"], initial_state["assignments"])
-
-            before = record.read_bytes()
-            review_id = self.call("resume")["verifier_review_id"]
-            delayed_review = self.verifier_file(review_id=review_id).rename(self.area / "delayed-verifier.json")
-            self.assertEqual(self.call("resume")["verifier_review_id"], review_id)
-            self.assertEqual(record.read_bytes(), before)
-
-            replacement_review_id = self.call("resume", "--takeover")["verifier_review_id"]
-            self.assertNotEqual(replacement_review_id, review_id)
-            before = record.read_bytes()
-            refused = self.call("report", "verifier", str(delayed_review),
-                                "--session-id", "original-verifier", expected=2)
-            self.assertIn("Verifier review ID is stale", refused.stderr)
-            self.assertIn("Missing current verifier report", self.call("complete", expected=2).stderr)
-            self.assertEqual(record.read_bytes(), before)
-
-            replacement = self.report(review_id=replacement_review_id, session_id="replacement-verifier")
-            completed = self.call("complete")
-            self.assertEqual(completed["verifier_report"], replacement["report_id"])
-            self.assertEqual(completed["candidate_commit"], integrated["candidate_commit"])
-            final_state = self.state()
-            self.assertEqual(final_state["checks"], integrated_state["checks"])
-            self.assertEqual(final_state["required_check_ids"], integrated_state["required_check_ids"])
-            self.assertEqual(final_state["assignments"], initial_state["assignments"])
-            self.assertEqual(final_state["run_repairs"], initial_state["run_repairs"])
-
-    def test_unregistered_verifier_return_cannot_recover_across_intervening_decisions(self):
-        self.start()
-        self.hold_checkout_lock_on_return(self.fixture_executable("claude"))
-        original = json.loads(self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2).stdout)
-        self.assertTrue(original["recoverable_capture"])
-        self.wait_for_fixture_lock()
-        self.assertIsNone(self.state()["active_verifier"])
-        self.report(verdict="fail", session_id="intervening-verifier")
-        self.assertIsNotNone(self.state()["active_verifier"])
-        self.dispatch(env=self.worker_env(FACTORY_FIXTURE_EXIT="17"), expected=17)
-        before = self.state()
-        self.assertIsNone(before["active_verifier"])
-        stream = Path(original["capture_directory"]) / "stdout.jsonl"
-        report = self.area / "captured-verdict.json"
-        report.write_text(json.loads(stream.read_bytes().splitlines()[-1])["result"])
-        refused = self.call("report", "verifier", str(report), "--session-id",
-                            original["claude_session_id"], expected=2)
-        self.assertIn("Capture is stale", refused.stderr)
-        self.assertEqual(self.state(), before)
-        self.assertIn("Missing current verifier report", self.call("complete", expected=2).stderr)
-
-    def test_delayed_dispatch_stays_stale_after_a_failed_review_clears_the_verdict(self):
-        self.start()
-        checks = self.state()["checks"]
-        executable = self.fixture_executable("claude")
-        command = [sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root),
-                   "dispatch"]
-        hook = dedent(f"""\
-            if os.environ.pop("FACTORY_INTERVENE", None):
-                import subprocess
-                subprocess.run({command!r}, check=True, capture_output=True)
-                failed = subprocess.run({command!r}, capture_output=True,
-                                        env=dict(os.environ, FACTORY_FIXTURE_EXIT="17"))
-                assert failed.returncode == 17, failed.stderr
-            """)
-        executable.write_text(executable.read_text().replace("sys.exit(int(os.environ", hook + "sys.exit(int(os.environ"))
-        result = json.loads(self.dispatch(env=self.worker_env(FACTORY_INTERVENE="1"), expected=2).stdout)
-        self.assertIn("Capture is stale for the current assignment or verification context", result["return_problem"])
-        state = self.state()
-        self.assertEqual(state["checks"], checks)
-        self.assertIsNone(state["active_verifier"])
-        accepted, = state["reports"]
-        current = state["sessions"][accepted["session_index"]]
-        failed = state["sessions"][accepted["session_index"] + 1]
-        self.assertIn("exit status 17", failed["launch_failure"])
-        earlier = self.area / "earlier-verdict.json"
-        earlier.write_text(json.loads((Path(result["capture_directory"]) / "stdout.jsonl")
-                                      .read_bytes().splitlines()[-1])["result"])
-        refused = self.call("report", "verifier", str(earlier), "--session-id",
-                            result["claude_session_id"], expected=2)
-        self.assertIn("Capture is stale", refused.stderr)
-        recorded = self.call("report", "verifier", str(self.directory / accepted["path"]),
-                             "--session-id", current["session_id"])
-        self.assertEqual(recorded["report_id"], accepted["id"])
-        self.assertEqual(self.state(), state)
-        self.assertIn("Missing current verifier report", self.call("complete", expected=2).stderr)
-
-    def test_helper_mismatch_at_dispatch_return_keeps_capture_and_saved_verdict(self):
-        self.framework = shutil.copytree(self.framework, self.area / "installation")
-        self.start()
-        previous = self.report()["report_id"]
-        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
-        executable = self.fixture_executable("claude")
-        module = self.framework / "neumann_factory/role.py"
-        before = self.area / "before-worker-change"
-        before.mkdir()
-        hook = dedent(f"""\
-            for source in {tuple(map(str, (record, handoff)))!r}:
-                path = Path(source)
-                (Path({str(before)!r}) / path.name).write_bytes(path.read_bytes())
-            with Path({str(module)!r}).open('a') as helper:
-                helper.write('\\n# Changed during dispatch.\\n')
-            """)
-        executable.write_text(executable.read_text().replace("sys.exit(int(os.environ", hook + "sys.exit(int(os.environ"))
-
-        result = json.loads(self.dispatch(env=self.worker_env(), expected=2).stdout)
-        self.assertIn("Helper differs from selected Factory revision", result["return_problem"])
-        self.assertTrue(result["recoverable_capture"])
-        self.assertTrue((Path(result["capture_directory"]) / "invocation.json").is_file())
-        for path in (record, handoff):
-            self.assertEqual(path.read_bytes(), (before / path.name).read_bytes())
-        self.assertEqual(self.state()["active_verifier"], previous)
-
-    def test_current_dispatch_report_write_failure_clears_prior_verdict(self):
-        from contextlib import redirect_stderr, redirect_stdout
-        from io import StringIO
-        from types import SimpleNamespace
-
-        from neumann_factory import evidence, run as delivery
-
-        self.start()
-        previous = self.report()["report_id"]
-        self.fixture_executable("claude")
-        stdout = StringIO()
-        with (patch.dict(os.environ, self.worker_env()),
-              patch.object(evidence, "atomic", side_effect=OSError("Fixture report write failed.")),
-              redirect_stdout(stdout), redirect_stderr(StringIO())):
-            status = delivery.dispatch_session(self.root.resolve(), SimpleNamespace(role=None, brief_path=None))
-        self.assertEqual(status, 2)
-        self.assertIn("Fixture report write failed", json.loads(stdout.getvalue())["return_problem"])
-        state = self.state()
-        self.assertIsNone(state["active_verifier"])
-        self.assertEqual([report["id"] for report in state["reports"]], [previous])
-        self.assertEqual(state["sessions"][-1]["return_problem"], "Fixture report write failed.")
 
     def hold_checkout_lock_on_return(self, executable):
         text = executable.read_text()
@@ -1621,7 +910,7 @@ sys.exit(int(os.environ"""))
             self.fixture_executable("claude")
             dispatch = self.dispatch(expected=2)
         self.assertIn("neumann_factory/role.py", dispatch.stderr)
-        self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+        self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
         self.assertEqual(self.state(), original)
 
         path.write_bytes(pinned)
@@ -2010,7 +1299,7 @@ sys.exit(int(os.environ"""))
                 state_file = self.directory / "run.json"
                 before = state_file.read_bytes()
                 with patch.dict(os.environ, common | {identity: first}):
-                    for command in (("dispatch",), ("report", "builder", str(self.assignment)),
+                    for command in (("dispatch",),
                                     ("cancel", "Delayed cancellation"),
                                     ("integrate",), ("repair",),
                                     ("complete",)):
@@ -2018,7 +1307,7 @@ sys.exit(int(os.environ"""))
                         self.assertIn("different Coordinator", refused.stderr)
                         self.assertIn("resume --takeover", refused.stderr)
                     self.assertEqual(state_file.read_bytes(), before)
-                    self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+                    self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
                     resumed = self.call("resume")
                     self.assertEqual(resumed["run_id"], self.run_id)
                     self.assertIn("resume --takeover", resumed["next_action"])
@@ -2217,21 +1506,9 @@ sys.exit(int(os.environ"""))
         with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": session_id}):
             self.call("resume", "--takeover")
         self.assertEqual(self.state()["role_settings"], selection["role_settings"])
-        self.report(session_id="verified")
+        self.report()
         self.assertEqual(self.call("complete")["phase"], "complete")
         self.assertEqual(self.state()["role_settings"], selection["role_settings"])
-
-    def test_dispatched_coordinator_capture_still_requires_saved_settings(self):
-        settings = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
-        self.start(*self.start_settings({"coordinator": settings}))
-        self.fixture_executable("claude")
-        env = dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"],
-                   FACTORY_FIXTURE_EXIT="0", FACTORY_OBSERVED_EFFORT="low")
-        launch = self.dispatch("--role", "coordinator", env=env, expected=2)
-        self.assertIn("effort: requested high, observed low", json.loads(launch.stdout)["return_problem"])
-        self.assertIn("settings mismatch", self.call("integrate", expected=2).stderr)
-        self.call("resume", "--takeover")
-        self.assertEqual(self.call("integrate")["checks"], [])
 
     def test_start_resolves_current_defaults_and_saves_repair_choices(self):
         override = self.role_file({"coordinator": {"effort": "medium"}, "builder": {"model": "gpt-6-luna"}})
@@ -2350,6 +1627,151 @@ sys.exit(int(os.environ"""))
         dispatch = json.loads((capture / record["events"]).read_text().splitlines()[0])
         self.assertEqual(dispatch["launcher_cwd"], str(nested.resolve()))
 
+    def test_both_worker_clis_keep_original_reports_across_repair_and_fallback(self):
+        for executable, runtime, model in (
+            ("codex", "codex", "gpt-fixture"), ("claude", "claude-code", "claude-fixture"),
+        ):
+            with self.subTest(runtime=runtime):
+                self.fixture_executable(executable)
+                settings = {"runtime": runtime, "model": model, "effort": "high"}
+                self.create_run(*self.start_settings({role: settings for role in ("builder", "verifier", "observer")}))
+                builder = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+                self.call("integrate")
+                first = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+                self.assertNotEqual(first["session_id"], builder["session_id"])
+                self.call("repair")
+                failed = json.loads(self.dispatch(env=self.worker_env(FACTORY_FIXTURE_MISSING="1"), expected=2).stdout)
+                self.assertEqual(failed["session_id"], builder["session_id"])
+                self.assertIn("report.json", failed["return_problem"])
+                corrected = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+                self.assertEqual(corrected["session_id"], builder["session_id"])
+                self.assertNotEqual(corrected["report"]["path"], builder["report"]["path"])
+                self.call("integrate")
+                fallback = json.loads(self.dispatch(env=self.worker_env(FACTORY_FIXTURE_UNAVAILABLE="1"),
+                                                    expected=0).stdout)
+                self.assertNotEqual(fallback["session_id"], first["session_id"])
+                self.assertIsNotNone(fallback["fallback_from"])
+                opening = (Path(fallback["capture_directory"]) / "prompt.md").read_text()
+                self.assertIn("initial independent review", opening)
+                self.assertIn(fallback["dispatch_id"], opening)
+                observer = json.loads(self.dispatch("--role", "observer", env=self.worker_env(), expected=0).stdout)
+                self.assertNotEqual(observer["session_id"], fallback["session_id"])
+                state = self.state()
+                self.assertEqual(state["active_verifier"], fallback["report_id"])
+                for report in state["reports"]:
+                    self.assertTrue(report["path"].endswith("/report.json"))
+                    data = (self.directory / report["path"]).read_bytes()
+                    self.assertEqual(hashlib.sha256(data).hexdigest(), report["sha256"])
+                self.assertEqual(len(list(self.directory.glob("artifacts/*/report.json"))), len(state["reports"]))
+                self.call("complete")
+
+    def test_interrupted_builder_registration_recovers_success_and_failed_handoffs(self):
+        executable = self.fixture_executable("codex")
+        self.hold_checkout_lock_on_return(executable)
+        for report_env, outcome in (({}, "registered"), ({"FACTORY_FIXTURE_EXIT": "17"}, "failed"),
+                                    ({"FACTORY_FIXTURE_RESULT": "{invalid"}, "failed"),
+                                    ({"FACTORY_FIXTURE_MISSING": "1"}, "failed")):
+            with self.subTest(report_env=report_env):
+                self.create_run()
+                env = self.worker_env(FACTORY_HOLD_LOCK="1") | report_env
+                result = json.loads(self.dispatch(env=env, expected=int(report_env.get("FACTORY_FIXTURE_EXIT", 2))).stdout)
+                invocation = result["dispatch_id"]
+                self.assertTrue(result["recoverable_capture"])
+                self.wait_for_fixture_lock()
+                self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "terminal")
+                self.assertIn(invocation, self.call("integrate", expected=2).stderr)
+                self.assertIn("--recover", self.call("dispatch", "--abandon", invocation, expected=2).stderr)
+                recovered = self.call("dispatch", "--recover", invocation)
+                self.assertEqual(recovered["outcome"], outcome)
+                self.assertEqual(recovered.get("report"), result.get("report"))
+                state = self.state()
+                self.assertEqual(self.call("dispatch", "--recover", invocation)["report_id"], recovered["report_id"])
+                self.assertEqual(self.state(), state)
+                self.call("integrate")
+                if outcome == "failed":
+                    history = next(row for row in self.state()["history"] if row["event"] == "integrate")
+                    self.assertIn(invocation, history["reason"])
+                self.call("cancel")
+
+    def test_launcher_death_blocks_integration_until_explicit_abandonment(self):
+        self.create_run()
+        self.fixture_executable("codex")
+        marker = self.area / "live"
+        command = [sys.executable, str(self.framework / "neumann-factory"), "dispatch"]
+        with subprocess.Popen(command, cwd=self.root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              env=self.worker_env(FACTORY_FIXTURE_PAUSE=str(marker))) as launch:
+            deadline = time.monotonic() + 8
+            while not marker.exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            invocation = self.state()["invocations"][-1]["id"]
+            launch.kill()
+            launch.wait()
+            try:
+                self.assertIn("Builder is active", self.call("integrate", expected=2).stderr)
+                self.assertIn("still active", self.call("dispatch", "--abandon", invocation, expected=2).stderr)
+                self.assertIn("no trustworthy terminal outcome",
+                              self.call("dispatch", "--recover", invocation, expected=2).stderr)
+            finally:
+                marker.unlink(missing_ok=True)
+        deadline = time.monotonic() + 8
+        while self.call("resume")["unresolved_invocations"][0]["outcome"] == "active":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        abandoned = self.call("dispatch", "--abandon", invocation)
+        self.assertEqual(abandoned["outcome"], "abandoned")
+        report = self.directory / "artifacts" / ("builder-" + invocation) / "report.json"
+        self.assertTrue(report.is_file())
+        self.assertEqual(self.call("dispatch", "--recover", invocation)["outcome"], "abandoned")
+        self.assertEqual(self.state()["reports"], [])
+        self.call("integrate")
+
+    def test_takeover_keeps_new_review_pending_and_can_settle_stale_capture(self):
+        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+        executable = self.fixture_executable("claude")
+        self.hold_checkout_lock_on_return(executable)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": first}):
+            self.start()
+            earlier = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+            returned = json.loads(self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2).stdout)
+        self.wait_for_fixture_lock()
+        invocation = returned["dispatch_id"]
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": second}):
+            handoff = self.call("resume", "--takeover")
+            self.assertEqual(handoff["unresolved_invocations"][0]["invocation_id"], invocation)
+            self.assertIn("awaiting reconciliation", self.call("complete", expected=2).stderr)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": first}):
+            self.assertIn("different Coordinator", self.call("dispatch", "--recover", invocation, expected=2).stderr)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": second}):
+            failed = self.call("dispatch", "--recover", invocation)
+            self.assertIn("stale", failed["return_problem"])
+            self.assertIsNone(self.state()["active_verifier"])
+            self.assertEqual([r["id"] for r in self.state()["reports"]], [earlier["report_id"]])
+            fresh = json.loads(self.dispatch("--role", "verifier", env=self.worker_env(), expected=0).stdout)
+            saved = self.state()
+            self.assertEqual(self.call("dispatch", "--recover", invocation)["outcome"], "failed")
+            self.assertEqual(self.state(), saved)
+            self.assertEqual(self.call("complete")["verifier_report"], fresh["report_id"])
+
+    def test_recovery_rejects_changed_report_and_completion_detects_missing_original(self):
+        self.start()
+        executable = self.fixture_executable("claude")
+        self.hold_checkout_lock_on_return(executable)
+        interrupted = json.loads(self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2).stdout)
+        self.wait_for_fixture_lock()
+        report = self.directory / interrupted["report"]["path"]
+        report.write_text("altered")
+        result = self.call("dispatch", "--recover", interrupted["dispatch_id"])
+        self.assertEqual(result["report"], interrupted["report"])
+        self.assertIn("altered or missing", result["return_problem"])
+        self.assertFalse(self.state()["reports"])
+        current = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+        original = self.directory / current["report"]["path"]
+        original.unlink()
+        self.assertIn("Verifier report altered or missing", self.call("complete", expected=2).stderr)
+        self.assertEqual(list(self.directory.rglob("report.json")), [report])
+        self.assertEqual(self.state()["reports"][0]["sha256"], current["report"]["sha256"])
+
     def test_dispatch_uses_saved_settings_and_registers_the_report(self):
         settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
         self.start(*self.start_settings({"verifier": settings}))
@@ -2436,8 +1858,10 @@ sys.exit(int(os.environ"""))
                     """) + fixture)
                 before = self.state()
                 self.assertIn(message, self.dispatch(env=self.worker_env(), expected=2).stderr)
-                self.assertEqual(self.state(), before)
-                self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+                after = self.state()
+                self.assertEqual(after["checks"], before["checks"])
+                self.assertEqual(after["reports"], before["reports"])
+                self.assertEqual(after["invocations"][-1]["settlement"]["outcome"], "failed")
                 (self.root / "code.py").write_bytes(original)
 
     def test_review_dispatch_refuses_last_minute_checkout_drift_after_tracing(self):
@@ -2452,7 +1876,7 @@ sys.exit(int(os.environ"""))
                                      "TRACE_FIXTURE_PROJECT": str(self.root), "FACTORY_FIXTURE_EXIT": "0"}):
             refused = self.dispatch(expected=2)
         self.assertIn("Pinned candidate HEAD or working-tree contents changed.", refused.stderr)
-        manifest, = self.directory.glob("artifacts/claude-*/invocation.json")
+        manifest, = self.directory.glob("artifacts/*-*/invocation.json")
         invocation = json.loads(manifest.read_bytes())
         self.assertIsNone(invocation["exit_status"])
         self.assertIn("Pinned candidate", invocation["launch_error"])
@@ -2480,64 +1904,9 @@ sys.exit(int(os.environ"""))
         capture = Path(result["capture_directory"])
         outcome = json.loads((capture / "events.jsonl").read_text().splitlines()[-1])
         self.assertIn("Pinned candidate", outcome["review_problem"])
-        self.assertIn("review became invalid", self.report(session_id=result["claude_session_id"],
-                      review_id=result["dispatch_id"], expected=2).stderr)
+        settled = self.call("dispatch", "--recover", result["dispatch_id"])
+        self.assertIn("Pinned candidate", settled["return_problem"])
         self.assertIsNone(self.state()["active_verifier"])
-
-    def test_building_verifier_cannot_be_reused_after_integration(self):
-        self.create_run()
-        self.fixture_executable("claude")
-        result = self.dispatch("--role", "verifier", env=self.worker_env(), expected=2)
-        captured = json.loads(result.stdout)
-        self.assertIsNone(captured["report_id"])
-        self.assertIsNone(self.state()["active_verifier"])
-        self.call("integrate")
-        self.assertIn("current integrated candidate", self.report(session_id=captured["claude_session_id"],
-                      review_id=captured["dispatch_id"], expected=2).stderr)
-        fresh = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        self.assertEqual(self.state()["active_verifier"], fresh["report_id"])
-        self.call("complete")
-
-    def test_native_verifier_reuses_conversation_with_fresh_evidence_after_repair(self):
-        self.start()
-        self.report(session_id="native-first", verdict="fail")
-        original = self.state()["reports"][-1]
-        first = self.state()["checks"][0]["id"]
-        self.call("repair")
-        self.call("integrate")
-        self.assertIn("latest result", self.call("report", "verifier", str(self.directory / original["path"]),
-                      "--session-id", "native-first", expected=2).stderr)
-        self.assertIn("latest result", self.report(expected=2, evidence_ids=[first]).stderr)
-        self.assertIn("inputs are stale", self.report(expected=2, accepted_input_fingerprint="0" * 64).stderr)
-        self.report(session_id="native-first")
-        first, second = self.state()["reports"]
-        self.assertNotEqual(first["session_index"], second["session_index"])
-        self.call("complete")
-
-    def test_native_review_id_orders_returns_on_the_same_candidate_and_checks(self):
-        self.start()
-        self.fixture_executable("claude")
-        self.dispatch(env=self.worker_env(), expected=0)
-        stale = self.area / "stale-native.json"
-        stale.write_bytes(self.verifier_file().read_bytes())
-        self.dispatch(env=self.worker_env(), expected=0)
-        self.assertIn("review ID is stale", self.call("report", "verifier", str(stale), expected=2).stderr)
-
-        token = self.call("resume")["verifier_review_id"]
-        failing = self.report(review_id=token, verdict="fail", session_id="native-review")
-        snapshot = self.state()
-        self.assertIn("Conflicting report session IDs",
-                      self.report(review_id=token, verdict="fail", session_id="other-review", expected=2).stderr)
-        self.assertIn("differ from the producer", self.report(review_id=token, session_id="native-review",
-                                                             expected=2).stderr)
-        self.assertEqual(snapshot, self.state())
-        passing = self.report(session_id="native-review")
-        old = self.directory / snapshot["reports"][-1]["path"]
-        retry = self.call("report", "verifier", str(old), "--session-id", "native-review")
-        self.assertEqual(retry["report_id"], failing["report_id"])
-        self.assertEqual(self.state()["active_verifier"], passing["report_id"])
-        self.assertEqual(len(self.state()["reports"]), 4)
-        self.call("complete")
 
     def test_claude_verifier_continues_after_repair_and_revised_assignment(self):
         self.start()
@@ -2577,7 +1946,7 @@ sys.exit(int(os.environ"""))
         self.assertIn("review ID does not match", replay["return_problem"])
         self.call("complete", expected=2)
         fresh = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        self.assertNotEqual(fresh["claude_session_id"], first["claude_session_id"])
+        self.assertEqual(fresh["claude_session_id"], first["claude_session_id"])
         self.call("complete")
 
     def test_claude_verifier_missing_conversation_falls_back_and_explicit_role_starts_fresh(self):
@@ -2586,7 +1955,7 @@ sys.exit(int(os.environ"""))
         first = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         fallback = json.loads(self.dispatch(env=self.worker_env(FACTORY_FIXTURE_UNAVAILABLE="1"),
                                             expected=0).stdout)
-        failed = self.directory / "artifacts" / ("claude-" + fallback["fallback_from"])
+        failed = self.directory / "artifacts" / (fallback["worker_role"] + "-" + fallback["fallback_from"])
         failure = json.loads((failed / "invocation.json").read_bytes())
         self.assertTrue(failure["resume_unavailable"])
         self.assertEqual(first["claude_session_id"], failure["claude_session_id"])
@@ -2614,57 +1983,12 @@ sys.exit(int(os.environ"""))
         self.assertTrue(unknown["recoverable_capture"])
         self.assertEqual(unknown["claude_session_id"], fresh["claude_session_id"])
         self.wait_for_fixture_lock()
-        self.assertEqual(self.state()["active_verifier"], fresh["report_id"])
-        self.assertIn("awaiting a valid return", self.call("complete", expected=2).stderr)
-        next_review = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        self.assertNotEqual(next_review["claude_session_id"], fresh["claude_session_id"])
+        self.assertIsNone(self.state()["active_verifier"])
+        self.assertIn("awaiting reconciliation", self.call("complete", expected=2).stderr)
+        self.assertIn("unresolved invocation", self.dispatch(env=self.worker_env(), expected=2).stderr)
+        recovered = self.call("dispatch", "--recover", unknown["dispatch_id"])
+        self.assertEqual(recovered["session_id"], fresh["claude_session_id"])
         self.call("complete")
-
-    def test_claude_verifier_concurrent_review_reservations_order_returns(self):
-        self.start()
-        worker = self.fixture_executable("claude")
-        initial = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        hook = dedent("""\
-            if label := os.environ.get("FACTORY_REVIEW_GATE"):
-                import time
-                gate = Path(__file__).with_name(label)
-                gate.touch()
-                deadline = time.monotonic() + 20
-                while not gate.with_suffix(".release").exists() and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                assert gate.with_suffix(".release").exists()
-            """)
-        worker.write_text(worker.read_text().replace("result = os.environ.get", hook + "result = os.environ.get", 1))
-        command = [sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root), "dispatch"]
-
-        def start_review(label):
-            process = subprocess.Popen(command, env=self.worker_env(FACTORY_REVIEW_GATE=label),
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.addCleanup(process.communicate, timeout=25)
-            gate = self.area / label
-            self.addCleanup(gate.with_suffix(".release").touch, exist_ok=True)
-            deadline = time.monotonic() + 10
-            while not gate.exists() and process.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue(gate.exists())
-            return process
-
-        earlier = start_review("earlier")
-        later = start_review("later")
-        (self.area / "earlier.release").touch()
-        out, err = earlier.communicate(timeout=10)
-        self.assertEqual(earlier.returncode, 2, err.decode())
-        earlier_capture = json.loads(out)
-        self.assertTrue(earlier_capture["resumed"])
-        self.assertIn("Capture is stale", earlier_capture["return_problem"])
-        self.assertEqual(self.state()["active_verifier"], initial["report_id"])
-        self.assertIn("awaiting a valid return", self.call("complete", expected=2).stderr)
-        (self.area / "later.release").touch()
-        out, err = later.communicate(timeout=10)
-        self.assertEqual(later.returncode, 0, err.decode())
-        later_capture = json.loads(out)
-        self.assertFalse(later_capture["resumed"])
-        self.assertEqual(self.call("complete")["verifier_report"], later_capture["report_id"])
 
     def test_claude_verifier_isolates_conversations_by_run_checkout_and_role(self):
         selection = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
@@ -2673,14 +1997,14 @@ sys.exit(int(os.environ"""))
         self.fixture_executable("claude")
         builder = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         self.call("integrate")
-        self.assertIn("different role", self.report(session_id=builder["claude_session_id"], expected=2).stderr)
+        self.assertIn("different worker session", self.report(session_id=builder["claude_session_id"], expected=2).stderr)
         first = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         observer = json.loads(self.dispatch("--role", "observer", env=self.worker_env(), expected=0).stdout)
         second = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         self.assertEqual(first["claude_session_id"], second["claude_session_id"])
         self.call("cancel")
         self.start()
-        self.assertIn("another run", self.report(session_id=first["claude_session_id"], expected=2).stderr)
+        self.assertIn("does not belong", self.call("dispatch", "--recover", first["dispatch_id"], expected=2).stderr)
         replacement = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
 
         other = self.area / "other"
@@ -2702,7 +2026,7 @@ sys.exit(int(os.environ"""))
             result = self.dispatch("--role", "verifier", helper=helper, expected=2)
         self.assertIn("Helper differs from selected Factory revision", result.stderr)
         self.assertIn("(neumann-factory)", result.stderr)
-        self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+        self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
 
     def test_dispatch_return_stays_on_original_run_after_replacement(self):
         self.start()
@@ -2723,14 +2047,15 @@ sys.exit(int(os.environ"""))
         original = json.loads((old / "run.json").read_bytes())
         self.assertEqual(original["phase"], "cancelled")
         self.assertEqual(original["reports"], [])
-        self.assertEqual(original["sessions"][-1]["session_id"], result["claude_session_id"])
-        self.assertEqual(original["sessions"][-1]["attempt"], 1)
+        self.assertEqual(original["invocations"][-1]["id"], result["dispatch_id"])
+        self.assertNotIn("settlement", original["invocations"][-1])
+        self.assertTrue((Path(result["capture_directory"]) / "report.json").is_file())
         active = self.call("resume")
         replacement = json.loads((self.runs / active["run_id"] / "run.json").read_bytes())
         self.assertEqual(replacement["reports"], [])
         self.assertEqual(len(replacement["sessions"]), 1)
 
-    def test_dispatch_refuses_removed_inputs_and_wrong_runtime_before_calling_claude(self):
+    def test_dispatch_refuses_removed_inputs_before_launch(self):
         chat = "00000000-0000-4000-8000-000000000001"
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "CODEX_THREAD_ID": chat}
         claude = self.area / "claude"
@@ -2754,11 +2079,14 @@ sys.exit(int(os.environ"""))
             self.assertIn("invalid choice: 'launch'", obsolete.stderr)
             worker = self.dispatch("--role", "worker", expected=2)
             self.assertIn("invalid choice: 'worker'", worker.stderr)
-            wrong_runtime = self.dispatch("--role", "builder", expected=2)
-            self.assertIn("builder: saved runtime is codex", wrong_runtime.stderr)
+            for args in (("--role", "coordinator"), ("--role", "designer"), ("--recover", chat, "--role", "builder"),
+                         ("--abandon", chat, "--brief", str(self.assignment)), ("--recover", chat, "--abandon", chat)):
+                self.dispatch(*args, expected=2)
+            self.call("integrate", "--report", str(self.assignment), expected=2)
+            self.call("report", "builder", str(self.assignment), expected=2)
             self.assertEqual(state_file.read_bytes(), before)
             self.assertFalse(marker.exists())
-            self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+            self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
 
     def test_dispatch_requires_intact_agreement_snapshots_and_allows_recovery(self):
         self.create_run()
@@ -2826,7 +2154,7 @@ sys.exit(int(os.environ"""))
                 self.assertIn("Original assignment altered or missing: " + assignment["path"], refused.stderr)
                 self.assertEqual(record.read_bytes(), before)
                 self.assertFalse(marker.exists())
-                self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+                self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
         snapshot.write_bytes(original)
         git(self.root, "commit", "--allow-empty", "-qm", "Move HEAD without changing files")
         self.assertEqual(git(self.root, "status", "--porcelain"), "")
@@ -2834,7 +2162,7 @@ sys.exit(int(os.environ"""))
         self.assertIn("Pinned candidate HEAD or working-tree contents changed.", refused.stderr)
         self.assertEqual(record.read_bytes(), before)
         self.assertFalse(marker.exists())
-        self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+        self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
 
     def test_claude_saved_arguments_and_observations_block_the_same_result_until_fresh_dispatch(self):
         self.start()
@@ -2854,7 +2182,8 @@ sys.exit(int(os.environ"""))
             self.assertIn("reported a settings mismatch", first["return_problem"])
             self.assertEqual(self.state()["sessions"][-1]["requested"], first["requested"])
             self.assertEqual(self.state()["sessions"][-1]["observed"], first["observed"])
-            self.assertIn("reported a settings mismatch", self.report(expected=2).stderr)
+            recovered = self.call("dispatch", "--recover", first["dispatch_id"])
+            self.assertIn("reported a settings mismatch", recovered["return_problem"])
             self.assertIsNone(self.state()["active_verifier"])
             with patch.dict(os.environ, {"FACTORY_OBSERVED_EFFORT": "high"}):
                 matched = json.loads(self.dispatch(*launch, expected=0).stdout)
@@ -2864,26 +2193,6 @@ sys.exit(int(os.environ"""))
             self.assertNotEqual(second["claude_session_id"], first["claude_session_id"])
             self.assertEqual(self.state()["active_verifier"], second["report_id"])
             self.assertEqual(self.call("complete")["phase"], "complete")
-
-    def test_native_verifier_conflicts_and_failed_capture_cannot_be_submitted(self):
-        self.start()
-        self.fixture_executable("claude")
-        failed = json.loads(self.dispatch(env=self.worker_env(FACTORY_FIXTURE_DUPLICATE_RESULT="1"),
-                                          expected=2).stdout)
-        identity = failed["claude_session_id"]
-        self.assertIn("single final result", failed["return_problem"])
-        self.assertIn("Conflicting report session IDs",
-                      self.report(session_id="native-retry", session={"session_id": identity}, expected=2).stderr)
-        self.assertIn("single final result",
-                      self.report(session_id=identity, review_id=failed["dispatch_id"], expected=2).stderr)
-        self.assertIn("concrete identity", self.report(expected=2).stderr)
-        capture = Path(failed["capture_directory"])
-        capture.rename(capture.with_name("displaced-capture"))
-        self.assertIn("original captured Verifier review", self.report(session_id=identity, expected=2).stderr)
-        self.assertEqual(self.state()["reports"], [])
-        self.report(session_id="native-retry")
-        self.assertEqual(self.state()["sessions"][-1]["observed"]["model"], "unknown")
-        self.call("complete")
 
     def test_attachment_is_idempotent_and_isolated(self):
         before = {p: (self.root / p).read_bytes() for p in ("requirements.md", "AGENTS.md", ".gitignore", ".agent/project.json")}
@@ -3173,14 +2482,14 @@ sys.exit(int(os.environ"""))
                 self.assertIsNone(resumed["candidate"])
                 self.assertTrue(resumed["checkout"]["status"])
                 self.assertIn("Original assignment altered or missing: assignments/001.md", resumed["mismatches"])
-                self.assertNotIn("Dispatch the Builder directly", resumed["next_action"])
+                self.assertNotIn("Run `dispatch`", resumed["next_action"])
                 self.assertEqual(self.state(), before)
         self.assertIn("Original assignment altered or missing", self.call("integrate", expected=2).stderr)
         saved.write_bytes(original)
         self.call("resume")
         resumed = self.call("resume")
         self.assertFalse(resumed["mismatches"])
-        self.assertIn("Dispatch the Builder directly", resumed["next_action"])
+        self.assertIn("Run `dispatch`", resumed["next_action"])
 
     def test_tampered_original_assignment_metadata_cannot_redefine_the_agreement(self):
         self.create_run()
@@ -3348,7 +2657,7 @@ sys.exit(int(os.environ"""))
         self.assertIn("invalid saved status", self.call(*self.start_args(), expected=2).stderr)
         self.assertEqual(record.read_bytes(), before)
         self.assertEqual(list(self.runs.glob("*/")), [self.directory])
-        self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+        self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
         self.assertIn("invalid saved status", self.call("resume", expected=2).stderr)
         record.write_text(json.dumps(state | {"phase": "cancelled"}))
         for args in (("resume",), self.start_args()):
@@ -3381,7 +2690,7 @@ sys.exit(int(os.environ"""))
             self.assertIn(diagnostic, self.call("cancel", expected=2).stderr)
             self.assertEqual(record.read_bytes(), before)
             self.assertEqual(handoff.read_bytes(), saved_handoff)
-            self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+            self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
 
         refused({key: value for key, value in check.items() if key != "before"})
         refused(check | {"before": None})
@@ -3395,27 +2704,6 @@ sys.exit(int(os.environ"""))
             with self.subTest(field=field):
                 refused(check | {"before": {key: value for key, value in candidate.items() if key != field}})
                 refused(check | {"before": candidate | {field: None}})
-
-    def test_native_builder_aliases_do_not_cross_attempts(self):
-        self.create_run()
-        builder = self.builder_file("Builder claim.")
-        first = str(uuid.uuid4())
-        self.call("report", "builder", str(builder), "--session-id", first)
-        self.call("integrate")
-        self.call("repair")
-        for attempt in (2, 3):
-            before = self.state()
-            for operation in (("report", "builder", str(builder)), ("integrate", "--report", str(builder))):
-                self.call(*operation, "--session-id", first.upper(), expected=2)
-                self.call(*operation, "--session-id", uuid.UUID(first).hex, expected=2)
-                self.assertEqual(before, self.state())
-            self.builder_file(f"Builder claim for attempt {attempt}.")
-            self.call("integrate", "--report", str(builder), "--session-id", first.upper())
-            self.assertEqual(self.state()["sessions"][-1]["session_id"], first.upper())
-            if attempt == 2:
-                self.assignment.write_text("Rebuild the fixture within the revised implementation boundary.")
-                self.call("repair", str(self.assignment))
-        self.assertEqual(len(self.state()["reports"]), 3)
 
     def fixture_executable(self, name):
         executable = self.area / name
@@ -3446,7 +2734,7 @@ sys.exit(int(os.environ"""))
         started = self.create_run(*self.start_settings(roles))
         handoff = Path(started["handoff"]).read_text()
         self.assertIn("Run `dispatch`", handoff)
-        self.assertNotIn("integrate", handoff)
+        self.assertIn("integrate", handoff)
         self.fixture_executable("claude")
         # Launch from just the CLI and package, without a Factory checkout or live roles.
         helper = self.copy_helper(self.area / "standalone")
@@ -3488,7 +2776,7 @@ sys.exit(int(os.environ"""))
             self.assertNotIn(b"perf/trace/", scoped)
             self.assertNotIn(b"release/check/", scoped)
             self.assertNotIn(b"retain the frame budget", scoped)
-            for role in ("designer", "observer", "coordinator"):
+            for role in ("observer",):
                 with self.subTest(role=role):
                     task = self.area / "task.md"
                     task.write_text("Inspect the changed interface.")
@@ -3519,7 +2807,7 @@ sys.exit(int(os.environ"""))
         (self.directory / entry["path"]).write_text("Altered role")
         result = self.dispatch(expected=2)
         self.assertIn("Snapshot/assignment altered or missing: " + entry["path"], result.stderr)
-        self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+        self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
 
     def test_dispatch_selects_under_lock_and_releases_it_before_worker(self):
         self.start()
@@ -3540,7 +2828,7 @@ sys.exit(int(os.environ"""))
                 self.assertIn("Another helper is active", self.dispatch(expected=2).stderr)
                 for command in ("integrate", "repair", "cancel"):
                     self.assertIn("Another helper is active", self.call(command, expected=2).stderr)
-                self.assertFalse(list(self.directory.glob("artifacts/claude-*")))
+                self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
             result = json.loads(self.dispatch(expected=0).stdout)
         self.assertEqual(result["run_id"], self.run_id)
 
@@ -3699,7 +2987,8 @@ sys.exit(int(os.environ"""))
         self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, capture)
         self.assertEqual({path.relative_to(artifacts): path.read_bytes()
                           for path in artifacts.rglob("*") if path.is_file()}, replacement_artifacts)
-        self.assertEqual([path.resolve() for path in self.runs.glob("*/artifacts/claude-*")], [directory])
+        self.assertEqual([path.parent.resolve() for path in self.runs.glob("*/artifacts/*-*/invocation.json")],
+                         [directory])
         self.assertEqual((self.directory / "run.json").read_bytes(), replacement)
         self.assertFalse((self.area / "sent").exists())
 
@@ -3714,10 +3003,11 @@ sys.exit(int(os.environ"""))
                   "assignment_sha256": state["assignments"][0]["sha256"],
                   "original_assignment_sha256": state["assignments"][0]["sha256"],
                   "claude_session_id": session, "coordinator_trace_id": parent, "dispatch_id": dispatch,
+                  "capture_id": dispatch, "resumed": False,
                   "coordinator_chat_id": chat, "coordinator_turn_id": turn,
                   "worker_role": "verifier", "langsmith_native_plugin": True,
                   "started_at": state["created_at"]}
-        directory = self.directory.resolve() / "artifacts" / ("claude-" + session)
+        directory = self.directory.resolve() / "artifacts" / ("verifier-" + dispatch)
         directory.mkdir(parents=True)
         (directory / "invocation.json").write_text(json.dumps(record))
         (directory / "events.jsonl").write_text("".join(
@@ -3880,7 +3170,7 @@ sys.exit(int(os.environ"""))
             submit.assert_not_called()
 
     def test_nesting_binds_the_active_full_desktop_turn(self):
-        from neumann_factory.claude import coordinator_context
+        from neumann_factory.codex import coordinator_context
         session = "00000000-0000-4000-8000-000000000001"
         turn = "00000000-0000-4000-8000-000000000002"
         home = self.area / "codex"
@@ -4074,7 +3364,7 @@ sys.exit(int(os.environ"""))
                     result = self.dispatch("--role", "builder", expected=17)
                     summary = json.loads(result.stdout)
                     self.assertEqual(summary["exit_status"], 17)
-                    self.assertIn("PRIVATE_FIXTURE_RESULT", (Path(summary["capture_directory"]) / "stdout.jsonl").read_text())
+                    self.assertIn("PRIVATE_FIXTURE_RESULT", (Path(summary["capture_directory"]) / "report.json").read_text())
             append("event_msg", type="task_started", turn_id=turn)
             git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "off")
             local = json.loads(self.dispatch(expected=17).stdout)
@@ -4137,8 +3427,8 @@ sys.exit(int(os.environ"""))
                 failure = self.dispatch(expected=17)
             self.assertIn("exit status 23", failure.stderr)
             with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "run_checkpoint"}):
-                self.report(session_id="separate-review")
-            self.assertEqual(self.state()["sessions"][-1]["session_id"], "separate-review")
+                self.report()
+            self.assertEqual(self.state()["sessions"][-1]["role"], "verifier")
 
             self.assertTrue(self.state()["checks"][-1]["eligible"])
             with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "run_completed"}):
@@ -4168,7 +3458,7 @@ sys.exit(int(os.environ"""))
             self.assertNotIn("Tracing", result.stderr)
             self.assertFalse(self.call("resume")["mismatches"])
             self.assertTrue(self.state()["checks"][-1]["eligible"])
-            self.report(session_id="native-review")
+            self.report()
             self.assertEqual(self.call("complete")["phase"], "complete")
         self.assertEqual(receipt.read_text(), "old receipt")
         self.assertFalse((self.area / "sent").exists())
@@ -4360,18 +3650,18 @@ sys.exit(int(os.environ"""))
 
     def test_next_action_follows_builder_return_checks_and_current_review(self):
         failure = self.start_toggleable_evidence_check()
-        builder = self.builder_file("Reviewed R1 changes.")
-        returned = self.call("report", "builder", str(builder), "--session-id", "build-1")
-        self.assert_next_action("Review and integrate the current Builder return", result=returned)
+        self.fixture_executable("codex")
+        returned = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
+        self.assert_next_action("Review the Builder's changes", result=returned)
         first = json.loads(self.call("integrate", expected=1).stdout)
         self.assert_next_action("retry with integrate", result=first)
         self.assertIsNone(self.state()["active_verifier"])
         failure.unlink()
         integrated = self.call("integrate")
         self.assert_next_action("Obtain a fresh Verifier review", result=integrated)
-        failing = self.report(verdict="fail", session_id="review-failed")
+        failing = self.report(verdict="fail")
         self.assert_next_action("Inspect the current Verifier report", result=failing)
-        reviewed = self.report(session_id="review-fresh")
+        reviewed = self.report()
         self.assert_next_action("Run `complete`", result=reviewed)
         completed = self.call("complete")
         self.assert_next_action("Accepted result verified", result=completed)
@@ -4386,7 +3676,7 @@ sys.exit(int(os.environ"""))
         self.assertTrue(checks["second"]["eligible"])
         self.assertEqual(checks["unit"]["outcome"], "failed")
         initial = self.state()
-        self.report(verdict="fail", session_id="first-review")
+        self.report(verdict="fail")
         failure.unlink()
         retried = self.call("integrate")
         retry_ids = {check["check_id"] for check in retried["checks"]}
@@ -4396,7 +3686,7 @@ sys.exit(int(os.environ"""))
         self.assert_evidence_context_unchanged(initial)
         retried_event, = [item for item in self.state()["history"] if item["event"] == "integrate-retry"]
         self.assertIn("Retried outstanding checks", retried_event["reason"])
-        self.report(session_id="fresh-review")
+        self.report()
         before = self.state()
         self.assertEqual(self.call("integrate")["checks"], [])
         self.assertEqual(self.state(), before)
@@ -4405,14 +3695,12 @@ sys.exit(int(os.environ"""))
     def test_evidence_validation_refuses_superseded_citation_at_return(self):
         failure = self.start_toggleable_evidence_check()
         self.call("integrate", expected=1)
-        stale = self.verifier_file(verdict="fail").read_bytes()
+        stale = self.state()["checks"][-1]["id"]
         failure.unlink()
         self.call("integrate")
-        path = self.area / "stale.json"
-        path.write_bytes(stale)
         before = self.state()
-        self.assertIn("latest result", self.call("report", "verifier", str(path), expected=2).stderr)
-        self.assertEqual(self.state(), before)
+        self.assertIn("latest result", self.report(verdict="fail", evidence_ids=[stale], expected=2).stderr)
+        self.assertEqual(self.state()["reports"], before["reports"])
         self.report()
         self.call("complete")
 
@@ -4444,7 +3732,7 @@ sys.exit(int(os.environ"""))
         report, = state["reports"]
         active = self.directory / report["path"]
         failing = active.read_bytes()
-        passing = self.verifier_file().read_bytes()
+        passing = json.dumps(json.loads(failing) | {"verdict": "pass"}).encode()
         read_bytes = Path.read_bytes
 
         def replace_after_read(path):
@@ -4575,7 +3863,7 @@ sys.exit(int(os.environ"""))
 
     def test_failed_inconclusive_and_blocking_omissions_deny_completion(self):
         self.start()
-        self.assertIn("Missing current verifier report", self.call("complete", expected=2).stderr)
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
         for fields, diagnostic in (
             ({"verdict": "fail"}, "Verifier is fail"),
             ({"verdict": "inconclusive"}, "Verifier is inconclusive"),
@@ -4588,9 +3876,9 @@ sys.exit(int(os.environ"""))
 
     def test_new_candidate_requires_new_checks_and_report(self):
         self.start()
-        self.report(session_id="review-first")
+        self.report()
         before = self.state()
-        stale = self.verifier_file().read_bytes()
+        stale = before["candidate"]["commit"]
         (self.root / "code.py").write_text("# new candidate")
         commit(self.root)
         self.assertIn("Pinned candidate", self.call("integrate", expected=2).stderr)
@@ -4601,10 +3889,8 @@ sys.exit(int(os.environ"""))
         self.assertFalse(self.state()["checks"][0]["eligible"])
         candidate = self.call("integrate")
         self.assertNotEqual(candidate["candidate_commit"], before["candidate"]["commit"])
-        old_report = self.area / "old.json"
-        old_report.write_bytes(stale)
-        self.assertIn("candidate is stale", self.call("report", "verifier", str(old_report), expected=2).stderr)
-        self.report(session_id="review-second")
+        self.assertIn("candidate is stale", self.report(candidate_commit=stale, expected=2).stderr)
+        self.report()
         self.call("complete")
 
     def test_input_configuration_output_and_report_tampering(self):
@@ -4819,12 +4105,12 @@ sys.exit(int(os.environ"""))
         self.call("integrate")
         for used in range(1, 4):
             repaired = self.call("repair")
-            self.assertIn("Dispatch the Builder directly", repaired["next_action"])
+            self.assertIn("Run `dispatch`", repaired["next_action"])
             state = self.state()
             assignment, = state["assignments"]
             self.assertEqual((state["run_repairs"], assignment["id"], assignment["attempt"]), (used, 1, used + 1))
             self.assertIn("Obtain a fresh Verifier review", self.call("integrate")["next_action"])
-        self.report(session_id="previous-verifier")
+        self.report()
         previous = self.state()
         stale_evidence = previous["checks"][-1]["id"]
         handoff = self.directory / "handoff.md"
@@ -4857,13 +4143,12 @@ sys.exit(int(os.environ"""))
         self.call("integrate")
         integrated = self.state()
         prior = previous["reports"][-1]
-        review_id = previous["sessions"][prior["session_index"]]["review_id"]
-        self.assertIn("previous assignment", self.report(
-            session_id="previous-verifier", review_id=review_id, expected=2,
+        review_id = previous["sessions"][prior["session_index"]]["dispatch_id"]
+        self.assertIn("review ID does not match", self.report(review_id=review_id, expected=2,
         ).stderr)
         self.assertIn("latest result", self.report(evidence_ids=[stale_evidence], expected=2).stderr)
-        self.assertEqual(self.state(), integrated)
-        fresh = self.report(session_id="previous-verifier")
+        self.assertEqual(self.state()["checks"], integrated["checks"])
+        fresh = self.report()
         self.assertNotEqual(fresh["report_id"], prior["id"])
         self.assertEqual(self.state()["active_verifier"], fresh["report_id"])
 
@@ -4885,7 +4170,7 @@ sys.exit(int(os.environ"""))
         self.assertEqual(self.state(), final_attempt)
 
         self.call("integrate")
-        self.assertIn("Missing current verifier report", self.call("complete", expected=2).stderr)
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
         self.report(verdict="fail")
         pinned = self.state()
         for command in (("repair",), revise):
@@ -4902,7 +4187,7 @@ sys.exit(int(os.environ"""))
         self.assertIn(drift, handoff.read_text())
         self.assertEqual(self.state(), pinned)
         source.write_bytes(pinned_source)
-        self.report(session_id="final-verifier")
+        self.report()
         self.assertEqual(self.call("complete")["phase"], "complete")
         self.assertEqual(self.state()["run_repairs"], 10)
 
@@ -5022,7 +4307,7 @@ sys.exit(int(os.environ"""))
             instructions.write_text(instructions.read_text() + "\nLink the verified entry point.\n")
             commit(feature)
             self.call("integrate")
-            self.report(session_id="00000000-0000-4000-8000-000000000002")
+            self.report()
             completed = self.call("complete")
             self.assertEqual(completed["phase"], "complete")
             self.call("feedback", "outcome", "landing", "--run", self.run_id, "--handoff", token, expected=2)
@@ -5091,19 +4376,15 @@ mv openspec/changes/example openspec/changes/archive/2026-12-19-example
         self.assertEqual({path.relative_to(origin_run): path.read_bytes()
                           for path in origin_run.rglob("*") if path.is_file()}, original_evidence)
 
-    def test_verifier_import_refuses_report_without_evidence_ids(self):
+    def test_verifier_dispatch_refuses_report_without_evidence_ids(self):
         self.start()
+        self.fixture_executable("claude")
+        path = self.area / "claude"
+        path.write_text(path.read_text().replace('report.update(json.loads', 'report.pop("evidence_ids")\nreport.update(json.loads'))
+        result = self.dispatch(env=self.worker_env(), expected=2)
+        self.assertIn("Missing/invalid verifier evidence_ids", result.stderr)
+        self.assertEqual(self.state()["reports"], [])
         self.assertTrue(self.state()["checks"][-1]["eligible"])
-        self.report()
-        before = self.state()
-        path = self.area / "report.json"
-        report = json.loads(path.read_text())
-        del report["evidence_ids"]
-        path.write_text(json.dumps(report))
-
-        refusal = self.call("report", "verifier", str(path), expected=2)
-        self.assertIn("Missing/invalid verifier evidence_ids", refusal.stderr)
-        self.assertEqual(self.state(), before)
 
 
 if __name__ == "__main__":

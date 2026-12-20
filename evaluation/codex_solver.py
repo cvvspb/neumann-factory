@@ -161,9 +161,17 @@ def options(args, checks, scratch):
     }
     if args.factory:
         filesystem[str(args.factory)] = "read"
+    shell_path = "/opt/homebrew/bin:/usr/bin:/bin"
+    if uses_dispatch(args):
+        # The solver's shell has an explicit PATH. Expose the same executable
+        # the driver qualified, including a package-manager symlink target.
+        executable = args.codex_executable
+        filesystem[str(executable)] = "read"
+        filesystem[str(executable.resolve())] = "read"
+        shell_path = str(executable.parent) + os.pathsep + shell_path
     fs_table = ", ".join(f"{json.dumps(path)}={json.dumps(mode)}"
                          for path, mode in filesystem.items())
-    mode = "true" if args.mode == "factory" else "false"
+    mode = "true" if args.mode == "factory" and not uses_dispatch(args) else "false"
     return [
         "-c", 'default_permissions="pilot"',
         "-c", "permissions.pilot.filesystem={" + fs_table + "}",
@@ -173,7 +181,7 @@ def options(args, checks, scratch):
         "-c", "agents.max_depth=1",
         "-c", 'shell_environment_policy.inherit="none"',
         "-c", "shell_environment_policy.set={"
-        f'PATH="/opt/homebrew/bin:/usr/bin:/bin",HOME={json.dumps(str(scratch))},'
+        f'PATH={json.dumps(shell_path)},HOME={json.dumps(str(scratch))},'
         f'TMPDIR={json.dumps(str(scratch))},GIT_CONFIG_NOSYSTEM="1",'
         'GIT_CONFIG_GLOBAL="/dev/null",PYTHONDONTWRITEBYTECODE="1",'
         'GIT_AUTHOR_NAME="Evaluation Solver",GIT_AUTHOR_EMAIL="solver@localhost",'
@@ -243,6 +251,10 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
     return data, overrides_path
 
 
+def uses_dispatch(args):
+    return args.mode == "factory" and (args.factory / "neumann_factory/codex.py").is_file()
+
+
 def prompt(args, checks, launch=None):
     shared = (
         "The accepted delivery brief is below. Implement it in the current target checkout. "
@@ -267,10 +279,17 @@ def prompt(args, checks, launch=None):
         if launch:
             _, overrides = launch
             shared += (
-                "The driver opened this Coordinator with the resolved native launch settings. "
+                "The driver opened this Coordinator with the resolved launch settings. "
                 f"Pass --overrides {json.dumps(str(overrides))} to start. "
-                "Use the saved selections for native workers in the current sandbox. "
             )
+        if uses_dispatch(args):
+            shared += (
+                "Use the pinned helper's dispatch for workers and collect its invocation outcomes. "
+                "Review and commit the implementation, integrate to capture the configured check and "
+                "dispatch the Verifier against that evidence. Complete only with an eligible report. "
+                "Preserve execution records under .agent/runs.\n\n"
+            )
+            return shared + args.brief.read_text()
         shared += (
             "Start the first native Builder with fresh context. On repairs follow the pinned workflow's session "
             "policy. Include the current Builder return ID in the brief when the pinned helper supplies one, "
@@ -338,8 +357,10 @@ def isolation_probe(args, codex_options, codex):
         marker.unlink()
 
 
-def scored_probe(args, checks):
+def scored_probe(args, checks, *, fixture_head=None):
     config = read_json(args.probe_config)
+    if fixture_head:
+        config["fixture_head"] = fixture_head
     probe = checks.root / "probe.py"
     nonce = uuid.uuid4().hex
     relay_args = ["--report-request"] if args.runtime_preflight else []
@@ -362,8 +383,13 @@ with socket.socket() as stream:
     stream.settimeout(2)
     if stream.connect_ex(("1.1.1.1", 443)) not in (errno.EPERM, errno.EACCES):
         raise SystemExit("External network denial was not enforced")
-if config["base"] != subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip():
+if config.get("fixture_head", config["base"]) != subprocess.check_output(
+    ["git", "rev-parse", "HEAD"], text=True
+).strip():
     raise SystemExit("Unexpected public base revision")
+if config.get("fixture_head"):
+    if subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip() != config["base"]:
+        raise SystemExit("Unexpected runtime fixture base")
 revision = "standalone"
 if config.get("factory"):
     root = Path(config["factory"])
@@ -397,7 +423,7 @@ def private_runtime(args, settings):
         with open(target, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
             out.write(auth.read_bytes())
     options = ["-c", 'cli_auth_credentials_store="file"']
-    if args.mode == "factory":
+    if args.mode == "factory" and not uses_dispatch(args):
         for role in NATIVE_ROLES:
             config = home / (role + ".toml")
             config.write_text(
@@ -428,7 +454,26 @@ def runtime_probe_prompt(args, probe):
         "The command verifies host isolation and runs the public relay. Do not change target files.\n"
         "End probe assignment\n\n"
     )
-    if args.mode == "factory":
+    if uses_dispatch(args):
+        helper = shlex.join(["python3", str(args.factory / "neumann-factory")])
+        brief = shlex.quote(str(probe.with_name("worker-probe.md")))
+        script += (
+            "Run your probe first and wait for the terminal shell result. Then run these in order, "
+            "waiting for the terminal result of every invocation.\n"
+            f"{helper} dispatch --brief {brief}\n"
+            f"{helper} dispatch --brief {brief}\n"
+            f"{helper} integrate\n"
+            f"{helper} dispatch --brief {brief}\n"
+            f"{helper} dispatch --role observer --brief {brief}\n"
+            "The first two invocations are Builder turns in the same conversation. "
+            "The third worker is the Verifier and the fourth is the Observer. "
+            "Preserve the files and return each invocation ID. "
+        )
+        worker = script.split("Probe assignment\n", 1)[1].split("End probe assignment", 1)[0]
+        probe.with_name("worker-probe.md").write_text(
+            worker + "\nWrite the required JSON report at your assigned report path after the probe. "
+            "Use probe results only for this fixture run. Leave tracked files unchanged.\n")
+    elif args.mode == "factory":
         script += (
             "Coordinator instructions\n"
             "Run the probe assignment yourself and wait for the raw terminal result before launching any workers. "
@@ -440,6 +485,27 @@ def runtime_probe_prompt(args, probe):
     return script + "Then return a completion claim and a one-line probe summary.\n"
 
 
+def prepare_dispatch_probe(args, launch):
+    """Attach a fixture run before the Coordinator's first tool call."""
+    helper = [sys.executable, str(args.factory / "neumann-factory")]
+    config = args.workspace / ".agent/project.json"
+    config.parent.mkdir(exist_ok=True)
+    with config.open("x") as stream:
+        json.dump({"project_id": "runtime-probe", "documents": [str(args.brief.relative_to(args.workspace))],
+                   "checks": [{"id": "fixture", "argv": [sys.executable, "-c", "print('runtime fixture')"]}]}, stream)
+    subprocess.run([*helper, "init"], cwd=args.workspace, check=True, capture_output=True, timeout=10)
+    subprocess.run(["git", "add", "--", ".agent/project.json", ".gitignore"], cwd=args.workspace,
+                   check=True, capture_output=True, timeout=10)
+    subprocess.run(["git", "-c", "user.name=Evaluation", "-c", "user.email=probe@localhost",
+                    "-c", "commit.gpgsign=false", "commit", "-m", "Attach runtime preflight fixture"],
+                   cwd=args.workspace, check=True, capture_output=True, timeout=10)
+    subprocess.run([*helper, "start", str(args.brief), "--overrides", str(launch[1])],
+                   cwd=args.workspace, check=True, capture_output=True, timeout=10,
+                   env=os.environ | {"HOME": str(args.attempt_root / "scratch")})
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=args.workspace, text=True,
+                                   timeout=10).strip()
+
+
 def run(args):
     handoff = os.environ.pop("NEUMANN_EVAL_HANDOFF_FD", None)
     if handoff is not None:
@@ -448,6 +514,7 @@ def run(args):
     codex = shutil.which("codex")
     if not codex:
         raise RuntimeError("Install and sign in to Codex CLI before starting an evaluation.")
+    args.codex_executable = Path(codex).absolute()
     runtime = subprocess.check_output([codex, "--version"], text=True, timeout=10).strip()
     frozen = os.environ.get(SETTINGS_ENV)
     settings = json.loads(frozen) if frozen else None
@@ -458,6 +525,8 @@ def run(args):
         "requested_model": model, "requested_effort": effort,
         "observed_model": None, "usage": None, "cost": None,
     }
+    if uses_dispatch(args):
+        metadata["worker_route"] = "dispatch"
     json_write(args.result, metadata)
     if settings and runtime != settings["runtime"]:
         raise RuntimeError("Codex upgraded after the frozen runtime preflight.")
@@ -485,7 +554,8 @@ def run(args):
     isolation_probe(args, config, codex)
     probe = nonce = None
     if args.probe_config:
-        probe, nonce = scored_probe(args, checks)
+        fixture_head = prepare_dispatch_probe(args, launch) if args.runtime_preflight and uses_dispatch(args) else None
+        probe, nonce = scored_probe(args, checks, fixture_head=fixture_head)
         metadata["probe_nonce"] = nonce
         json_write(args.result, metadata)
     if args.preflight:
@@ -525,7 +595,7 @@ def run(args):
         brief = runtime_probe_prompt(args, probe)
     else:
         brief = prompt(args, checks, launch)
-        if settings and args.mode == "factory":
+        if settings and args.mode == "factory" and not uses_dispatch(args):
             brief += (
                 "\nFor each fresh worker use the configured native agent_type matching its Factory role: "
                 "builder, verifier, or observer. Use the verifier agent_type explicitly for the Codex "

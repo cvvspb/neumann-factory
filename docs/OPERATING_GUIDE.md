@@ -894,79 +894,27 @@ RUN=$(printf '%s\n' "$START" | python3 -c 'import json, sys; print(json.load(sys
 ```
 
 Keep `RUN` to locate saved evidence. The ten commands are `init`,
-`roles`, `start`, `dispatch`, `report`, `integrate`, `repair`,
+`roles`, `start`, `dispatch`, `integrate`, `repair`,
 `cancel`, `resume` and `complete`. Delivery commands select the checkout's
 sole active run. The helper refuses ambiguous selection or incomplete records.
 
-Open the initial handoff and launch the Builder with the saved settings, using
-the native host for Codex or `dispatch` in building for Claude Code. Read
-only the worker's pinned role snapshot under `inputs/`. The executing helper
-must match the recorded Factory revision. An already-open Coordinator can
-omit `--overrides` at start and use current defaults.
+Open the handoff and run `dispatch` in the feature worktree to launch the
+Builder. During building, run development diagnostics directly. Review and
+commit authorised changes, then use `integrate` to pin the reviewed commit and
+capture every configured check. Initial integration requires any Builder to
+be stopped and settled. A failed handoff stays visible when its work is
+integrated. The Coordinator can also integrate reviewed work it produced
+directly.
 
-During building, edit ordinary files and guides, commit when ready and run
-development diagnostics directly. The handoff distinguishes the historical
-starting commit and observed checkout from the pin, which is null in building.
-The run retains its accepted requirements and configured checks. Valid changes
-confined to role defaults apply to future runs.
+Each configured check writes under `checks/check-<execution-id>/`. Its record
+includes the command, before and after checkout, inputs, attempt, output paths
+and hashes. If a check fails, restore any drift and retry `integrate` on the
+same candidate for failed or missing results. Running another check withdraws
+previous review approval.
 
-Review the Builder's work and commit only the authorised files. Run
-`integrate` to pin the clean commit, snapshot committed guide changes and
-capture every configured check. Supply a native Builder claim with
-`integrate --report FILE [--session-id ID]` if it has yet to be recorded.
-Take the native `builder_return_id` from `resume` or the handoff in building
-and give it to the Builder before the turn. The original report starts with
-`Builder return ID: ID` on its own line. Keep that ID, the return bytes and any
-host-observed producer ID together. A repeat import of the same current return
-keeps its report identity. Before another turn in the same attempt, collect
-the previous return and give the Builder the new ID from `resume`. If you need
-to replace a Builder before registering its return, follow the
-[native replacement procedure](#replace-an-outstanding-native-request).
-Integration persists the pin before launching checks and reports their outcomes.
-Each result includes the command, before and after checkout, inputs, attempt,
-output paths and hashes. An ineligible or failed check leaves the run verifying.
-After restoring any drift, run `integrate` again on the same pin to retry
-failed or missing results. Passing evidence stays eligible. A new captured
-check withdraws any earlier approval. Development diagnostics run separately.
-
-After checks qualify, obtain a new Verifier verdict for the pinned commit,
-accepted inputs and latest evidence IDs. Claude dispatch records its return
-automatically. For a native review, submit the original JSON with the available
-identity in one command. See the required shape in [the Verifier role](../roles/verifier.md).
-
-```sh
-python3 "$FACTORY/neumann-factory" report verifier /path/to/verifier.json --session-id "$VERIFIER_ID"
-python3 "$FACTORY/neumann-factory" complete
-```
-
-After integration and checks, take the native `verifier_review_id` from
-`resume` or the handoff and give it to the Verifier with the current evidence.
-Use the original report with that review ID. A retry with identical bytes and
-producer identity retains the original report and leaves the current verdict
-in place. The helper checks the cited evidence and known provenance. A passing
-verdict cannot contain blocking omissions. If you need to replace a Verifier
-before registering its verdict, follow the
-[native replacement procedure](#replace-an-outstanding-native-request).
-
-### Replace an outstanding native request
-
-Plain `resume` is read-only for saved run state. It regenerates the handoff
-and returns the same native request ID while the request context is unchanged.
-Submit native Builder and Verifier reports when the original returns arrive.
-
-If you need to replace an outstanding request before its report is registered,
-account for the outstanding workers and confirm the displaced turn has ended.
-Inspect the actual checkout for work the Builder left and preserve the original
-request, available results and evidence. Run `resume --takeover` with the
-matching Factory helper before starting the replacement, even in the same
-Coordinator session. This retires the outstanding native request IDs while
-preserving the current attempt, repair budget and captured checks.
-
-Give the replacement Builder the fresh `builder_return_id`, current assignment,
-checkout context and repair findings. Give the replacement Verifier the fresh
-`verifier_review_id`, current candidate, requirements, captured checks and
-outstanding findings. Reject any delayed response bearing a retired ID, even if
-it arrives first. Preserve it with its original request evidence.
+After current checks qualify, use `dispatch` for the Verifier, then
+`complete` after a qualifying pass. Completion checks the registered report
+at its original path together with its recorded hash and evidence.
 
 ## Pause, resume and repair
 
@@ -1013,9 +961,9 @@ Historical inspection leaves those files intact.
 The active handoff explains outstanding checks, input and evidence drift,
 repairs used and review eligibility. Use `resume --takeover` to record
 replacement ownership of the active run before issuing delivery commands.
-The existing pin, settings and evidence carry through takeover. The same
-command retires an [outstanding native request](#replace-an-outstanding-native-request)
-before you replace it.
+The pin, settings, evidence and pending invocations carry through takeover.
+Reconcile pending invocations by ID before continuing delivery. An earlier
+Verifier approval remains ineligible while a newer review is pending.
 
 An unfinished check shows its evidence ID and available process details.
 Investigate side effects and ensure the process and descendants have stopped.
@@ -1044,7 +992,7 @@ project root. It does not prevent an otherwise valid repair.
 The attempt started by the tenth repair can still be integrated, verified and
 completed. If replacement work is needed at the limit, obtain a human scope
 decision before proceeding. Stop earlier when progress stalls. Use
-`report observer FILE [--session-id ID]` for native advice. The Coordinator
+`dispatch --role observer --brief FILE` for an advisory investigation. The Coordinator
 decides how to act on it.
 
 After accounting for surviving workers, use `cancel` to end the run.
@@ -1055,200 +1003,65 @@ a cancellation message. Integration and repair record their own history.
 
 ## Worker sessions in the installed runtime
 
-For each dispatch, read the role's selected `runtime`, `model` and `effort` in
-`run.json` or use the `role_settings` and `framework_revision` returned by
-`resume`. The `roles` command always resolves a fresh launch. Older runs
-without stored choices leave the model and effort to the runtime.
-Run settings follow the run through fresh sessions, assignment changes and
-repairs. Valid changes to project role defaults and changes to user defaults
-affect future runs. The current run retains its saved settings, sources and
-configuration snapshot. Restore other changes to the project attachment
-before continuing the current run.
+`dispatch` applies the active run's saved runtime, model and effort through
+the installed Codex or Claude Code CLI. It sends the pinned role, original
+agreement and assignment. A focused task can be supplied with `--brief FILE`.
+In building, default dispatch selects Builder. In verifying, it selects
+Verifier once all required check results qualify. Retry integration or use
+`dispatch --role observer` to investigate outstanding checks.
 
-When using Codex's native fresh subagents (`fork_turns: "none"`), apply the saved
-`model` and `effort` through the host's per-spawn model and reasoning effort
-controls where available.
-Each brief supplies the target and Factory checkout paths, run ID, the worker's
-own pinned role and relevant canonical sources. Give the Builder its assignment,
-and the Observer its bounded question and staged reading order. For the initial
-Verifier brief, follow the [Coordinator role](../roles/coordinator.md) and give
-the accepted agreement, authoritative requirements, and references to the
-baseline, pinned candidate, review diff and captured evidence. Omit Builder
-conclusions, solution summaries, inline implementation diffs and implementation
-tests. The Verifier derives scenarios from the agreement and pre-change
-behaviour before inspecting the implementation. Give a resumed Coordinator
-the checkout, run and its pinned role pointers. The Coordinator imports
-returns and captures checks.
+Default dispatch continues an eligible Builder or Verifier conversation within
+the run. A correction for a missing or malformed report can continue its
+conversation if the preceding turn is known and reusable. Explicit
+`--role builder` or `--role verifier` starts fresh. Observer always starts
+fresh. A definite pre-start resume refusal can trigger fresh dispatch with a
+new opening and invocation. Each fresh Verifier follows the initial scenario
+procedure in [the Verifier role](../roles/verifier.md).
 
-The installed Codex CLI can apply the saved arguments when opening a fresh
-session directly. Here `MODEL` and `EFFORT` come from the saved selection for
-the role being launched.
+Verifier and Observer openings reference a local `review.diff`, comparing
+the run baseline with the review candidate or dispatch checkout. A Verifier
+gets the current review ID and the names, execution IDs and output paths of
+the latest required checks. The Verifier consults the diff after deriving
+initial scenarios. A continued Verifier uses its earlier findings and checks
+the current evidence. Factory revalidates the checkout and inputs before
+startup and at return.
 
-```sh
-codex exec --json -C "$PROJECT" \
-  --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" - < /path/to/fresh-role-brief.txt
-```
+Runtime permissions govern tool and file access, including the report path.
+For Claude Code, confirm that the user's consent covers the actual batch,
+recipient, material and rechecks before sending anything. Ordinary Claude Code
+startup requires subscription sign-in and uses `--permission-prompts none`.
+Use it in trusted projects, where unattended startup can run project and user
+hooks. Factory preserves inherited `CLAUDE_CODE_SAFE_MODE`. The optional
+[LangSmith plugin path](#link-a-dispatch-to-eu-langsmith) uses its existing
+configured startup controls. Report unavailable access to the Coordinator.
 
-For a follow-up turn, use the exact thread ID returned by the earlier
-`thread.started` event for this role and run. Wait for the previous turn to
-finish and include the new return or review ID in the brief. Keep the
-role's permissions in `SANDBOX` (such as `read-only` for the Verifier)
-and check the returned thread ID before importing.
-A shortcut such as `--last` could select another role or checkout.
+Each invocation gets an ignored
+`.agent/runs/<run-id>/artifacts/<role>-<invocation-id>/` directory containing
+the exact `prompt.md`, raw `stdout.jsonl` and `stderr.log`, lifecycle events
+and `invocation.json`. The worker creates `report.json` there. Factory records
+the original report's path and hash after a successful, attributable turn.
+Reports are claims. Configured checks have separate capture paths. Requested
+settings and runtime observations are recorded separately, with missing
+observations unknown. An observed settings mismatch disqualifies the report.
 
-```sh
-codex exec -s "$SANDBOX" -C "$PROJECT" resume --json \
-  --model "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" \
-  "$THREAD_ID" - < /path/to/follow-up-brief.txt
-```
+### Reconcile an interrupted invocation
 
-Normally continue the Builder after a repair or revised assignment when the
-host can reliably address the same conversation. Supply the current assignment,
-repair findings and current return ID, and have the Builder inspect the
-checkout before editing. Account for the previous turn and its edits before
-continuing or replacing it. The Coordinator may choose a fresh Builder with
-the saved settings. With a native host, collect the response to the requested
-turn and discard delayed responses from a replaced worker.
+`resume` identifies any outstanding invocation and the next action. If the
+terminal capture finished but registration was interrupted, use
+`dispatch --recover ID`. Recovery validates the original capture and report,
+then registers the report or records the reason it cannot qualify. Repeating
+recovery returns the recorded result. If the capture lacks a trustworthy
+terminal outcome, wait for any live worker. Once you have confirmed the
+worker stopped and accounted for its effects, use `dispatch --abandon ID`.
+The helper preserves the available files. An abandoned invocation cannot
+register a delayed report, and an abandoned or failed newer review cannot
+restore an earlier pass.
 
-Start a separate session for the first Verifier. Continue the same run's
-Verifier after a repair or revised assignment when the host can address that
-conversation reliably and the prior turn has ended. Use a fresh Verifier with
-the saved settings if continuation is unavailable, the turn outcome is unknown,
-or repeated misunderstandings or conflicting assessments call for another
-reviewer. In follow-up briefs, include the earlier Verifier findings and the
-current evidence so the reviewer can revisit the scenarios and add cases for
-the repair and relevant regressions.
-An Observer starts in a fresh session for each question. A Coordinator can resume from the
-saved run files in a fresh or [existing chat](#already-open-coordinator).
-When opening a session manually, supply the role instructions, original
-agreement, current assignment and any focused task or review context.
-The native host controls the session's tools, permission modes and sandbox.
-Role instructions define the work each agent may do. If required access is
-unavailable, report what it blocks and continue independent work.
-
-Submit an original native return with `report ROLE FILE [--session-id ID]`
-for builder, verifier or observer. Use the host-observed producer ID when
-available. If the report includes an ID, it must agree. Reports are claims.
-The helper checks known provenance and refuses stale or mismatched
-producers. Runtime observations from automated captures stay separate from
-requested settings. Unknown observations stay unknown.
-
-If the runtime rejects a setting, preserve its diagnostic and report the role,
-setting and reason. Retry the same selection if access returns. To change
-settings, account for surviving workers, cancel the old run and link it in
-the new assignment with the reason for replacement. Resolve the replacement
-choices with `roles coordinator` and pass any original caller
-overrides to `start ASSIGNMENT --overrides FILE`. Obtain the scope decision if the old run reached its
-repair limit. A replacement can reuse a suitable commit with fresh evidence.
-
-## Dispatch a Claude Code worker
-
-The Coordinator uses `dispatch` for delivery roles assigned to Claude Code.
-Its task options are `--role` and `--brief`. Dispatch requires an active
-run and subscription sign-in. It applies the selected role's saved model
-and effort automatically. For roles assigned to Codex, use the host or
-native CLI as described above.
-
-**Dispatch only in projects you trust.** Unattended Claude Code can read
-project instructions, load skills and plugins, and run project or user hooks
-without an interactive trust prompt. Review those settings before dispatch.
-Role duties and evidence requirements still apply.
-
-During verification, this command supplies a focused brief and continues a
-usable Verifier conversation.
-
-```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch \
-  --brief /path/to/review.md
-```
-
-`dispatch` sends the selected role's checked snapshot text, checkout and
-run pointers, and the task to Claude. If you omit `--role`, building selects
-Builder and verifying selects Verifier. Both continue the role's latest
-usable conversation within the same run. After a definitive pre-start refusal
-because the saved conversation is missing, dispatch preserves the failed
-capture and starts a fresh conversation. After an interruption or uncertain
-return, inspect the capture and account for the worker before proceeding.
-An unregistered Builder dispatch requires recovery of its exact return or an
-explicit fresh Builder after the worker has stopped. The checkout prevents
-overlapping dispatched Builders, including when a launcher exits while its
-worker still holds the lock. An outstanding Verifier invocation prevents
-completion on an earlier verdict. Use `dispatch --role builder` or
-`dispatch --role verifier` to explicitly start a fresh conversation with
-the saved settings. If required checks
-are outstanding, retry integration first or name an explicit role for
-investigation. By default, workers
-receive the Coordinator's saved assignment in full. Each worker follows the
-shared requirements and the procedures assigned to its role, so a mandatory
-Verifier release check reaches the Verifier and a Builder-only trace-analysis
-skill applies only to the Builder.
-
-Use `--brief FILE` for a focused task. Every worker gets the saved original
-agreement and current execution brief paths. Builders also receive the current
-assignment text and a pointer to the last Verifier findings if available.
-For the first Verifier review, use `--brief FILE` with the
-[Coordinator role's initial brief](../roles/coordinator.md). The Verifier
-opens the supplied `review.diff` after deriving its scenarios. The run retains
-its assignment and attempt.
-
-For a background delivery, check the saved Verifier and proposed material
-against the displayed scope and the user's explicit go in the saved assignment.
-A Claude Code approval covers only the disclosed batch, recipient, review
-material and necessary rechecks. A repair within that scope uses the recorded
-approval. Return to the original conversation for a decision before sending
-to a new recipient or including additional material, such as a private
-production export. If the host denies an otherwise approved dispatch, report
-the denial and preserve the affected verification step.
-
-Claude Code controls tool availability, permission modes and sandbox policy.
-Dispatch uses `--permission-prompts none` for every role. Report unavailable
-access and its effect on the assignment to the Coordinator, then continue
-independent work.
-
-Ordinary dispatch leaves startup to Claude Code. The Factory omits
-`--safe-mode` and preserves an inherited `CLAUDE_CODE_SAFE_MODE`. This applies
-with Factory tracing off, in metadata mode and when tracing preparation
-fails. A [native LangSmith plugin](#link-a-dispatch-to-eu-langsmith) selected
-through repository settings uses the dedicated plugin startup described below.
-
-The Verifier and Observer prompts point to a local `review.diff`. In verifying,
-the prompt identifies the pinned candidate and the diff compares the run's
-starting commit with that exact commit. During building, the diff compares the
-starting commit with dispatch HEAD and includes tracked working-tree changes.
-The helper uses Git's built-in diff and rechecks the selected run and any pin
-after subscription preflight, before launch and on worker return. Drift
-detected on return invalidates the review even if the checkout is restored
-before return registration. A Verifier capture retains its launch context. Read ignored evidence by its
-recorded path because searches can skip those files. The Verifier can use
-available tools for independent diagnostics while preserving the candidate,
-acceptance criteria, run state and evidence. Only the Coordinator writes run
-state, integrates implementation changes and captures authoritative checks.
-Missing mandatory evidence blocks a pass. Dispatch grants no authority to
-publish or deploy.
-
-Each Builder and Verifier dispatch has its own `capture_directory` under
-`.agent/runs/<run-id>/artifacts/claude-<dispatch-id>/`, even when the Claude
-conversation ID is reused. Observer captures use the session ID.
-Dispatch writes raw stdout and
-stderr along with the exact supplied `prompt.md`, `invocation.json` and
-`events.jsonl`. To check what entered context, inspect that prompt and the file
-reads observed in the local stream. A runtime inventory can list skill names.
-`dispatch` records `worker_dispatched` before starting Claude and `worker_outcome`
-when the process returns or the command catches a failure. The events and
-invocation record share the dispatch, project, run, assignment, attempt and
-Claude session IDs. A dispatch without an outcome event indicates an incomplete
-event record. The invocation retains the requested selection, the runtime's
-observations and any disagreement. The capture's exit status preserves the
-runtime's own outcome.
-
-Dispatch records the finished invocation and validates its single final
-return under the checkout lock. Failed, mismatched and stale outcomes stay
-inspectable against the original run. If the capture finished but registration
-was interrupted, recover it with `report ROLE FILE --session-id ID` using
-the producer's runtime identity and the exact final report bytes from the saved
-stream. The Builder return ID and the Verifier report's `review_id` identify
-their respective dispatches. The helper
-checks those bytes against that invocation and deduplicates the return.
+Both commands operate on the exact invocation in the active run. A checkout
+lease protects a running Builder, and the durable reservation blocks initial
+integration until settlement. Use the saved diagnostic if a launch setting
+fails. To change settings, account for workers, cancel the old run and link
+it in the replacement assignment with the reason.
 
 ### Select factory tracing for a checkout
 
@@ -1277,7 +1090,7 @@ Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with time
 | Event | Additional metadata |
 | --- | --- |
 | `run_started`, `run_checkpoint`, `run_completed` | Saved `phase`, `created_at`, `framework_revision`, `blocker_count` for observed integrity discrepancies and unfinished checks, and the Coordinator chat ID when available. Saved delivery operations emit `run_checkpoint`. Ordinary resume has no callback. |
-| `worker_dispatched` | `dispatch_id`, `worker_session_id`, `worker_role`, `runtime` (`claude-code`) and any observed Coordinator chat and turn IDs. The local dispatch record already exists. |
+| `worker_dispatched` | `dispatch_id`, `worker_session_id`, `worker_role`, `runtime` (`codex` or `claude-code`) and any observed Coordinator chat and turn IDs. The local dispatch record already exists. |
 | `worker_outcome` | The same worker identity, `started_at`, `duration_ms`, process `exit_status` (null if unavailable), `interrupted` when observed, and the stream metadata below. The local outcome has been saved. |
 
 Building and verifying phases supply the default Builder and Verifier roles. The `--role` option selects the role and its trace label. The optional `model` comes from session initialisation, or the first observed assistant model if initialisation omits it. The `models` array identifies the model reported by each observed response and includes timing, block types and input usage where available. The `tools` array carries an observation ID, a built-in tool name (or `Tool call`), and an outcome of `returned`, `error` or `result_unobserved`. A tool's optional `model_response_id` matches the corresponding entry in `models`. Model identity stays unknown when the runtime omits it, even with a saved model selection.
@@ -1287,7 +1100,7 @@ thread at dispatch, including after resumption in a different chat. It adds
 `coordinator_turn_id` when the active thread's rollout identifies a turn.
 This applies to Desktop, CLI and Work Mode threads. When no thread is
 available, the dispatch still carries its run and worker identities.
-The worker retains its own Claude session ID across continued invocations. Inherited native identity
+A continued worker retains its runtime session ID across invocations. Inherited native identity
 variables are cleared from its environment even when tracing is off. The
 common protocol contains metadata only. The local capture can include
 prompt text, responses, tool arguments and raw results. An integration must

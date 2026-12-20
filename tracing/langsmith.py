@@ -128,6 +128,12 @@ def start_run_trace(root, run, state):
     return sync_run_trace(run, state)
 
 
+def worker_trace_identity(record):
+    if "claude_session_id" in record:
+        return "claude_session_id", record["claude_session_id"]
+    return "worker_session_id", record.get("session_id", "unknown")
+
+
 def link_factory_trace(directory, receipt, dispatch, runs):
     path = local(directory.parent.parent, RUN_TRACE_RECEIPT)
     if not path.is_file():
@@ -138,8 +144,10 @@ def link_factory_trace(directory, receipt, dispatch, runs):
     factory_id = parent["trace_id"]
     worker_id = receipt["trace_id"]
     started, finished = dispatch["started_at"], dispatch["finished_at"]
-    metadata = {key: dispatch[key] for key in ("project_id", "run_id", "assignment_id",
-                                               "attempt", "claude_session_id")}
+    field, worker = worker_trace_identity(dispatch)
+    label = "Claude" if field == "claude_session_id" else "Codex"
+    metadata = {key: dispatch[key] for key in ("project_id", "run_id", "assignment_id", "attempt")}
+    metadata[field] = worker
     metadata.update(factory_trace_id=factory_id, worker_trace_id=worker_id)
     for span in runs:
         span["extra"]["metadata"]["factory_trace_id"] = factory_id
@@ -154,7 +162,7 @@ def link_factory_trace(directory, receipt, dispatch, runs):
         pass
     runs.append({
         "id": identity, "trace_id": factory_id, "parent_run_id": factory_id,
-        "name": "Claude worker trace", "run_type": "chain", "session_name": receipt["project"],
+        "name": f"{label} worker trace", "run_type": "chain", "session_name": receipt["project"],
         "start_time": started, "end_time": finished, "inputs": metadata, "outputs": outputs,
         "dotted_order": parent["dotted_order"] + "." + dotted_segment(datetime.fromisoformat(started), identity),
         "extra": {"metadata": {**metadata, "thread_id": parent["coordinator_chat_id"]}},
@@ -176,8 +184,9 @@ def validate_dispatch(directory, record):
 
 
 def validate_trace_receipt(receipt, record, destination):
+    field, worker = worker_trace_identity(record)
     require(isinstance(receipt, dict) and receipt.get("trace_id") == record["dispatch_id"]
-            and receipt.get("claude_session_id") == record["claude_session_id"]
+            and receipt.get(field) == worker
             and receipt.get("trace_start_time") == record["started_at"],
             "The trace receipt belongs to a different dispatch.")
     require(receipt.get("api_url") == EU_LANGSMITH_API
@@ -198,9 +207,10 @@ def publish_eu_trace(destination, directory, record, observation):
 
 def submit_eu_trace(destination, directory, record, observation):
     receipt_path = local(directory, "langsmith.json")
+    field, worker = worker_trace_identity(record)
     receipt = {
         "api_url": EU_LANGSMITH_API, **destination, "trace_id": record["dispatch_id"],
-        "trace_start_time": record["started_at"], "claude_session_id": record["claude_session_id"],
+        "trace_start_time": record["started_at"], field: worker,
     }
     if receipt_path.is_file():
         previous = read_json(receipt_path)
@@ -346,9 +356,9 @@ def nest_worker_trace(project, directory, record, publication):
     verify_run_storage(project)
     run, state = load_run(project, record["run_id"])
     session = str(uuid.UUID(record["claude_session_id"]))
-    capture_id = record.get("capture_id", session)
-    require(capture_id == (record["dispatch_id"] if "capture_id" in record else session)
-            and directory == local(run, "artifacts/claude-" + capture_id)
+    capture_id = record["capture_id"]
+    require(capture_id == record["dispatch_id"]
+            and directory == local(run, "artifacts/" + record["worker_role"] + "-" + capture_id)
             and record["project_root"] == str(project) and record["project_id"] == state["project_id"]
             and session == record["claude_session_id"] and record.get("worker_role") and record.get("finished_at")
             and read_json(local(directory, "invocation.json")) == record,
@@ -493,7 +503,7 @@ def prepare_dispatch(project, request):
                 # Keep the outcome publication bound to the same destination as native startup.
                 "plugin_env": {"NEUMANN_LANGSMITH_EU_PROJECT": destination.get("project", ""),
                                "NEUMANN_LANGSMITH_PROFILE": destination.get("profile", "")}}
-    if native is None:
+    if native is None or request["dispatch"].get("runtime") == "codex":
         return settings
     require(destination, "Native tracing needs an EU project and profile.")
     plugin = (project / Path(native).expanduser()).resolve()
@@ -567,12 +577,16 @@ def activity_spans(observation, worker):
 
 def langsmith_runs(record, tracing_project):
     dispatch_id = str(uuid.UUID(record["dispatch_id"]))
-    session_id = str(uuid.UUID(record["worker_session_id"]))
+    claude = record.get("runtime") in (None, "claude-code")
+    label_runtime = "Claude" if claude else "Codex"
+    session_id = record["worker_session_id"]
+    if session_id != "unknown" or claude:
+        session_id = str(uuid.UUID(session_id))
     start, end = record["started_at"], record["timestamp"]
     metadata = {key: record[key] for key in ("project_id", "run_id", "assignment_id", "attempt",
                 "dispatch_id", "capture_id", "resumed", "worker_role", "runtime",
                 "coordinator_chat_id", "coordinator_turn_id") if key in record}
-    metadata["claude_session_id"] = session_id
+    metadata["claude_session_id" if claude else "worker_session_id"] = session_id
     started = datetime.fromisoformat(start)
     root_order = dotted_segment(started, dispatch_id)
     outcome = {"exit_status": record["exit_status"], "duration_ms": record["duration_ms"]}
@@ -583,22 +597,24 @@ def langsmith_runs(record, tracing_project):
     }
     role = record.get("worker_role", "worker")
     label = (
-        f"Claude {role} · {run_label(record['run_id'])}"
+        f"{label_runtime} {role} · {run_label(record['run_id'])}"
         f" · A{record['assignment_id']}/{record['attempt']}"
     )
     exit_status = record["exit_status"]
     if exit_status != 0 or record.get("is_error"):
-        common["error"] = "Claude invocation did not complete successfully."
+        common["error"] = f"{label_runtime} invocation did not complete successfully."
     status = "Failed" if "error" in common else "Succeeded"
     if exit_status and "error" in common:
         status += f" (exit {exit_status})"
     summary = f"{status} · {record['duration_ms'] / 1000:.1f} s"
     root = {
-        **common, "id": dispatch_id, "name": "Factory Claude dispatch", "dotted_order": root_order,
+        **common, "id": dispatch_id, "name": f"Factory {label_runtime} dispatch", "dotted_order": root_order,
         "inputs": {"input": label},
         "extra": {"metadata": thread_metadata}, "outputs": {**outcome, "output": summary},
         "events": [{"name": "worker_dispatched", "time": start}, {"name": "worker_outcome", "time": end}],
     }
+    if not claude:
+        return [root]
     if not record.get("session_initialised"):
         require(record["exit_status"] != 0, "Claude init metadata is missing for this session.")
         return [root]
@@ -636,19 +652,19 @@ def main():
                        "profile": os.environ.get("NEUMANN_LANGSMITH_PROFILE")}
         if not all(destination.values()):
             return
-        session = str(uuid.UUID(event["worker_session_id"]))
-        capture_id = event.get("capture_id", session)
-        require(capture_id == (event["dispatch_id"] if "capture_id" in event else session),
+        capture_id = str(uuid.UUID(event["capture_id"]))
+        require(capture_id == event["dispatch_id"],
                 "Invalid Claude capture identity.")
-        directory = local(run, "artifacts/claude-" + capture_id)
+        directory = local(run, "artifacts/" + event["worker_role"] + "-" + capture_id)
         record = read_json(local(directory, "invocation.json"))
-        require(record["claude_session_id"] == session
+        _, worker = worker_trace_identity(record)
+        require(event["worker_session_id"] == worker and event.get("runtime") == record["requested"]["runtime"]
                 and all(event.get(key) == record.get(key) for key in (
                     "dispatch_id", "capture_id", "resumed", "project_id", "run_id", "assignment_id",
                     "attempt", "worker_role", "coordinator_chat_id", "coordinator_turn_id",
                 )), "The tracing observation does not match the saved invocation.")
         receipt, published = publish_eu_trace(destination, directory, record, event)
-        if published:
+        if published and event["runtime"] == "claude-code":
             queue_nesting(project, directory, record, receipt)
     else:
         return
