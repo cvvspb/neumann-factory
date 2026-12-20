@@ -2,12 +2,12 @@
 
 ### Requirement: Independent Coordinator entry
 The Factory SHALL support fresh Coordinator entry from a self-contained
-accepted change without design history. On direct entry in a Git project, the
-Coordinator SHALL reuse a supplied dedicated feature worktree. Otherwise it SHALL
-create one before startup from a recorded commit on the intended target
-branch suitable for delivery and containing accepted spec versions when applicable.
-It SHALL start the run with a saved assignment that captures the accepted
-agreement, preserving the primary checkout's branch and local work.
+accepted change without design history. The Coordinator SHALL reuse a
+supplied dedicated feature worktree or create one from a recorded suitable
+target-branch commit containing the accepted spec versions when applicable.
+The Coordinator SHALL start the run there with a saved assignment that
+captures the accepted agreement, preserving the primary checkout's branch
+and local work.
 
 #### Scenario: The user asks the Designer to start implementation in a new chat
 - **WHEN** the user accepts a change and requests implementation in a new Coordinator chat

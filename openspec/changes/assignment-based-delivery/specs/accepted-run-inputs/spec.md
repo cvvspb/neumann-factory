@@ -9,23 +9,24 @@
 
 ### Requirement: Verification follows the accepted inputs
 
-The Factory SHALL save the original assignment from `start FILE [--overrides FILE]`
-as the immutable accepted agreement. The helper SHALL require a readable,
-nonempty assignment and reject `--change`, `--accepted-revision` and
-`--assignment` before creating a run. The assignment MAY state the requirements
-or identify authoritative project files and their revision. The reusable helper
-SHALL require neither separate specification files nor a prior specification commit
-and SHALL leave interpretation and reconciliation of references to the agents.
-The Verifier SHALL be able to cite the saved original or the authoritative
-project requirements identified by the agreement. The Factory SHALL keep the
-original agreement available after repairs, restart, takeover and focused briefs,
-and bind checks and verification to that saved agreement while retaining
-configuration, guide, checkout and candidate safeguards.
+The Factory SHALL save the readable, nonempty original assignment from
+`start FILE [--overrides FILE]` as the immutable agreement. It SHALL keep
+the original available through all attempts, bind checks and verification
+to it and preserve configuration, guide, checkout and candidate safeguards.
+The agreement MAY state requirements or reference project sources and their
+revision. Agents SHALL interpret and reconcile those references. The Verifier
+SHALL be able to cite either form.
 
 #### Scenario: Self-contained agreement without a project spec
 
 - **WHEN** a Coordinator supplies a self-contained assignment in an attached project with only ordinary guides and configured checks
 - **THEN** start saves the assignment and can proceed through integration, independent verification citing the original and completion
+- **AND** startup requires neither separate specification files nor a prior specification commit
+
+#### Scenario: Obsolete agreement options
+
+- **WHEN** the caller supplies `--change`, `--accepted-revision` or `--assignment` to start
+- **THEN** the helper refuses before creating a run
 
 #### Scenario: Agreement points to a project's requirements
 
