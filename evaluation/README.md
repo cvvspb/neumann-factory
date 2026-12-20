@@ -217,6 +217,14 @@ python3 evaluation/delivery.py compare "$RESULTS/checks/two-case-fixture" \
   --factory-revision "$FACTORY_REV"
 ```
 
+For shared dispatch, the evaluation driver starts each installed worker CLI
+inside the existing attempt process group. A file relay accepts Factory worker
+launch arguments with the saved role settings and returns the CLI's captured
+output. The driver retains the runtime sign-in and rollout records outside the
+solver workspace. Worker tools retain the evaluator’s filesystem, network and public check
+controls. The Coordinator can request worker
+launches from the relay.
+
 The host prepares Docker containers with networking disabled and pulling
 disabled. Codex itself runs on the host and can connect to its model service.
 The bundled driver gives the solver its own checkout, writable scratch, brief

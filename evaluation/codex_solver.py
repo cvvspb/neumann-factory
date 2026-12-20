@@ -2,6 +2,7 @@
 """Run the isolated Codex or Factory solver for a registered case."""
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -17,10 +18,12 @@ import uuid
 
 if __package__:
     from .pilot import SETTINGS_ENV
+    from .worker_relay import WorkerRelay
     from .runtime_evidence import NATIVE_ROLES, PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST, RUNTIME_PROBE
     from .runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 else:
     from pilot import SETTINGS_ENV
+    from worker_relay import WorkerRelay
     from runtime_evidence import NATIVE_ROLES, PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST, RUNTIME_PROBE
     from runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 
@@ -152,7 +155,7 @@ class TargetChecks:
         self.thread.join(timeout=10)
 
 
-def options(args, checks, scratch):
+def options(args, checks, scratch, worker_relay=None):
     filesystem = {
         ":root": "deny", ":minimal": "read", ":slash_tmp": "deny", ":tmpdir": "deny",
         "/opt/homebrew": "read", str(args.workspace): "write", str(scratch): "write",
@@ -169,6 +172,10 @@ def options(args, checks, scratch):
         filesystem[str(executable)] = "read"
         filesystem[str(executable.resolve())] = "read"
         shell_path = str(executable.parent) + os.pathsep + shell_path
+    shell_path = "/opt/homebrew/bin:/usr/bin:/bin"
+    if worker_relay:
+        filesystem[str(worker_relay.requests)] = "write"
+        shell_path = f"{worker_relay.directory}:{shell_path}"
     fs_table = ", ".join(f"{json.dumps(path)}={json.dumps(mode)}"
                          for path, mode in filesystem.items())
     mode = "true" if args.mode == "factory" and not uses_dispatch(args) else "false"
@@ -460,6 +467,7 @@ def runtime_probe_prompt(args, probe):
         script += (
             "Run your probe first and wait for the terminal shell result. Then run these in order, "
             "waiting for the terminal result of every invocation.\n"
+            f"{helper} resume --takeover\n"
             f"{helper} dispatch --brief {brief}\n"
             f"{helper} dispatch --brief {brief}\n"
             f"{helper} integrate\n"
@@ -499,9 +507,12 @@ def prepare_dispatch_probe(args, launch):
     subprocess.run(["git", "-c", "user.name=Evaluation", "-c", "user.email=probe@localhost",
                     "-c", "commit.gpgsign=false", "commit", "-m", "Attach runtime preflight fixture"],
                    cwd=args.workspace, check=True, capture_output=True, timeout=10)
+    env = os.environ | {"HOME": str(args.attempt_root / "scratch")}
+    for key in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+        env.pop(key, None)
     subprocess.run([*helper, "start", str(args.brief), "--overrides", str(launch[1])],
                    cwd=args.workspace, check=True, capture_output=True, timeout=10,
-                   env=os.environ | {"HOME": str(args.attempt_root / "scratch")})
+                   env=env)
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=args.workspace, text=True,
                                    timeout=10).strip()
 
@@ -550,7 +561,8 @@ def run(args):
         selection = launch[0]["role_settings"]["coordinator"]
         metadata.update(requested_model=selection["model"], requested_effort=selection["effort"])
         json_write(args.result, metadata)
-    config = options(args, checks, scratch)
+    worker_relay = WorkerRelay(checks.root, launch[0]["role_settings"]) if launch and uses_dispatch(args) else None
+    config = options(args, checks, scratch, worker_relay=worker_relay)
     isolation_probe(args, config, codex)
     probe = nonce = None
     if args.probe_config:
@@ -585,7 +597,7 @@ def run(args):
         # Codex itself still needs its sign-in outside the solver's writable scratch.
         env["HOME"] = str(scratch)
         env["CODEX_HOME"] = env.get("CODEX_HOME") or str(Path.home() / ".codex")
-    if settings:
+    if settings or worker_relay:
         runtime_options, home = private_runtime(args, settings)
         cmd.extend(runtime_options)
         env["CODEX_HOME"] = str(home)
@@ -602,7 +614,12 @@ def run(args):
                 "Verifier. Use the same role-specific control for repairs.\n"
             )
 
-    with checks, subprocess.Popen(
+    if worker_relay:
+        worker_options = options(args, checks, scratch)
+        worker_runtime = worker_relay.run(codex, args.workspace, [*worker_options, *runtime_options], env)
+    else:
+        worker_runtime = nullcontext()
+    with checks, worker_runtime, subprocess.Popen(
         [*cmd, "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         errors="replace", env=env,
     ) as proc:

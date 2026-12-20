@@ -242,6 +242,18 @@ def spawn_outcome(output):
     return None
 
 
+def record_worker_opening(turn, text):
+    ids = re.findall(r"^Current invocation ID: ([0-9a-f-]+)$", text, re.M)
+    roles = re.findall(r"^Factory role: (builder|verifier|observer)$", text, re.M)
+    if len(ids) != 1 or len(roles) != 1 or session_id(ids[0]) != ids[0]:
+        return True
+    known = turn["invocation_id"]
+    if known is not None:
+        return (known, turn["role"]) == (ids[0], roles[0])
+    turn.update(invocation_id=ids[0], role=roles[0])
+    return True
+
+
 def inspect_rollout(path, probe_marker, probe, *, dispatch=False):
     result = {"session_id": None, "parent_session_id": None, "agent_path": None,
               "role": None, "runtime": None,
@@ -304,11 +316,8 @@ def inspect_rollout(path, probe_marker, probe, *, dispatch=False):
                     latest_settings = None
             elif dispatch and current and event_type == "user_message":
                 text = body.get("message", "")
-                if isinstance(text, str):
-                    ids = re.findall(r"^Current invocation ID: ([0-9a-f-]+)$", text, re.M)
-                    roles = re.findall(r"^Factory role: (builder|verifier|observer)$", text, re.M)
-                    if len(ids) == len(roles) == 1 and session_id(ids[0]) == ids[0]:
-                        current.update(invocation_id=ids[0], role=roles[0])
+                if isinstance(text, str) and not record_worker_opening(current, text):
+                    result["parse_error"] = True
             elif event_type in ("task_complete", "turn_complete", "turn_aborted") and isinstance(turn_id, str):
                 open_turns.discard(turn_id)
                 if dispatch and current and current["turn_id"] == turn_id:
@@ -324,6 +333,13 @@ def inspect_rollout(path, probe_marker, probe, *, dispatch=False):
                     result["usage"] = usage
         elif kind == "response_item":
             event_type = body.get("type")
+            if dispatch and current and event_type == "message" and body.get("role") == "user":
+                content = body.get("content")
+                if isinstance(content, list):
+                    text = "\n".join(item["text"] for item in content if isinstance(item, dict)
+                                     and item.get("type") == "input_text" and isinstance(item.get("text"), str))
+                    if not record_worker_opening(current, text):
+                        result["parse_error"] = True
             call = body.get("call_id")
             if not isinstance(call, str) or not call:
                 if body.get("name") == "spawn_agent":

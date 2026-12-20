@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shlex
 import tempfile
@@ -7,8 +8,9 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID
 
-from evaluation import delivery, grading, pilot, runner_resources as resources, runtime_evidence
+from evaluation import codex_solver, delivery, grading, pilot, runner_resources as resources, runtime_evidence
 from evaluation.cases._upstream import django
+from evaluation.worker_relay import worker_arguments
 
 
 FIX = "test/units/test_fixture.py::test_fix"
@@ -423,6 +425,39 @@ class ScoredPilotTests(unittest.TestCase):
             json.dumps({"type": kind, "payload": data}) + "\n" for kind, data in entries
         ))
 
+    def test_dispatch_probe_does_not_inherit_the_launching_coordinator(self):
+        workspace = self.root / "workspace"
+        workspace.mkdir()
+        brief = workspace / "brief.md"
+        launch = (None, self.root / "overrides.json")
+        args = SimpleNamespace(workspace=workspace, brief=brief, factory=self.root / "factory",
+                               attempt_root=self.root)
+        identity = {key: str(UUID(int=index)) for index, key in enumerate(
+            ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"), start=1)}
+        with (patch.dict(os.environ, identity),
+              patch("evaluation.codex_solver.subprocess.run") as command,
+              patch("evaluation.codex_solver.subprocess.check_output", return_value="fixture-head")):
+            self.assertEqual(codex_solver.prepare_dispatch_probe(args, launch), "fixture-head")
+        start = command.call_args_list[-1]
+        self.assertIn("start", start.args[0])
+        self.assertFalse(identity.keys() & start.kwargs["env"].keys())
+
+    def test_worker_relay_accepts_only_saved_launch_arguments(self):
+        worker = {"builder": self.settings}
+        tail = ["--json", "--model", self.settings["model"], "-c",
+                "model_reasoning_effort=" + json.dumps(self.settings["effort"]), "-"]
+        prompt = "Factory role: builder"
+        session = str(UUID(int=2))
+        for resume in ([], ["resume", session]):
+            argv = ["exec", *resume, *tail]
+            self.assertEqual(worker_arguments({"argv": argv, "prompt": prompt}, worker),
+                             (resume, tail, prompt))
+        for argv in (["exec", "--add-dir", "/tmp", *tail],
+                     ["exec", "resume", "--last", *tail],
+                     ["exec", *tail[:2], "other-model", *tail[3:]]):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                worker_arguments({"argv": argv, "prompt": prompt}, worker)
+
     def test_dispatch_preflight_links_four_turns_to_captures_and_distinct_receipts(self):
         attempt = self.root / "attempt"
         folder = self.root / "saved"
@@ -445,9 +480,14 @@ class ScoredPilotTests(unittest.TestCase):
                                probe=(probe, marker, f"{index:032x}"))
             events = attempt_path.read_text().splitlines()
             opening = f"Factory role: {role}\nCurrent invocation ID: {invocation}\n"
-            events.insert(3, json.dumps({"type": "event_msg", "payload": {
-                "type": "user_message", "message": opening,
-            }}))
+            if role == "builder":
+                events.insert(3, json.dumps({"type": "response_item", "payload": {
+                    "type": "message", "role": "user", "content": [{"type": "input_text", "text": opening}],
+                }}))
+            else:
+                events.insert(3, json.dumps({"type": "event_msg", "payload": {
+                    "type": "user_message", "message": opening,
+                }}))
             if index == 3:
                 original = private / "turn-2.jsonl"
                 original.write_text(original.read_text() + "\n".join(events[1:]) + "\n")

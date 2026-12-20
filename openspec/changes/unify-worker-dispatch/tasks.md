@@ -23,7 +23,7 @@
   after takeover, and takeover while a newer Verifier review is pending on
   the same candidate and checks. Check detection of edited and deleted report
   files with no backup or reconstructed report.
-- [ ] 2.2 Record actual Codex and Claude CLI sessions covering fresh launch,
+- [x] 2.2 Record actual Codex and Claude CLI sessions covering fresh launch,
   continuation after repair, and interruption and recovery. Keep fixture
   results separate from live session evidence. Exercise the Codex child
   launch from a Codex Coordinator and induce the interrupted registration
