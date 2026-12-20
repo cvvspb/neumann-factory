@@ -16,7 +16,8 @@
         "-s",
         "tests",
         "-v"
-      ]
+      ],
+      "timeout_seconds": 600
     },
     {
       "id": "openspec",
