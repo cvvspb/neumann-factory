@@ -10,7 +10,7 @@ from stat import S_ISREG
 import uuid
 
 from .common import FACTORY_ROOT, Refused, atomic, digest, encoded, git, local, read_json, require, slug
-from .role import ROLE_DEFAULTS, validate_entries
+from .role import RUN_ROLES, validate_entries
 
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
 CHECK_DIRECTORY_PROBLEM = "Unavailable check working directory for "
@@ -21,7 +21,7 @@ PACKAGE_SOURCES = tuple(
                    "feedback", "feedback_hosts")
 )
 HELPER_SOURCES = ("neumann-factory", *PACKAGE_SOURCES)
-DEFINITIONS = ["AGENTS.md", "workflows/change.md"] + ["roles/" + role + ".md" for role in ROLE_DEFAULTS]
+DEFINITIONS = ["AGENTS.md", "workflows/change.md"] + ["roles/" + role + ".md" for role in RUN_ROLES]
 
 
 def effective_check(check):

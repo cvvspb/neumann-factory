@@ -219,6 +219,70 @@ class FeedbackTests(unittest.TestCase):
                                             "turn": "new", "prompt_sha": digest(b"Where do I start?")})
         self.assertEqual(selected, {"user": "Where do I start?", "assistant": ["Start in the entry point."]})
 
+    def test_codex_offers_at_submit(self):
+        self.finding()
+        fb.enable(self.root, True)
+        marker = self.marker()
+        context = {"cwd": str(self.root), "session_id": "chat"}
+        rendered = []
+
+        def notice(message):
+            rendered.append(message)
+            return True
+
+        hosts.invoke_hook(context | {"hook_event_name": "SessionStart"}, marker, notice=notice)
+        hosts.invoke_hook(context | {"hook_event_name": "UserPromptSubmit", "turn_id": "human",
+                                     "prompt": "Where should I start?"}, marker, notice=notice)
+        message, = rendered
+        self.assertIn("OBS-1", message)
+        self.assertEqual(self.inbox.inspect("OBS-1")["proposal"]["status"], "offered")
+
+    def test_claude_offers_only_at_the_exact_human_stop(self):
+        self.finding()
+        self.finding(key="other-improvement", scope="Mention the relevant test file.")
+        fb.enable(self.root, True)
+        transcript = self.area / "claude.jsonl"
+        marker = self.marker("claude-code")
+        context = {"cwd": str(self.root), "session_id": "chat", "transcript_path": str(transcript)}
+        actions = []
+
+        def notice(message):
+            actions.append(message)
+            return True
+
+        def send(event, **extra):
+            hosts.invoke_hook(context | {"hook_event_name": event} | extra, marker,
+                              notice=notice, launch=lambda *call: actions.append(call))
+
+        send("SessionStart")
+        prompt = "Go OBS-1"
+        for prompt_id, origin in (("bot", {"kind": "automation"}), ("unknown", None)):
+            send("UserPromptSubmit", prompt_id=prompt_id, prompt=prompt)
+            with transcript.open("a") as output:
+                output.write(json.dumps({"type": "user", "promptId": prompt_id, "origin": origin,
+                                         "entrypoint": "cli", "promptSource": "typed",
+                                         "message": {"content": prompt}}) + "\n")
+            send("Stop", prompt_id=prompt_id)
+            self.assertEqual(actions, [])
+            self.assertEqual(self.inbox.inspect("OBS-1")["proposal"]["status"], "ready")
+
+        self.inbox.record("run:fixture:stall", kind="stall", due=True)
+        send("UserPromptSubmit", prompt_id="human", prompt=prompt)
+        with transcript.open("a") as output:
+            output.write(json.dumps({"type": "user", "promptId": "human", "origin": {"kind": "human"},
+                                     "entrypoint": "cli", "promptSource": "typed",
+                                     "message": {"content": prompt}}) + "\n")
+        send("Stop", prompt_id="other")
+        send("Stop")
+        self.assertEqual(actions, [])
+        send("Stop", prompt_id="human")
+        send("Stop", prompt_id="human")
+        shown, review = actions
+        self.assertIn("OBS-1", shown)
+        self.assertEqual(review, (self.root, "review"))
+        self.assertEqual(self.inbox.inspect("OBS-1")["proposal"]["status"], "offered")
+        self.assertEqual(self.inbox.inspect("OBS-2")["proposal"]["status"], "ready")
+
     def test_claude_decision_requires_typed_human_origin(self):
         self.finding()
         self.inbox.offer(lambda _: True)
@@ -245,6 +309,30 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(launches, [(self.root, "deliver", "OBS-1")])
         send("Stop", prompt_id="user")
         self.assertEqual(len(launches), 1)
+
+    def test_claude_end_can_confirm_a_go_without_showing_a_notice(self):
+        self.finding()
+        self.finding(key="other-improvement", scope="Mention the relevant test file.")
+        self.inbox.offer(lambda _: True)
+        fb.enable(self.root, True)
+        transcript = self.area / "claude.jsonl"
+        marker = self.marker("claude-code")
+        context = {"cwd": str(self.root), "session_id": "chat", "transcript_path": str(transcript)}
+        calls = []
+
+        def send(event, **extra):
+            hosts.invoke_hook(context | {"hook_event_name": event} | extra, marker,
+                              notice=lambda message: self.fail(message), launch=lambda *call: calls.append(call))
+
+        send("SessionStart")
+        send("UserPromptSubmit", prompt_id="human", prompt="go OBS-1")
+        transcript.write_text(json.dumps({"type": "user", "promptId": "human", "origin": {"kind": "human"},
+                                          "entrypoint": "cli", "promptSource": "typed",
+                                          "message": {"content": "go OBS-1"}}) + "\n")
+        send("SessionEnd")
+        self.assertEqual(calls, [(self.root, "deliver", "OBS-1"), (self.root, "review")])
+        self.assertEqual(self.inbox.inspect("OBS-1")["proposal"]["status"], "approved")
+        self.assertEqual(self.inbox.inspect("OBS-2")["proposal"]["status"], "ready")
 
     def test_failed_return_preserves_positions(self):
         fb.enable(self.root, True)

@@ -18,7 +18,6 @@ if __name__ == "__main__":
     # Always load the adjacent checkout, even under python -I or PYTHONSAFEPATH.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from neumann_factory import feedback_hosts
 from neumann_factory.common import FACTORY_ROOT, Refused, checkout
 from neumann_factory.project import initialize
 from neumann_factory.role import REPORT_ROLES, ROLE_DEFAULTS, RUN_ROLES
@@ -38,6 +37,29 @@ def add_dispatch_arguments(parser):
                              "Explicit builder or verifier starts a fresh conversation.")
     parser.add_argument("--brief", type=Path, dest="brief_path", metavar="FILE",
                         help="Use this role-specific task in place of the saved assignment")
+
+
+def add_feedback_arguments(subparsers):
+    parser = subparsers.add_parser("feedback", help="Use the local opt-in Observer feedback loop.")
+    sub = parser.add_subparsers(dest="feedback_command", required=True)
+    for name in ("enable", "disable", "hook", "review"):
+        sub.add_parser(name)
+    chat_parser = sub.add_parser("chat")
+    chat_parser.add_argument("role", choices=sorted(ROLE_DEFAULTS))
+    chat_parser.add_argument("--overrides", type=Path)
+    chat_parser.add_argument("--inspect-only", action="store_true")
+    sub.add_parser("inspect").add_argument("id", nargs="?")
+    for name in ("show", "handoff", "deliver", "claim"):
+        sub.add_parser(name).add_argument("id")
+    request = sub.add_parser("request")
+    request.add_argument("id")
+    request.add_argument("--message", required=True)
+    out = sub.add_parser("outcome")
+    out.add_argument("kind", choices=("landing", "cancellation", "stall"))
+    out.add_argument("--run")
+    out.add_argument("--handoff")
+    out.add_argument("--target", default="refs/heads/main")
+    out.add_argument("--evidence", help="Checked landing JSON path relative to run artifacts.")
 
 
 def parser():
@@ -73,7 +95,7 @@ def parser():
     cancel.add_argument("reason", nargs="?", metavar="REASON", help="Optional explanation for ending the run.")
     resume = sub.add_parser("resume", allow_abbrev=False, help="Inspect the active run and regenerate its handoff.")
     resume.add_argument("--takeover", action="store_true", help="Record ownership of the active run.")
-    feedback_hosts.arguments(sub)
+    add_feedback_arguments(sub)
     sub.add_parser("complete", allow_abbrev=False, help="Validate the current checks and verdict and close the run.")
     return p
 
@@ -102,9 +124,10 @@ def execute_record_command(args, root):
             elif args.command == "cancel":
                 result = run.cancel(reason=args.reason)
                 # Feedback is optional and cannot undo a saved cancellation.
+                from neumann_factory import feedback_hosts
+
                 try:
-                    feedback_hosts.record_outcome(root, run._state, "cancellation")
-                    if feedback_hosts.fb.enabled(root):
+                    if feedback_hosts.record_outcome(root, run._state, "cancellation"):
                         feedback_hosts.spawn(root, "review")
                 except feedback_hosts.FAILURES:
                     result["feedback_outcome"] = "unavailable"
@@ -122,6 +145,8 @@ def main():
         cli.error("integrate --session-id requires --report")
     try:
         if args.command == "feedback":
+            from neumann_factory import feedback_hosts
+
             os.umask(0o077)
             if args.feedback_command == "hook":
                 return feedback_hosts.hook_cli()

@@ -1429,7 +1429,9 @@ and effort. Pass --overrides FILE for caller overrides. If Codex asks you to
 trust the hooks, review them with /hooks and reopen the session after trusting
 them. The project keeps its existing Factory pin.
 
-The user-visible notice leaves the original request in place. Start a decision
+Codex shows a notice at prompt submission. Claude Code shows it after the
+ordinary response, in the same turn, once the native transcript confirms a
+typed human prompt. The notice leaves the original request in place. Start a decision
 with the exact command and ID, such as “Go OBS-12. Should the CSV include hidden
 columns?” The Designer can answer the columns question in the same exchange.
 Defer and dismiss leave delivery unsent. Use --inspect-only to keep proposals
@@ -1474,12 +1476,13 @@ in use, and can conclude improvement, recurrence or insufficient evidence.
 ### Verified terminal boundaries
 
 Disposable interactive probes with Codex CLI 0.179.0-alpha.5.1 and Claude Code
-2.1.332 showed a harmless user-visible systemMessage during real input. Both
-original prompts continued through loopback model fixtures. The notices stayed
-out of model requests. The next submit could read the previous prompt and
-adjacent reply in the native transcript. Graceful exits produced session-end
-hooks. Claude Code exposes typed-human provenance in the settled transcript,
-so decisions use settled native evidence at Stop or a later hook. These probes exercised the
-host boundary. Observer findings and the separate local landing use fixture
-evidence in automated tests. Desktop, Work Mode and remote role registration
-and presentation are unverified. Existing proposals remain inspectable locally.
+2.1.332 showed a harmless user-visible systemMessage. Codex displayed the
+message during submit. Claude Code displayed it at Stop, after the response.
+Both original prompts continued through loopback model fixtures, with the
+notices absent from model requests. The next submit could read the previous
+prompt and adjacent reply in the native transcript. Graceful exits produced
+session-end hooks. For Claude Code, a confirmed decision can also settle on
+session end if the Stop hook was missed. Observer findings and the separate
+local landing use fixture evidence in automated tests. Desktop, Work Mode
+and remote role registration and presentation are unverified. Existing
+proposals remain inspectable locally.

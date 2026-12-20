@@ -49,8 +49,7 @@ MODULAR_FACTORY_FILES = LEGACY_FACTORY_FILES + tuple(
     f"neumann_factory/{module}.py"
     for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "claude")
 )
-FEEDBACK_FACTORY_FILES = ("neumann_factory/feedback.py", "neumann_factory/feedback_hosts.py",
-                          "roles/architect.md", "roles/explorer.md")
+FEEDBACK_FACTORY_FILES = ("neumann_factory/feedback.py", "neumann_factory/feedback_hosts.py")
 FACTORY_FILES = MODULAR_FACTORY_FILES + FEEDBACK_FACTORY_FILES
 
 

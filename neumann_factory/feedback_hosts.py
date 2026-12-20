@@ -145,52 +145,73 @@ def invoke_hook(payload, marker, *, notice=emit, launch=spawn):
     inbox = fb.Inbox(root)
     session = payload["session_id"]
     runtime = marker["runtime"]
-    shown = settle_turns(root, inbox, session, marker, event, notice, launch)
+    turn = turn_id(runtime, payload)
+    valid_turn = isinstance(turn, str) and bool(turn)
+    claude = runtime == "claude-code"
+    shown = False
+    if not claude:
+        shown, _ = settle_turns(root, inbox, session, marker, event, notice, launch)
     if event == "UserPromptSubmit":
-        turn = turn_id(runtime, payload)
-        if not isinstance(turn, str) or not turn or not isinstance(payload.get("prompt"), str):
+        if not valid_turn or not isinstance(payload.get("prompt"), str):
             return
         key = digest(f"{runtime}:{session}:{turn}".encode())
         reference = transcript_ref(runtime, payload)
-        pending = runtime == "claude-code"
         reference["decision_allowed"] = inbox.decision_allowed(payload["prompt"])
-        if not inbox.received_turn(key, session, marker["role"], marker["revision"], reference, pending=pending):
+        if not inbox.received_turn(key, session, marker["role"], marker["revision"], reference, pending=claude):
             return
-        # The original turn is unchanged. Settle decisions only after native provenance is available.
-        if marker["notices"] and not shown:
-            shown = bool(inbox.offer(notice))
-        elif not marker["notices"] and not shown:
-            if any(item["status"] == "ready" for item in inbox.read()["proposals"].values()):
-                notice("Factory Observer feedback is available locally. Use feedback inspect and feedback show ID.")
-                shown = True
-        reconcile(root, inbox)
-        if marker["notices"] and not shown:
-            inbox.report_handoff(notice)
+        if claude:
+            # Submit lacks proof of typed-human provenance. Wait for this turn's Stop.
+            return
+        offer_at_boundary(root, inbox, marker, notice, shown)
+    elif claude and event == "Stop":
+        if not valid_turn:
+            return
+        shown, observed = settle_turns(root, inbox, session, marker, event, notice, launch, only_turn=turn)
+        if not observed:
+            return
+        offer_at_boundary(root, inbox, marker, notice, shown)
     else:
-        inbox.finish_turn(session, turn_id(runtime, payload), ended=event == "SessionEnd")
+        if claude:
+            settle_turns(root, inbox, session, marker, event, notice, launch)
+        ended = event == "SessionEnd"
+        inbox.finish_turn(session, None if ended else turn, ended=ended)
     if inbox.batch():
         launch(root, "review")
 
 
-def settle_turns(root, inbox, session, marker, boundary, notice, launch):
+def offer_at_boundary(root, inbox, marker, notice, shown):
+    if marker["notices"] and not shown:
+        shown = bool(inbox.offer(notice))
+    elif not marker["notices"] and not shown:
+        if any(item["status"] == "ready" for item in inbox.read()["proposals"].values()):
+            notice("Factory Observer feedback is available locally. Use feedback inspect and feedback show ID.")
+    reconcile(root, inbox)
+    if marker["notices"] and not shown:
+        inbox.report_handoff(notice)
+
+
+def settle_turns(root, inbox, session, marker, boundary, notice, launch, *, only_turn=None):
     """Confirm decisions from their exact native user turn after submission."""
-    shown = False
+    shown = observed = False
     for identifier, event in inbox.read()["events"].items():
         if event.get("session") != session:
             continue
         if event["kind"] != "pending" and not event["reference"].get("decision_allowed"):
             continue
         reference = event["reference"]
+        if only_turn is not None and reference["turn"] != only_turn:
+            continue
         exchange = selected_exchange(reference)
         if exchange is None and boundary == "UserPromptSubmit":
             continue
         if inbox.settle(identifier, exchange is not None, ended=boundary == "SessionEnd"):
+            observed = True
             if reference["decision_allowed"]:
                 decision = inbox.decide(exchange["user"])
                 if decision and decision["status"] == "approved":
                     emit_notice = notice if boundary == "UserPromptSubmit" else lambda _: False
                     shown |= bool(decide_handoff(root, inbox, decision, marker, emit_notice, launch))
-    return shown
+    return shown, observed
 
 
 def checkout_from(path):
@@ -250,9 +271,10 @@ def selected_exchange(reference):
             if row.get("isSidechain") or row.get("isMeta"):
                 continue
             actor = row.get("type")
+            origin = row.get("origin")
             if actor == "user" and selected is None and not (
                     row.get("promptId") == reference["turn"]
-                    and row.get("origin", {}).get("kind") == "human"
+                    and isinstance(origin, dict) and origin.get("kind") == "human"
                     and row.get("promptSource") == "typed"
                     and row.get("entrypoint") == "cli"):
                 continue
@@ -543,6 +565,7 @@ def record_outcome(root, state, kind, *, landing=None):
     fb.Inbox(root).record(identifier, kind=kind, run=state["run_id"], revision=state["framework_revision"],
                           commit=landing["integrated"] if landing else (state["candidate"] or {}).get("commit"),
                           landing=landing, due=True)
+    return True
 
 
 def patch_identity(root, start, finish):
@@ -677,29 +700,6 @@ def outcome(root, args):
     if fb.enabled(root):
         spawn(root, "review")
     return {"outcome": kind, "commit": commit, "landing": landing}
-
-
-def arguments(subparsers):
-    parser = subparsers.add_parser("feedback", help="Use the local opt-in Observer feedback loop.")
-    sub = parser.add_subparsers(dest="feedback_command", required=True)
-    for name in ("enable", "disable", "hook", "review"):
-        sub.add_parser(name)
-    chat_parser = sub.add_parser("chat")
-    chat_parser.add_argument("role", choices=sorted(ROLE_DEFAULTS))
-    chat_parser.add_argument("--overrides", type=Path)
-    chat_parser.add_argument("--inspect-only", action="store_true")
-    sub.add_parser("inspect").add_argument("id", nargs="?")
-    for name in ("show", "handoff", "deliver", "claim"):
-        sub.add_parser(name).add_argument("id")
-    request = sub.add_parser("request")
-    request.add_argument("id")
-    request.add_argument("--message", required=True)
-    out = sub.add_parser("outcome")
-    out.add_argument("kind", choices=("landing", "cancellation", "stall"))
-    out.add_argument("--run")
-    out.add_argument("--handoff")
-    out.add_argument("--target", default="refs/heads/main")
-    out.add_argument("--evidence", help="Checked landing JSON path relative to run artifacts.")
 
 
 def hook_cli():

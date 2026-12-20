@@ -84,7 +84,7 @@ class DeliveryTests(unittest.TestCase):
         secret_blob = delivery.git(self.repo, "rev-parse", first + ":evidence/solution.txt").decode().strip()
         self.write("roles/builder.md", b"v2 builder\n")
         for relative in delivery.FACTORY_FILES:
-            if relative in delivery.FEEDBACK_FACTORY_FILES or relative.startswith("neumann_factory/"):
+            if relative.startswith("neumann_factory/"):
                 self.write(relative, f"v2 {relative}\n".encode())
         self.write("neumann_factory/unrelated.py", b"unrelated implementation\n")
         self.commit("second Factory revision")
@@ -526,7 +526,7 @@ else:
         roles = {"designer", "coordinator", "builder", "verifier", "observer"}
         self.assertEqual(set(state["role_settings"]), roles)
         self.assertEqual({path for path in delivery.FACTORY_FILES if path.startswith("roles/")},
-                         {f"roles/{role}.md" for role in roles | {"explorer", "architect"}})
+                         {f"roles/{role}.md" for role in roles})
         self.assertEqual(state["role_settings"]["builder"]["effort"], "low")
         self.assertEqual(state["role_settings"]["verifier"]["runtime"], "codex")
         self.assertEqual((metadata["requested_model"], metadata["requested_effort"]), ("gpt-6-luna", "medium"))
