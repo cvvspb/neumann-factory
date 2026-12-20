@@ -589,17 +589,20 @@ else:
                 command = "python3 " + shlex.quote(str(transport / "probe.py"))
                 assert f"As your first tool call, execute {command} exactly once" in assignment
                 assert "Use a dedicated shell invocation." in assignment
-                assert "submit only this literal JavaScript to emit the raw tool result" in assignment
+                assert "wait for the raw terminal output" in assignment
+                assert "paste this entire line verbatim as the only JavaScript in the tool call" in assignment
                 wrapper = "text(await tools.exec_command({cmd:" + json.dumps(command) + ",yield_time_ms:10000}));"
                 assert wrapper in assignment.splitlines()
                 poll = 'text(await tools.write_stdin({session_id:ID,chars:"",yield_time_ms:5000}));'
                 assert poll in assignment.splitlines()
                 assert "Repeat empty polls in separate calls until the raw shell result contains an exit code." in assignment
-                assert coordinator.index("wait for the terminal shell result") < coordinator.index("dispatch --brief")
-                assert coordinator.count("dispatch --brief") == 3
-                assert "dispatch --role observer --brief" in coordinator
+                assert coordinator.index("wait for the terminal shell result") < coordinator.index("resume --takeover")
+                commands = [line.split("neumann-factory ", 1)[1] for line in coordinator.splitlines()
+                            if "neumann-factory " in line]
+                assert commands == ["resume --takeover", "dispatch", "dispatch", "integrate", "dispatch",
+                                    "dispatch --role observer"]
                 assert "spawn_agent" not in brief
-                assert (transport / "worker-probe.md").is_file()
+                assert command in (Path(option("-C")) / "FACTORY_RUNTIME_PROBE.md").read_text()
             else:
                 assert "helper's dispatch for workers" in brief
                 assert "--overrides " + json.dumps(str(transport / "overrides.json")) in brief
