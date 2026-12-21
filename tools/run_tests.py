@@ -12,7 +12,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-JOBS = max(1, (os.cpu_count() or 2) // 2)
+JOBS = max(2, (os.cpu_count() or 2) - 2)
 
 
 def run(path):

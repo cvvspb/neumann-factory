@@ -42,9 +42,9 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
 
     - Project attachment, standalone and project-referenced agreements, checkout changes during building and candidate pinning at integration.
     - Development check reuse, verification drift, stale or altered evidence, interruption, repair limits and completion. [Helper tests][helper]
-  - **When and how** — Run `python3 -m unittest discover -s tests -v` for helper changes. Resume earlier runs with their pinned helper.
-  - **Approximate time** — About 1 minute for the helper tests, or 1–2 minutes for the full Python suite.
-  - **Test paths** — `tests/test_factory.py`.
+  - **When and how** — Run `python3 tools/run_tests.py` for helper changes. Name one or more modules, such as `test_repair`, to run only those. Resume earlier runs with their pinned helper.
+  - **Approximate time** — About 2–3 minutes for the full Python suite on an 8-core Mac, or under 2 minutes for any one module.
+  - **Test paths** — One module for each area in `tests/`, such as `tests/test_dispatch.py`, `tests/test_evidence.py` and `tests/test_repair.py`. Shared fixtures are in `tests/factory_case.py`.
 
 - **Runtime integrations and tracing**
 
@@ -58,7 +58,7 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
     - A repeatable live Codex-to-Claude Verifier dispatch through the normal launcher.
   - **When and how** — Run the Python suite for launcher or tracing edits. Use `python3 evaluation/delivery.py probe-runtime` to qualify a runtime before a scored comparison. Trigger the planned mixed-runtime check on demand after launcher or model-selection changes.
   - **Approximate time** — Fixtures share the Python suite timing above. Two recorded Codex preflights each took about 1½ minutes from checkout preparation through the last session. Allow a few minutes for the planned mixed-runtime check (estimate).
-  - **Test paths** — `tests/test_factory.py`, `tests/test_delivery.py`, `tests/test_delivery_pilot.py` and `tests/fixtures/`. The live Codex probe and its prompts are defined in `evaluation/codex_solver.py`.
+  - **Test paths** — `tests/test_dispatch.py`, `tests/test_tracing.py`, `tests/test_delivery.py`, `tests/test_delivery_pilot.py` and `tests/fixtures/`. The live Codex probe and its prompts are defined in `evaluation/codex_solver.py`.
 
 - **Specifications and instruction references**
 
@@ -106,7 +106,7 @@ The [evaluation guide][evaluation] gives complete live-run commands, case argume
 [evaluation]: ../evaluation/README.md
 [grading]: ../tests/test_delivery.py
 [handoff]: ../openspec/changes/archive/2026-11-29-hand-off-designer-worktree/tasks.md
-[helper]: ../tests/test_factory.py
+[helper]: ../tests/factory_case.py
 [landing]: ../openspec/changes/archive/2026-11-29-linear-factory-landings/tasks.md
 [launch]: ../openspec/changes/archive/2026-11-29-configure-role-models/tasks.md
 [openspec]: OPENSPEC.md

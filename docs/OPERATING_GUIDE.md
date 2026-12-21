@@ -398,8 +398,7 @@ that govern the project and the checks that verify a change. Start from
   `cwd` or a positive, finite `timeout_seconds`. Check results record the
   effective settings. Implicit defaults stay out of the project file.
 - Optional [role settings](#choose-role-settings-before-launch) override
-  user and shipped defaults. Remove any obsolete `repair_limit` setting
-  before attaching or starting a run with the new helper.
+  user and shipped defaults.
 
 Set `FACTORY` to the absolute path of the Factory checkout.
 Run this command from anywhere in the target worktree.
@@ -1225,8 +1224,11 @@ submitted or retried through dispatch.
 
 ```sh
 cd "$FACTORY"
-python3 -m unittest discover -s tests -v
+python3 tools/run_tests.py
 ```
+
+This runs each test module in its own process, several at a time. Name modules
+to run only those, such as `python3 tools/run_tests.py test_run test_repair`.
 
 Tests use temporary local Git repositories with explicit identities and
 isolated home directories for Factory role settings. They cover

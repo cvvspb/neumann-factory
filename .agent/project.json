@@ -10,12 +10,7 @@
       "id": "unit",
       "argv": [
         "python3",
-        "-m",
-        "unittest",
-        "discover",
-        "-s",
-        "tests",
-        "-v"
+        "tools/run_tests.py"
       ],
       "timeout_seconds": 600
     },
