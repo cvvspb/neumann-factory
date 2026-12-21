@@ -129,36 +129,6 @@ Factory revision and ensure only run storage is ignored by its added rule.
 - **WHEN** the caller supplies `init --config` or `init --ref`
 - **THEN** the CLI rejects the invocation without changing project files
 
-### Requirement: Configure a project with documents and checks
-
-The Factory SHALL require only a nonempty flat `documents` list of canonical
-project-relative files and a nonempty `checks` list of named argument arrays
-for attachment. It SHALL retain document and configuration integrity checks
-and optional role overrides. Project configuration SHALL no longer define
-`execution_scope` or the per-assignment `repair_limit` option.
-
-#### Scenario: Snapshot the supplied files
-
-- **WHEN** a run starts with repeated document paths and a root `AGENTS.md`
-- **THEN** the Factory captures each configured document and the root instructions once, without guessing additional document paths
-- **AND** changing a captured document invalidates the previous verification
-
-#### Scenario: Default and override check settings
-
-- **WHEN** a check supplies only a unique `id` and nonempty `argv`
-- **THEN** it runs in the project root with a timeout of 300 seconds
-- **AND** valid explicit `cwd` and `timeout_seconds` values take precedence, the captured evidence records the effective settings and the project file omits any implicit defaults
-
-#### Scenario: Reject incomplete or unsafe input
-
-- **WHEN** documents are grouped, empty, missing or outside the project, or checks are empty, duplicated, malformed or use invalid overrides
-- **THEN** the Factory refuses the configuration before creating an attachment or accepting a run
-
-#### Scenario: Remove a per-assignment setting
-
-- **WHEN** the project supplies the obsolete `repair_limit` setting for a new attachment or run
-- **THEN** the helper tells the caller to remove the setting before proceeding and never interprets it as a run-wide limit
-
 ### Requirement: Generate run identity and the first action
 
 The Factory SHALL generate and return a unique ID on every successful
@@ -578,3 +548,27 @@ A registered report SHALL identify its producer by invocation ID.
 
 - **WHEN** the checkout holds a completed or cancelled run recorded without the three sections
 - **THEN** it does not block starting or selecting another run, and stays unchanged
+
+### Requirement: Attach a project with documents and checks
+
+The Factory SHALL require only a nonempty flat `documents` list of canonical
+project-relative files and a nonempty `checks` list of named argument arrays
+for attachment. It SHALL retain document and configuration integrity checks
+and optional role overrides.
+
+#### Scenario: Snapshot the supplied files
+
+- **WHEN** a run starts with repeated document paths and a root `AGENTS.md`
+- **THEN** the Factory captures each configured document and the root instructions once, without guessing additional document paths
+- **AND** changing a captured document invalidates the previous verification
+
+#### Scenario: Default and override check settings
+
+- **WHEN** a check supplies only a unique `id` and nonempty `argv`
+- **THEN** it runs in the project root with a timeout of 300 seconds
+- **AND** valid explicit `cwd` and `timeout_seconds` values take precedence, the captured evidence records the effective settings and the project file omits any implicit defaults
+
+#### Scenario: Reject incomplete or unsafe input
+
+- **WHEN** documents are grouped, empty, missing or outside the project, or checks are empty, duplicated, malformed or use invalid overrides
+- **THEN** the Factory refuses the configuration before creating an attachment or accepting a run
