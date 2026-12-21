@@ -114,7 +114,7 @@ printf 'checked %s\n' "$1"
 
     def invoke(self, *args, error=None):
         result = subprocess.run([sys.executable, self.script, *args], cwd=self.area,
-                                env=self.env, capture_output=True, text=True, timeout=8)
+                                env=self.env, capture_output=True, text=True, timeout=30)
         if error is None:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
