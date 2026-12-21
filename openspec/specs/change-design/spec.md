@@ -120,11 +120,11 @@ and local work.
 - **THEN** the Coordinator can start in a suitable dedicated checkout using that assignment as the original agreement
 
 ### Requirement: Factory development uses OpenSpec
-The factory repository SHALL use a project-local OpenSpec installation for its own substantive changes starting with this change. Consumer projects SHALL be able to choose their own specification process.
+The factory repository SHALL use a project-local OpenSpec installation for its own substantive changes. Consumer projects SHALL be able to choose their own specification process.
 
 #### Scenario: A contributor picks up this change
 - **WHEN** the Coordinator sets up the factory's documented development tooling
-- **THEN** the local OpenSpec CLI recognises this change and validates it in strict mode, and the historical v0.2 plan remains available
+- **THEN** the local OpenSpec CLI recognises the active change and validates it in strict mode
 
 ### Requirement: Draft specs in a dedicated worktree
 
