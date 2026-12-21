@@ -165,7 +165,11 @@ def evidence_hashes(folder):
 def runner_pins():
     names = ("codex_solver.py", "delivery.py", "grading.py", "pilot.py",
              "runner_resources.py", "runtime_evidence.py")
-    return {name: sha256((EVALUATION / name).read_bytes()) for name in names}
+    # The evaluator reads run records through the package beside it.
+    package = sorted((EVALUATION.parent / "neumann_factory").glob("*.py"))
+    paths = [*(EVALUATION / name for name in names), *package]
+    return {(path.name if path.parent == EVALUATION else "neumann_factory/" + path.name): sha256(path.read_bytes())
+            for path in paths}
 
 
 def required_file(folder, relative, *, nonempty=True):

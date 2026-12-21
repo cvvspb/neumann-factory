@@ -771,7 +771,8 @@ worktree for delivery.
    at setup (e.g. `codex/export-filter`), `PROJECT_ID` from the attachment and
    `RUN` to the verified run ID. Keep `FEATURE_COMMIT` at the original verified
    commit. Set `INTEGRATED_COMMIT` to the recorded landing, which on Factory
-   `main` must equal the checked `CANDIDATE`. Preserve any linked runs first.
+   `main` must equal the checked `CANDIDATE`. Set `FACTORY` to a Factory
+   checkout that can read the run. Preserve any linked runs first.
    The recipe bundles original commits absent from the landing, verifies the
    external archive and removes the worktree before deleting the local branch.
 
@@ -792,13 +793,16 @@ worktree for delivery.
 
      source="$PROJECT/.agent/runs/$RUN"
      archive="$HOME/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN"
-     python3 - "$source/run.json" "$FEATURE_COMMIT" <<'PY'
-   import json
+     python3 -B - "$FACTORY" "$PROJECT" "$RUN" "$FEATURE_COMMIT" <<'PY'
+   from pathlib import Path
    import sys
 
-   with open(sys.argv[1]) as record:
-       run = json.load(record)["run"]
-   if run["phase"] != "complete" or run["candidate"]["commit"] != sys.argv[2]:
+   factory, project, run_id, commit = sys.argv[1:]
+   sys.path.insert(0, factory)
+   from neumann_factory.run import Run
+
+   progress = Run.read(Path(project).resolve(), run_id).progress
+   if progress.phase != "complete" or progress.candidate["commit"] != commit:
        sys.exit("The completed run must cover the recorded feature tip")
    PY
      missing=$(git rev-list -1 "$INTEGRATED_COMMIT..$FEATURE_COMMIT")

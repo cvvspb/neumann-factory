@@ -248,10 +248,14 @@ def verify_source(attempt, *, verify_artifacts=True):
     require(all(hashlib.sha256(read_bytes(safe(directory, Path(run_id) / "run.json"))).hexdigest() == expected
                 for run_id, expected in attempt["records"].items()), "Run records changed after preparation.")
     if verify_artifacts:
-        delivery = directory / attempt["runs"][0]
-        for name, expected in attempt["evidence"].items():
-            path = safe(delivery, name)
-            require(path.is_file() and fingerprint(path) == expected, f"Source evidence missing or changed: {path}")
+        verify_evidence(directory, attempt)
+
+
+def verify_evidence(runs, attempt):
+    """Compare the files behind the completion decision, in the checkout or its archive."""
+    for name, expected in attempt["evidence"].items():
+        path = safe(runs / attempt["runs"][0], name)
+        require(path.is_file() and fingerprint(path) == expected, f"Run evidence missing or changed: {path}")
 
 
 def target(attempt, *, expected=True):
@@ -665,6 +669,7 @@ def cleanup(path, attempt):
     for item, expected in attempt["records"].items():
         record = safe(archive, Path(item) / "run.json")
         require(record.is_file() and fingerprint(record) == expected, f"Archived run record differs: {item}")
+    verify_evidence(archive, attempt)
     preserve_source(primary, attempt, archived_attempt.with_name("feature.bundle"), create=False)
     ref = attempt["feature_ref"]
     require(ref.startswith("refs/heads/") and ref != MAIN, "Unsafe feature branch.")

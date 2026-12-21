@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import sys
 import uuid
 
 if __package__:
@@ -14,6 +15,9 @@ if __package__:
 else:
     from grading import sha256
     from runner_resources import require
+
+    # Direct execution puts evaluation/ on the search path, one level below the package.
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 
 NATIVE_ROLES = ("builder", "verifier", "observer")
@@ -531,29 +535,31 @@ def saved_bytes(root, relative):
 
 
 def dispatch_records(folder):
-    """Find captured invocation and report identities independently of the solver's claim."""
+    """Find captured invocation and report identities independently of the solver's claim.
+
+    Run and its modules say what was recorded. The captured bytes are hashed here.
+    """
+    from neumann_factory.common import Refused
+    from neumann_factory.run import Run
+
     records = []
     root = folder / "factory-runs"
     if root.is_symlink() or not root.is_dir():
         return records
     for directory in sorted(root.iterdir()):
         try:
-            saved = saved_bytes(root, f"{directory.name}/run.json")
-            if saved is None:
+            if saved_bytes(root, f"{directory.name}/run.json") is None:
                 continue
-            state = json.loads(saved)
-            for item in state["sessions"]["invocations"]:
-                identity, role = item["id"], item["role"]
-                if session_id(identity) != identity or role not in NATIVE_ROLES:
-                    continue
+            run = Run.inspect(directory)
+            reports = {report["id"]: report for report in run.captured.reports}
+            for item in run.sessions.summary().invocations:
+                identity, role = item["invocation_id"], item["role"]
                 relative = f"artifacts/{role}-{identity}"
-                settlement = item.get("settlement", {})
                 raw = saved_bytes(directory, f"{relative}/invocation.json")
                 capture = json.loads(raw) if raw else {}
                 report = saved_bytes(directory, f"{relative}/report.json")
-                saved_hash = (settlement.get("report") or {}).get("sha256")
-                report_entry = next((r for r in state["evidence"]["reports"] if
-                                     r["id"] == settlement.get("report_id")), {})
+                saved_hash = (item.get("report") or {}).get("sha256")
+                report_entry = reports.get(item.get("report_id"), {})
                 registered = (report_entry.get("path") == f"{relative}/report.json"
                               and report_entry.get("invocation_id") == identity
                               and report_entry.get("sha256") == saved_hash
@@ -561,17 +567,16 @@ def dispatch_records(folder):
                 trusted = bool(raw and capture.get("finished_at") and capture.get("dispatch_id") == identity
                                and capture.get("worker_role") == role and capture.get("run_id") == directory.name
                                and capture.get("requested", {}).get("runtime") == "codex"
-                               and settlement.get("capture", {}).get("sha256") == sha256(raw))
+                               and (item.get("capture") or {}).get("sha256") == sha256(raw))
                 records.append({"invocation_id": identity, "role": role,
                                 "session_id": session_id(capture.get("session_id")),
                                 "resumed": capture.get("resumed"), "trusted_capture": trusted,
                                 "capture_sha256": sha256(raw) if raw else None,
                                 "report_present": report is not None, "report_intact": registered,
-                                "settlement": settlement.get("outcome", "unresolved"),
-                                "return_problem": settlement.get("return_problem"),
-                                "recovered": any(event.get("event") == "dispatch-recovered"
-                                                 and identity in event.get("reason", "") for event in state["run"]["history"])})
-        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+                                "settlement": item["outcome"] if item["settled"] else "unresolved",
+                                "return_problem": item.get("return_problem") if item["settled"] else None,
+                                "recovered": item["recovered"]})
+        except (OSError, ValueError, KeyError, AttributeError, TypeError, Refused):
             continue
     return records
 

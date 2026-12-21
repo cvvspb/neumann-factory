@@ -188,9 +188,11 @@ class Sessions:
                         identity["attempt"], invocation["context"].get("review_context"),
                         (artifact, *record["capture_outputs"]), report, data, problem)
 
-    def settle(self, producer, outcome):
-        """Record what became of an accepted capture."""
-        settlement = self._find(producer.invocation_id)["settlement"]
+    def settle(self, producer, outcome, *, recovery=False):
+        """Record what became of an accepted capture, and if a later command recovered it."""
+        invocation = self._find(producer.invocation_id)
+        invocation["recovered"] = recovery
+        settlement = invocation["settlement"]
         if outcome.problem:
             settlement.update(outcome="failed", return_problem=outcome.problem)
         else:
@@ -239,7 +241,8 @@ class Sessions:
 
     def summary(self) -> SessionSummary:
         return SessionSummary(len(self._coordinators), tuple(
-            {**self.status(item["id"]), "settled": bool(item.get("settlement"))} for item in self._invocations))
+            {**self.status(item["id"]), "settled": bool(item.get("settlement")),
+             "recovered": item.get("recovered", False)} for item in self._invocations))
 
     def _find(self, invocation_id):
         saved = next((item for item in self._invocations if item["id"] == invocation_id), None)

@@ -69,9 +69,8 @@ def lock_builder(root):
         yield (lock.fileno(),)
 
 
-def _read_record(root, run_id):
-    """Read the three sections of a saved record without interpreting them."""
-    directory = local(root, ".agent/runs/" + slug(run_id))
+def _read_record(directory):
+    """Read a saved record without interpreting its sections."""
     path = local(directory, "run.json")
     require(path.is_file(), "Missing or invalid run record: " + str(path))
     try:
@@ -79,12 +78,15 @@ def _read_record(root, run_id):
     except ValueError as error:
         raise Refused(f"Invalid run record {path}: {error}") from error
     require(isinstance(record, dict), "Invalid run record: " + str(path))
-    return directory, record
+    return record
 
 
 def _finished_earlier_format(record):
-    """Recognise a finished run from a helper that predates the sectioned record."""
-    return not record.keys() & SECTIONS and record.get("phase") in TERMINAL
+    """Recognise a finished run from a helper that predates the sectioned record.
+
+    Those records kept `phase` at the top level and had a `sessions` list of their own.
+    """
+    return record.get("phase") in TERMINAL and not record.keys() & {"run", "evidence"}
 
 
 def _validate_state(root, directory, state):
@@ -145,7 +147,7 @@ def _saved_runs(root):
             continue
         directory = local(root, ".agent/runs/" + slug(entry.name))
         require(directory.is_dir(), "Unexpected entry in run storage: " + str(directory))
-        if not _finished_earlier_format(_read_record(root, directory.name)[1]):
+        if not _finished_earlier_format(_read_record(directory)):
             yield Run.read(root, directory.name)
 
 
@@ -291,10 +293,22 @@ class Run:
 
     @classmethod
     def read(cls, root, run_id, framework=None):
-        """Load any run of this checkout for inspection."""
-        directory, record = _read_record(root, run_id)
+        """Load any run of this checkout."""
+        return cls._load(root, local(root, ".agent/runs/" + slug(run_id)), framework)
+
+    @classmethod
+    def inspect(cls, directory):
+        """Load a run's records from a copy kept outside its checkout, for reading only."""
+        directory = Path(directory).resolve()
+        section = _read_record(directory).get("run")
+        root = section.get("checkout_root") if isinstance(section, dict) else None
+        return cls._load(Path(root) if isinstance(root, str) else None, directory, None)
+
+    @classmethod
+    def _load(cls, root, directory, framework):
+        record = _read_record(directory)
         require(record.keys() == SECTIONS and all(record.values()),
-                f"Run {run_id} does not use the sectioned run format: {directory / 'run.json'}. Use the pinned "
+                f"Run {directory.name} does not use the sectioned run format: {directory / 'run.json'}. Use the pinned "
                 f"Factory helper at revision {record.get('framework_revision', 'unknown')}.")
         _validate_state(root, directory, record["run"])
         return cls(root, framework, directory, record["run"], record["evidence"], record["sessions"])
@@ -432,7 +446,7 @@ class Run:
 
         producer = self.sessions.accept_capture(invocation_id, revalidate)
         outcome = self.evidence.accept_return(producer, self.progress)
-        self.sessions.settle(producer, outcome)
+        self.sessions.settle(producer, outcome, recovery=recovery)
         description = (f"Settled {producer.role} invocation {invocation_id} as "
                        + (f"failed. {outcome.problem}" if outcome.problem else "registered."))
         status = self._save("dispatch-recovered" if recovery else "dispatch-return", description)
@@ -593,7 +607,7 @@ class Run:
         """Use the same observations in the saved next action, handoff and command response."""
         run, state, captured, sessions = self.directory, self._state, self.captured, self.sessions.summary()
         return {"run_id": state["run_id"], "phase": state["phase"], "original_assignment": state["assignments"][0]["path"],
-                "unresolved_invocations": [{key: value for key, value in item.items() if key != "settled"}
+                "unresolved_invocations": [{key: value for key, value in item.items() if key not in {"settled", "recovered"}}
                                            for item in sessions.unsettled],
                 "starting_commit": state["starting_commit"], "checkout": candidate,
                 "candidate": state["candidate"], "mismatches": problems,

@@ -11,6 +11,7 @@ from uuid import UUID
 from evaluation import codex_solver, delivery, grading, pilot, runner_resources as resources, runtime_evidence
 from evaluation.cases._upstream import django
 from evaluation.worker_relay import worker_arguments
+from run_records import write_run
 
 
 FIX = "test/units/test_fixture.py::test_fix"
@@ -474,8 +475,7 @@ class ScoredPilotTests(unittest.TestCase):
                     "probe_nonce": "a" * 32, "worker_route": "dispatch"}
         marker = runtime_evidence.runtime_probe_marker(metadata, "factory", FACTORY_REVISION)
         run = folder / "factory-runs/run"
-        run.mkdir(parents=True)
-        state = {"run": {"history": []}, "evidence": {"reports": []}, "sessions": {"invocations": []}}
+        reports, invocations = [], []
         self.write_rollout(private, metadata["session_id"], probe=(probe, marker, "1" * 32))
         for index, (role, session_number) in enumerate(
             (("builder", 2), ("builder", 2), ("verifier", 3), ("observer", 4)), start=2
@@ -511,12 +511,14 @@ class ScoredPilotTests(unittest.TestCase):
             report = capture_dir / "report.json"
             report.write_text("{}")
             artifact = {"path": f"{path}/report.json", "sha256": grading.sha256(report.read_bytes())}
-            state["sessions"]["invocations"].append({"id": invocation, "role": role, "settlement": {
+            invocations.append({"id": invocation, "role": role, "context": {}, "requested": {}, "settlement": {
                 "capture": {"sha256": grading.sha256(capture.read_bytes())}, "report": artifact,
                 "report_id": invocation, "outcome": "registered",
             }})
-            state["evidence"]["reports"].append({**artifact, "id": invocation, "invocation_id": invocation})
-        (run / "run.json").write_text(json.dumps(state))
+            reports.append({**artifact, "id": invocation, "invocation_id": invocation, "kind": role,
+                            "assignment_id": 1, "attempt": 1, "review_context": None, "capture": []})
+        write_run(run, project=self.root, config={"project_id": "fixture", "checks": [{"id": "unit", "argv": ["true"]}]},
+                  base="a" * 40, candidate="b" * 40, reports=reports, invocations=invocations)
         process = {"exit_code": 0}
         result = runtime_evidence.collect_runtime(attempt, folder, metadata, self.settings, "factory",
                                                   process, factory_revision=FACTORY_REVISION)

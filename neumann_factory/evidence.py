@@ -276,7 +276,14 @@ class Evidence:
                                                                 progress.assignment["attempt"])
 
     def _capture_intact(self, report):
-        return all(intact(self._directory, item) for item in report["capture"])
+        """Require every file that the producer's own capture record lists."""
+        if not report["capture"]:
+            return False
+        manifest, *outputs = report["capture"]
+        path = f"artifacts/{report['kind']}-{report['invocation_id']}/invocation.json"
+        data = read_intact(self._directory, manifest) if manifest["path"] == path else None
+        return (data is not None and bool(outputs) and json.loads(data).get("capture_outputs") == outputs
+                and all(intact(self._directory, item) for item in outputs))
 
     def _builder_returned(self, progress):
         return any(report["kind"] == "builder" and self._covers_attempt(report, progress)
@@ -320,7 +327,7 @@ class Evidence:
         require(self._covers_attempt(metadata, progress), "Report belongs to a previous assignment or attempt.")
         require(metadata["review_context"] == self._review_context(progress),
                 "Verifier report does not match the current integrated candidate, inputs and checks.")
-        require(self._capture_intact(metadata), f"Worker capture was altered or removed for {metadata['id']}.")
+        require(self._capture_intact(metadata), f"Worker capture was altered, removed or left incomplete for {metadata['id']}.")
         data = read_intact(self._directory, metadata)
         require(data is not None, "Verifier report hash mismatch.")
         report = json.loads(data, object_pairs_hook=_unique_report_fields)

@@ -1,6 +1,5 @@
 """Repository delivery fixtures. All Git and check commands use isolated homes."""
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,18 +10,12 @@ import sys
 import tempfile
 import unittest
 
-from neumann_factory.project import HELPER_SOURCES, fingerprint_inputs
-from neumann_factory.role import RUN_ROLES
+from run_records import REVIEW, write_run
 
 SOURCE = Path(__file__).resolve().parents[1]
 SCRIPT = SOURCE / "tools/land.py"
-REVIEW = "8f98e2b0-380b-42bf-8deb-26a781b9db2a"
 BRANCH = "codex/example"
 RETIRED_SPEC = "openspec/specs/retired/spec.md"
-
-
-def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 class LandingFixture(unittest.TestCase):
@@ -110,51 +103,10 @@ printf 'checked %s\n' "$1"
         self.git(root, "commit", "-qm", "fixture commit")
         return self.git(root, "rev-parse", "HEAD")
 
-    def make_run(self, run, phase, candidate, *, helper=None, invocations=()):
-        """Save a run as the Factory records it. `helper` replaces the recorded helper hashes."""
-        root = self.project / ".agent/runs" / run
-        pin = {"commit": candidate, "status": "", "dirty_fingerprint": "0" * 64}
-        agreement = self.write(root, "assignments/001.md", f"Deliver the accepted change at {self.proposal}.\n")
-        assignment = {"id": 1, "attempt": 1, "path": "assignments/001.md", "sha256": sha256(agreement)}
-        inputs = [{"role": "framework", "source": name, "path": "inputs/" + name,
-                   "sha256": helper or sha256(SOURCE / name)} for name in HELPER_SOURCES]
-        files = [(item["role"], item["source"], item["sha256"]) for item in inputs]
-        fingerprint = fingerprint_inputs(self.base, [*files, ("agreement", assignment["path"], assignment["sha256"])])
-        results = []
-        for check in self.checks:
-            outputs = [{"path": name, "sha256": sha256(self.write(root, name, "captured"))}
-                       for name in (f"checks/{check['id']}/{channel}" for channel in ("stdout", "stderr"))]
-            results.append({"id": check["id"], "check_id": check["id"], "outcome": "passed", "exit_status": 0,
-                            "eligible": True, "started_at": "recorded", "finished_at": "recorded", "pid": 1,
-                            "command": check["argv"], "cwd": check.get("cwd", "."),
-                            "timeout_seconds": check["timeout_seconds"], "before": pin, "after": pin,
-                            "outputs": outputs, "accepted_input_fingerprint": fingerprint,
-                            "assignment_id": 1, "attempt": 1,
-                            "required_check_ids": [check["id"] for check in self.checks]})
-        names = [check["id"] for check in self.checks]
-        report = self.write(root, f"artifacts/verifier-{REVIEW}/report.json", json.dumps({
-            "review_id": REVIEW, "verdict": "pass", "candidate_commit": candidate,
-            "accepted_input_fingerprint": fingerprint, "required_check_ids": names, "evidence_ids": names,
-            "requirement_references": ["R1"], "omissions": []}))
-        capture = self.write(root, f"artifacts/verifier-{REVIEW}/stdout.jsonl", "captured")
-        settings = {"runtime": "codex", "model": "fixture", "effort": "high",
-                    "sources": dict.fromkeys(("runtime", "model", "effort"), "fixture")}
-        return self.write(root, "run.json", json.dumps({
-            "run": {"run_id": run, "project_id": self.config["project_id"], "checkout_root": str(self.project),
-                    "created_at": "recorded", "updated_at": "recorded", "framework_revision": self.base,
-                    "accepted_input_fingerprint": fingerprint, "inputs": inputs, "config": self.config,
-                    "required_check_ids": sorted(names), "starting_commit": self.base, "candidate": pin,
-                    "phase": phase, "assignments": [assignment], "run_repairs": 0,
-                    "role_settings": dict.fromkeys(RUN_ROLES, settings),
-                    "history": [{"at": "recorded", "event": "integrate", "reason": "fixture"}]},
-            "evidence": {"checks": results, "review": {"pending": None, "report": "review"}, "reports": [{
-                "id": "review", "kind": "verifier", "path": str(report.relative_to(root)), "sha256": sha256(report),
-                "invocation_id": REVIEW, "assignment_id": 1, "attempt": 1,
-                "capture": [{"path": str(capture.relative_to(root)), "sha256": sha256(capture)}],
-                "review_context": {"candidate": pin, "integration": 1, "accepted_input_fingerprint": fingerprint,
-                                   "checks": {name: name for name in names}}}]},
-            "sessions": {"coordinators": [], "invocations": list(invocations)},
-        }))
+    def make_run(self, run, phase, candidate, **extra):
+        return write_run(self.project / ".agent/runs" / run, project=self.project, config=self.config,
+                         base=self.base, candidate=candidate, phase=phase,
+                         agreement=f"Deliver the accepted change at {self.proposal}.\n", **extra)
 
     def advance(self, name="other", value="other feature\n"):
         self.write(self.primary, name, value)
@@ -241,6 +193,14 @@ class LandingTests(LandingFixture):
                 self.prepare(error=problem)
                 path.write_bytes(original)
         saved = json.loads(record.read_bytes())
+        reviewed, = saved["evidence"]["reports"]
+        complete = reviewed["capture"]
+        for capture in ([], complete[:1], complete[1:]):
+            with self.subTest(capture=len(capture)):
+                reviewed["capture"] = capture
+                record.write_text(json.dumps(saved))
+                self.prepare(error="Worker capture was altered, removed or left incomplete")
+        reviewed["capture"] = complete
         saved["evidence"]["review"] = {"pending": REVIEW, "report": None}
         record.write_text(json.dumps(saved))
         self.prepare(error="awaiting reconciliation")
@@ -261,14 +221,14 @@ class LandingTests(LandingFixture):
         output = self.project / ".agent/runs/run/checks/first/stdout"
         original = output.read_bytes()
         output.write_text("altered")
-        self.land(attempt, error="Source evidence missing or changed")
+        self.land(attempt, error="Run evidence missing or changed")
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), self.base)
         output.write_bytes(original)
         kept = self.write(self.project, "notes.ignored", "keep")
         landed = self.land(attempt, error="Ignored files prevent removal")
         kept.unlink()
         output.write_text("altered")
-        self.invoke("cleanup", attempt, error="Source evidence missing or changed")
+        self.invoke("cleanup", attempt, error="Run evidence missing or changed")
         self.assertTrue(self.project.exists())
         output.write_bytes(original)
         self.invoke("cleanup", attempt)
@@ -478,6 +438,12 @@ exit 0
         self.invoke("cleanup", self.archived(attempt), error="Feature branch moved")
         self.assertEqual(self.git(self.primary, "rev-parse", BRANCH), landed)
         self.git(self.primary, "update-ref", "refs/heads/" + BRANCH, self.feature)
+        output = self.archive / "run/checks/first/stdout"
+        original = output.read_bytes()
+        output.write_text("altered")
+        self.invoke("cleanup", self.archived(attempt), error=f"Run evidence missing or changed: {output}")
+        self.assertEqual(self.git(self.primary, "rev-parse", BRANCH), self.feature)
+        output.write_bytes(original)
         self.invoke("cleanup", self.archived(attempt))
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
 

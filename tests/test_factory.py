@@ -18,6 +18,7 @@ import uuid
 from unittest.mock import Mock, patch
 
 from evaluation.runtime_evidence import dispatch_records
+from run_records import write_run
 
 SOURCE = Path(__file__).resolve().parents[1]
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
@@ -67,11 +68,16 @@ class RecordOwnershipTests(unittest.TestCase):
 
     def test_only_the_owner_names_saved_fields_and_private_state(self):
         paths = [*(SOURCE / "neumann_factory").glob("*.py"), SOURCE / "neumann-factory",
-                 SOURCE / "tools/land.py", SOURCE / "tracing/langsmith.py"]
+                 SOURCE / "tools/land.py", SOURCE / "tracing/langsmith.py", SOURCE / "evaluation/runtime_evidence.py"]
         for path in paths:
-            nodes = list(ast.walk(ast.parse(path.read_text())))
+            tree = ast.parse(path.read_text())
+            # The native evaluation route reads results recorded before Factory dispatch existed.
+            nodes = [node for item in tree.body if getattr(item, "name", "") != "report_handoff"
+                     for node in ast.walk(item)]
             named = {node.value for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, str)}
             named |= {node.attr for node in nodes if isinstance(node, ast.Attribute) and node.attr.startswith("_")}
+            if path.name == "runtime_evidence.py":
+                named.discard("settlement")  # A column of the evaluator's own results.
             for owner, fields in self.owners.items():
                 if path.name != owner:
                     with self.subTest(path=path.name, owner=owner):
@@ -95,11 +101,13 @@ class FeatureCleanupTests(unittest.TestCase):
         commit(self.project)
         self.tip = git(self.project, "rev-parse", "HEAD")
         git(self.primary, "branch", "unrelated", self.tip)
-        run = self.project / ".agent/runs/example"
-        (run / "artifacts").mkdir(parents=True)
-        self.record = run / "run.json"
-        self.record.write_text(json.dumps({"run": {"phase": "complete", "candidate": {"commit": self.tip}}}))
+        self.save_run("complete", self.tip)
         self.archive = self.home / ".local/share/neumann-factory/archive/project/.agent/runs/example"
+
+    def save_run(self, phase, candidate):
+        config = {"project_id": "project", "checks": [{"id": "unit", "argv": ["true"]}]}
+        write_run(self.project / ".agent/runs/example", project=self.project, config=config, base=candidate,
+                  candidate=candidate, phase=phase)
 
     def cleanup_feature(self, **overrides):
         guide = (SOURCE / "docs/OPERATING_GUIDE.md").read_text()
@@ -107,7 +115,7 @@ class FeatureCleanupTests(unittest.TestCase):
         recipe, = (block for block in blocks if 'git worktree remove "$PROJECT"' in block)
         landed = git(self.primary, "rev-parse", "main")
         env = dict(os.environ, HOME=str(self.home), PRIMARY=str(self.primary), PROJECT=str(self.project),
-                   PROJECT_ID="project", RUN="example", TARGET_REF="refs/heads/main",
+                   FACTORY=str(SOURCE), PROJECT_ID="project", RUN="example", TARGET_REF="refs/heads/main",
                    FEATURE_BRANCH="codex/example", FEATURE_COMMIT=self.tip,
                    CANDIDATE=landed, INTEGRATED_COMMIT=landed)
         env.update(overrides)
@@ -152,8 +160,8 @@ class FeatureCleanupTests(unittest.TestCase):
     def test_incomplete_or_stale_run_cannot_authorize_cleanup(self):
         git(self.primary, "merge", "--ff-only", self.tip)
         for phase, commit_id in [("verifying", self.tip), ("complete", git(self.primary, "rev-parse", "HEAD^"))]:
-            self.record.write_text(json.dumps({"phase": phase, "candidate": {"commit": commit_id}}))
-            self.assertNotEqual(self.cleanup_feature().returncode, 0)
+            self.save_run(phase, commit_id)
+            self.assertIn("must cover the recorded feature tip", self.cleanup_feature().stderr)
             self.assertEqual(git(self.project, "rev-parse", "HEAD"), self.tip)
 
     def test_new_work_on_the_branch_survives(self):
@@ -1812,6 +1820,7 @@ sys.exit(int(os.environ"""))
         self.assertEqual(result["report"], interrupted["report"])
         self.assertIn("altered or missing", result["return_problem"])
         self.assertFalse(self.state()["reports"])
+        self.assertTrue(self.state()["invocations"][0]["recovered"])
         current = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         original = self.directory / current["report"]["path"]
         original.unlink()
@@ -3836,6 +3845,10 @@ sys.exit(int(os.environ"""))
                     self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
                 finally:
                     path.write_bytes(original)
+        emptied = state | {"reports": [report | {"capture": []}]}
+        record.write_text(run_record(emptied))
+        self.assertIn("left incomplete", self.call("complete", expected=2).stderr)
+        record.write_bytes(before[0])
         completed = self.call("complete")
         self.assertEqual((completed["phase"], completed["verifier_report"]), ("complete", report["id"]))
         self.assertEqual(completed["mismatches"], [])
@@ -4254,7 +4267,10 @@ sys.exit(int(os.environ"""))
 
     def test_earlier_flat_records_require_their_pinned_helper_until_finished(self):
         self.create_run()
+        # Earlier helpers kept every field at the top level, with one list of sessions.
         legacy = self.state()
+        legacy.update(active_verifier=None, sessions=legacy.pop("coordinators"))
+        del legacy["review"]
         record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
         before = json.dumps(legacy).encode()
         record.write_bytes(before)
@@ -4266,11 +4282,14 @@ sys.exit(int(os.environ"""))
         self.assertIn(str(record.resolve()), self.call(*self.start_args(), expected=2).stderr)
         self.assertEqual((record.read_bytes(), handoff.read_bytes()), (before, original_handoff))
 
-        terminal = json.dumps(dict(legacy, phase="cancelled")).encode()
-        record.write_bytes(terminal)
-        self.create_run()
-        self.assertEqual(self.state()["run_repairs"], 0)
-        self.assertEqual((record.read_bytes(), handoff.read_bytes()), (terminal, original_handoff))
+        for phase in ("cancelled", "complete"):
+            with self.subTest(phase=phase):
+                terminal = json.dumps(dict(legacy, phase=phase)).encode()
+                record.write_bytes(terminal)
+                self.create_run()
+                self.assertEqual(self.call("resume")["run_id"], self.run_id)
+                self.call("cancel")
+                self.assertEqual((record.read_bytes(), handoff.read_bytes()), (terminal, original_handoff))
 
     def test_repair_from_failed_builder_clears_the_attempt_constraint(self):
         self.project_roles({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}})
