@@ -1,0 +1,529 @@
+"""Captured checks, their validity and the completion gate."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+from unittest.mock import patch
+import uuid
+
+from factory_case import commit, FactoryCase, git, run_record
+
+
+class EvidenceTests(FactoryCase):
+    def change_command(self, script, timeout=3):
+        path = self.root / ".agent/project.json"
+        config = json.loads(path.read_text())
+        config["checks"][0].update(argv=[sys.executable, "-B", "-c", script], timeout_seconds=timeout)
+        path.write_text(json.dumps(config))
+        commit(self.root)
+
+    def add_second_check(self):
+        config = json.loads(self.config_path.read_text())
+        config["checks"].append(dict(config["checks"][0], id="second"))
+        self.config_path.write_text(json.dumps(config))
+        commit(self.root)
+
+    def test_integrate_refuses_changed_agreement_configuration_and_evidence(self):
+        self.create_run()
+        before = self.state()
+        original_path = self.directory / before["assignments"][0]["path"]
+        original = original_path.read_bytes()
+        original_path.write_text("Different acceptance criteria.")
+        self.assertIn("Original assignment", self.call("integrate", expected=2).stderr)
+        original_path.write_bytes(original)
+        original_config = self.config_path.read_bytes()
+        self.config_path.write_bytes(original_config + b"\n")
+        commit(self.root)
+        self.assertIn("configuration", self.call("integrate", expected=2).stderr)
+        self.assertEqual(self.state(), before)
+        self.config_path.write_bytes(original_config)
+        commit(self.root)
+        self.call("integrate")
+        before = self.state()
+        output = self.directory / before["checks"][0]["outputs"][0]["path"]
+        original_output = output.read_bytes()
+        output.write_text("Altered evidence.")
+        self.assertIn("Check output altered or missing", self.call("integrate", expected=2).stderr)
+        self.assertEqual(self.state(), before)
+        output.write_bytes(original_output)
+        self.assertEqual(self.call("integrate")["checks"], [])
+        self.assertEqual(self.state(), before)
+
+    def test_initial_integration_reobserves_checkout_and_inputs_after_preparation(self):
+        from neumann_factory import run as delivery
+
+        guide = self.root / "local-guide.md"
+        guide.write_text("Original local guide.\n")
+        with (self.root / ".gitignore").open("a") as ignore:
+            ignore.write(guide.name + "\n")
+        self.config_path.write_text(json.dumps(self.config | {
+            "documents": ["requirements.md", guide.name],
+        }))
+        commit(self.root)
+        code = self.root / "code.py"
+        original_code = code.read_bytes()
+        self.create_run()
+        # A committed guide change makes integration prepare a fresh snapshot.
+        (self.root / "AGENTS.md").write_text("Updated committed guide.\n")
+        commit(self.root)
+        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+        before = record.read_bytes(), handoff.read_bytes()
+        original_snapshot = delivery.save_snapshot
+        for drift, diagnostic in (
+            ("working tree", "Checkout changed during integration"),
+            ("HEAD", "Checkout changed during integration"),
+            ("ignored guide", delivery.DOCUMENT_DRIFT),
+        ):
+            with self.subTest(drift=drift):
+                instance = delivery.Run.open(self.root.resolve(), self.framework)
+                def prepare_snapshot(*args):
+                    manifest = original_snapshot(*args)
+                    if drift == "working tree":
+                        code.write_text("# Changed during integration.\n")
+                    if drift == "HEAD":
+                        git(self.root, "commit", "--allow-empty", "-qm", "moved HEAD during snapshot")
+                    elif drift == "ignored guide":
+                        guide.write_text("Changed during snapshot preparation.\n")
+                    return manifest
+
+                with patch.object(delivery, "save_snapshot", side_effect=prepare_snapshot):
+                    with self.assertRaises(delivery.Refused) as refused:
+                        instance.integrate()
+                self.assertIn(diagnostic, str(refused.exception))
+                self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
+                code.write_bytes(original_code)
+                guide.write_text("Original local guide.\n")
+        self.call("integrate")
+        accepted = self.state()
+        self.assertEqual(accepted["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
+        self.assertEqual(accepted["reports"], [])
+        self.assertTrue(accepted["checks"][0]["eligible"])
+
+    def test_integrate_requires_guide_changes_in_the_candidate_commit(self):
+        guide = self.root / "local-guide.md"
+        guide.write_text("Initial guide.\n")
+        with (self.root / ".gitignore").open("a") as ignored:
+            ignored.write("/local-guide.md\n")
+        config = self.config | {"documents": [*self.config["documents"], guide.name]}
+        self.config_path.write_text(json.dumps(config))
+        commit(self.root)
+        self.create_run()
+        before = self.state()
+        guide.write_text("Updated guide.\n")
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        refused = self.call("integrate", expected=2)
+        self.assertIn("Project document change must be committed", refused.stderr)
+        self.assertIn(guide.name, refused.stderr)
+        self.assertEqual(self.state(), before)
+        git(self.root, "add", "--force", guide.name)
+        commit(self.root)
+        self.call("integrate")
+        self.assertNotEqual(self.state()["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
+
+    def assert_evidence_context_unchanged(self, initial):
+        state = self.state()
+        self.assertFalse(initial["candidate"]["status"])
+        for field in ("candidate", "accepted_input_fingerprint", "required_check_ids"):
+            self.assertEqual(state[field], initial[field])
+        for check in state["checks"]:
+            self.assertEqual(check["before"], initial["candidate"])
+            self.assertEqual(check["after"], initial["candidate"])
+            self.assertEqual(check["accepted_input_fingerprint"], initial["accepted_input_fingerprint"])
+            self.assertEqual(check["required_check_ids"], initial["required_check_ids"])
+
+    def start_toggleable_evidence_check(self):
+        self.change_command("from pathlib import Path; run, = Path('.agent/runs').glob('*/run.json'); "
+                            "raise SystemExit(7 if run.with_name('fail-unit').exists() else 0)")
+        config = json.loads(self.config_path.read_bytes())
+        config["checks"].append({"id": "second", "argv": [sys.executable, "-c", "print('sibling pass')"]})
+        self.config_path.write_text(json.dumps(config))
+        commit(self.root)
+        self.create_run()
+        failure = self.directory / "fail-unit"
+        failure.touch()
+        return failure
+
+    def test_next_action_follows_builder_return_checks_and_current_review(self):
+        failure = self.start_toggleable_evidence_check()
+        self.fixture_executable("codex")
+        returned = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
+        self.assert_next_action("Review the Builder's changes", result=returned)
+        first = json.loads(self.call("integrate", expected=1).stdout)
+        self.assert_next_action("retry with integrate", result=first)
+        self.assertIsNone(self.state()["review"]["report"])
+        failure.unlink()
+        integrated = self.call("integrate")
+        self.assert_next_action("Obtain a fresh Verifier review", result=integrated)
+        failing = self.report(verdict="fail")
+        self.assert_next_action("Inspect the current Verifier report", result=failing)
+        reviewed = self.report()
+        self.assert_next_action("Run `complete`", result=reviewed)
+        completed = self.call("complete")
+        self.assert_next_action("Accepted result verified", result=completed)
+
+    def test_evidence_validation_retries_only_failed_checks_and_noops_after_pass(self):
+        failure = self.start_toggleable_evidence_check()
+        self.call("integrate", expected=1)
+        self.call("repair")
+        first = json.loads(self.call("integrate", expected=1).stdout)
+        checks = {check["check_id"]: check for check in first["checks"]}
+        self.assertEqual(set(checks), {"unit", "second"})
+        self.assertTrue(checks["second"]["eligible"])
+        self.assertEqual(checks["unit"]["outcome"], "failed")
+        initial = self.state()
+        self.report(verdict="fail")
+        failure.unlink()
+        retried = self.call("integrate")
+        retry_ids = {check["check_id"] for check in retried["checks"]}
+        self.assertEqual(retry_ids, {name for name, result in checks.items() if not result["eligible"]})
+        self.assertIsNone(self.state()["review"]["report"])
+        self.assertEqual(self.state()["run_repairs"], 1)
+        self.assert_evidence_context_unchanged(initial)
+        retried_event, = [item for item in self.state()["history"] if item["event"] == "integrate-retry"]
+        self.assertIn("Retried outstanding checks", retried_event["reason"])
+        self.report()
+        before = self.state()
+        self.assertEqual(self.call("integrate")["checks"], [])
+        self.assertEqual(self.state(), before)
+        self.call("complete")
+
+    def test_evidence_validation_refuses_superseded_citation_at_return(self):
+        failure = self.start_toggleable_evidence_check()
+        self.call("integrate", expected=1)
+        stale = self.state()["checks"][-1]["id"]
+        failure.unlink()
+        self.call("integrate")
+        before = self.state()
+        self.assertIn("latest result", self.report(verdict="fail", evidence_ids=[stale], expected=2).stderr)
+        self.assertEqual(self.state()["reports"], before["reports"])
+        self.report()
+        self.call("complete")
+
+    def test_evidence_validation_reports_check_output_and_report_tampering(self):
+        self.start()
+        self.report()
+        state = self.state()
+        output = self.directory / state["checks"][0]["outputs"][0]["path"]
+        active = self.directory / state["reports"][0]["path"]
+        evidence = [output.read_bytes(), active.read_bytes()]
+        output.write_text("altered output")
+        active.write_text("altered report")
+        problems = self.call("resume")["mismatches"]
+        self.assertIn("Check output altered", problems[0])
+        self.assertIn("Verifier report altered", problems[1])
+        self.assertIn("Check output altered", self.call("complete", expected=2).stderr)
+        self.assertEqual(self.state(), state)
+        for path, data in zip((output, active), evidence):
+            path.write_bytes(data)
+        self.call("complete")
+
+    def test_completion_gate_uses_the_same_verifier_bytes_for_hash_and_verdict(self):
+        from neumann_factory.run import Run
+
+        self.start()
+        self.report(verdict="fail")
+        state = self.state()
+        report, = state["reports"]
+        active = self.directory.resolve() / report["path"]
+        failing = active.read_bytes()
+        passing = json.dumps(json.loads(failing) | {"verdict": "pass"}).encode()
+        read_bytes = Path.read_bytes
+
+        def replace_after_read(path):
+            data = read_bytes(path)
+            if path == active and data == failing:
+                path.write_bytes(passing)
+            return data
+
+        instance = Run.read(self.root.resolve(), self.run_id)
+        with patch.object(Path, "read_bytes", replace_after_read):
+            self.assertEqual(instance.evidence.completion_problems(instance.progress), ["Verifier is fail, not pass."])
+        self.assertEqual(active.read_bytes(), passing)
+        self.assertEqual(instance.evidence.completion_problems(instance.progress), ["Verifier report hash mismatch."])
+
+    def test_completion_revalidates_candidate_inputs_and_evidence_after_preparing_save(self):
+        from neumann_factory import run as delivery
+
+        self.start()
+        self.fixture_executable("claude")
+        result = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+        state = self.state()
+        check, = state["checks"]
+        report, = state["reports"]
+        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+        before = record.read_bytes(), handoff.read_bytes()
+        render = delivery.Run._render_handoff
+        root = self.root.resolve()
+        for path, diagnostic in (
+            (self.root / "code.py", delivery.CANDIDATE_DRIFT),
+            (self.directory / state["assignments"][0]["path"], "Original assignment altered or missing"),
+            (self.directory / check["outputs"][0]["path"], "Check output altered"),
+            (self.directory / report["path"], "Verifier report altered"),
+            *((Path(result["capture_directory"]) / name, "capture was altered")
+              for name in ("stdout.jsonl", "stderr.log", "prompt.md", "events.jsonl", "review.diff")),
+        ):
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+
+                def change_after_render(instance, status):
+                    data = render(instance, status)
+                    path.write_bytes(original + b"\nchanged during completion\n")
+                    return data
+
+                try:
+                    with (delivery.lock_checkout(root),
+                          patch.object(delivery.Run, "_render_handoff", change_after_render)):
+                        instance = delivery.Run.open(root, self.framework)
+                        with self.assertRaises(delivery.Refused) as refused:
+                            instance.complete_if_verified()
+                    self.assertIn(diagnostic, str(refused.exception))
+                    self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
+                finally:
+                    path.write_bytes(original)
+        produced, = state["invocations"]
+        for identity, problem in (("broken-id", "(invocations)"), (str(uuid.uuid4()), "(report producers)")):
+            with self.subTest(identity=identity):
+                damaged = run_record(state | {"invocations": [produced | {"id": identity}]}).encode()
+                record.write_bytes(damaged)
+                for command in (("resume",), ("dispatch", "--recover", produced["id"]), ("complete",)):
+                    self.assertIn(problem, self.call(*command, expected=2).stderr)
+                self.assertEqual((record.read_bytes(), handoff.read_bytes()), (damaged, before[1]))
+        emptied = state | {"reports": [report | {"capture": []}]}
+        record.write_text(run_record(emptied))
+        self.assertIn("left incomplete", self.call("complete", expected=2).stderr)
+        record.write_bytes(before[0])
+        completed = self.call("complete")
+        self.assertEqual((completed["phase"], completed["verifier_report"]), ("complete", report["id"]))
+        self.assertEqual(completed["mismatches"], [])
+        saved = self.state()
+        for key in ("checks", "reports", "review", "coordinators", "invocations", "inputs"):
+            self.assertEqual(saved[key], state[key])
+        self.assertEqual(saved["history"][:-1], state["history"])
+
+    def test_completion_refuses_failed_checkout_observation_after_first_validation(self):
+        from neumann_factory import run as delivery
+
+        self.start()
+        self.report()
+        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+        before = record.read_bytes(), handoff.read_bytes()
+        root = self.root.resolve()
+        with delivery.lock_checkout(root):
+            instance = delivery.Run.open(root, self.framework)
+            with patch.object(delivery, "read_candidate", side_effect=[
+                self.state()["candidate"], OSError("Fixture checkout observation failed."),
+            ]):
+                with self.assertRaisesRegex(OSError, "Fixture checkout observation failed"):
+                    instance.complete_if_verified()
+        self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
+        self.assertEqual(self.call("complete")["phase"], "complete")
+
+    def test_pass_gate_and_ignored_test_byproducts(self):
+        self.change_command("from pathlib import Path; p=Path('__pycache__'); p.mkdir(exist_ok=True); (p/'result').write_text('ignored'); print('pass')")
+        self.start()
+        self.assertNotIn("accepted_revision", self.state())
+        self.assertNotIn("binding_files", self.state())
+        self.assertTrue(self.state()["checks"][-1]["eligible"])
+        self.report()
+        self.assertEqual(self.call("complete")["phase"], "complete")
+
+    def test_unignored_byproducts_stop_remaining_checks_until_pin_is_restored(self):
+        self.change_command("from pathlib import Path; run, = Path('.agent/runs').glob('*/run.json'); "
+                            "Path('visible').touch() if run.with_name('create-byproduct').exists() else None")
+        config = json.loads(self.config_path.read_bytes())
+        config["checks"].append({"id": "z-later", "argv": [sys.executable, "-c", "print('later')"]})
+        self.config_path.write_text(json.dumps(config))
+        commit(self.root)
+        self.create_run()
+        marker = self.directory / "create-byproduct"
+        marker.touch()
+        capture = json.loads(self.call("integrate", expected=1).stdout)
+        only, = capture["checks"]
+        self.assertEqual(only["outcome"], "passed")
+        self.assertFalse(only["eligible"])
+        self.assertIn("Pinned candidate", capture["check_problem"])
+        self.assertIn("visible", self.state()["checks"][0]["after"]["status"])
+        self.assertIn("Pinned candidate", self.call("integrate", expected=2).stderr)
+        self.assertIn("Pinned candidate", self.call("complete", expected=2).stderr)
+        marker.unlink()
+        (self.root / "visible").unlink()
+        self.assertEqual([check["check_id"] for check in self.call("integrate")["checks"]], ["unit", "z-later"])
+        self.report()
+        self.call("complete")
+
+    def test_failed_inconclusive_and_blocking_omissions_deny_completion(self):
+        self.start()
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+        for fields, diagnostic in (
+            ({"verdict": "fail"}, "Verifier is fail"),
+            ({"verdict": "inconclusive"}, "Verifier is inconclusive"),
+            ({"omissions": [{"description": "missing access", "blocking": True}]}, "acceptance-blocking omission"),
+        ):
+            self.report(**fields)
+            self.assertIn(diagnostic, self.call("complete", expected=2).stderr)
+        self.report()
+        self.call("complete")
+
+    def test_input_configuration_output_and_report_tampering(self):
+        self.start()
+        self.report()
+        for relative in ("requirements.md", ".agent/project.json"):
+            path = self.root / relative
+            data = path.read_bytes()
+            path.write_bytes(data + b"\n")
+            self.assertTrue(self.call("resume")["mismatches"])
+            self.call("complete", expected=2)
+            path.write_bytes(data)
+
+        state = self.state()
+        for artifact in (state["checks"][-1]["outputs"][0], state["reports"][-1], state["inputs"][0]):
+            path = self.directory / artifact["path"]
+            data = path.read_bytes()
+            path.write_bytes(data + b"tampered")
+            self.call("complete", expected=2)
+            path.write_bytes(data)
+
+    def test_development_diagnostics_cannot_substitute_for_captured_checks(self):
+        self.add_second_check()
+        self.create_run()
+        subprocess.run([sys.executable, "-c", "print('manual development diagnostic')"],
+                       cwd=self.root, check=True, capture_output=True)
+        self.assertEqual(self.state()["checks"], [])
+        self.call("integrate")
+        state = self.state()
+        self.assertEqual(len(state["checks"]), 2)
+        self.assertIn("required-check set differs", self.report(expected=2, required_check_ids=["unit"]).stderr)
+        self.assertIn("latest result", self.report(expected=2, evidence_ids=[state["checks"][0]["id"]]).stderr)
+        self.report()
+        self.call("complete")
+
+    def test_changed_check_definitions_require_restore_or_a_new_run(self):
+        self.start()
+        before = self.state()
+        saved = self.config_path.read_bytes()
+        config = json.loads(saved)
+        config["checks"][0]["argv"] = [sys.executable, "-c", "raise SystemExit(2)"]
+        self.config_path.write_text(json.dumps(config))
+        self.assertTrue(any("Required checks differ" in item for item in self.call("resume")["mismatches"]))
+        self.assertIn("Required checks differ", self.call("repair", expected=2).stderr)
+        self.assertEqual(self.state(), before)
+        self.config_path.write_bytes(saved)
+        self.assertEqual(self.call("integrate")["checks"], [])
+        self.report()
+        self.call("complete")
+
+    def test_shared_target_move_does_not_change_feature_pin(self):
+        primary = self.root
+        feature = self.area / "feature"
+        git(primary, "worktree", "add", "-b", "feature", feature)
+        self.root, self.runs = feature, feature / ".agent/runs"
+        self.start()
+        state = self.state()
+        (primary / "separate").write_text("parallel change")
+        commit(primary)
+        self.assertEqual(self.call("integrate")["checks"], [])
+        self.assertEqual(self.state(), state)
+        self.report()
+        self.call("complete")
+
+    def test_timeout_and_unavailable_command_never_pass(self):
+        child = "import time; from pathlib import Path; time.sleep(2); Path('escaped').touch()"
+        self.change_command("import subprocess, sys, time; "
+                            f"subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(5)", timeout=1)
+        config = json.loads(self.config_path.read_bytes())
+        config["checks"].append({"id": "missing", "argv": [str(self.area / "missing-command")]})
+        self.config_path.write_text(json.dumps(config))
+        commit(self.root)
+        self.create_run()
+        checks = json.loads(self.call("integrate", expected=1).stdout)["checks"]
+        self.assertEqual({check["check_id"]: check["outcome"] for check in checks},
+                         {"missing": "unavailable", "unit": "timeout"})
+        self.assertTrue(all(not check["eligible"] for check in checks))
+        self.assertIn("ineligible", self.report(expected=2).stderr)
+        time.sleep(1.1)
+        self.assertFalse((self.root / "escaped").exists())
+
+    def test_real_interruption_is_inspectable_and_deliberate_retry_preserves_pass(self):
+        self.change_command("from pathlib import Path; import time; "
+                            "run, = Path('.agent/runs').glob('*/run.json'); side = run.with_name('side-effect'); "
+                            "exists = side.exists(); side.write_text('twice' if exists else 'once'); "
+                            "time.sleep(0 if exists else 30)", timeout=45)
+        config = json.loads(self.config_path.read_bytes())
+        config["checks"].append({"id": "first", "argv": [sys.executable, "-c", "print('early pass')"]})
+        self.config_path.write_text(json.dumps(config))
+        commit(self.root)
+        self.create_run()
+        worker = subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "--project",
+                                   str(self.root), "integrate"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        child = None
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                checks = self.state()["checks"]
+                if len(checks) == 2 and checks[-1]["pid"] and (self.directory / "side-effect").exists():
+                    child = checks[-1]["pid"]
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(child)
+            self.assertIn("Another helper is active", self.call("resume", expected=2).stderr)
+            worker.kill()
+            worker.communicate(timeout=3)
+            before = self.state()
+            result = self.call("resume")
+            self.assertEqual(result["unfinished_checks"][0]["pid"], child)
+            self.assertIn("Unfinished checks need investigation", result["next_action"])
+            self.assertEqual(self.state(), before)
+            self.assertIn("Unfinished checks", self.call("repair", expected=2).stderr)
+            self.assertIn("Unfinished checks", self.call("complete", expected=2).stderr)
+            self.assertIn("Unfinished checks", self.dispatch(expected=2).stderr)
+            os.killpg(child, signal.SIGKILL)
+            child = None
+            implementation = self.root / "code.py"
+            original = implementation.read_bytes()
+            implementation.write_text("# Changed after interruption")
+            self.assertIn("Pinned candidate", self.call("integrate", expected=2).stderr)
+            self.assertEqual(self.state(), before)
+            implementation.write_bytes(original)
+            self.assertEqual((self.directory / "side-effect").read_text(), "once")
+            retry = self.call("integrate")
+            self.assertEqual([check["check_id"] for check in retry["checks"]], ["unit"])
+            state = self.state()
+            self.assertEqual(state["candidate"], before["candidate"])
+            self.assertEqual(state["checks"][0], before["checks"][0])
+            self.assertEqual(state["checks"][1]["outcome"], "interrupted")
+            self.assertEqual((self.directory / "side-effect").read_text(), "twice")
+            self.report()
+            self.call("complete")
+        finally:
+            if child:
+                try:
+                    os.killpg(child, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if worker.poll() is None:
+                worker.kill()
+            worker.communicate()
+
+    def test_cancel_accounts_for_interrupted_checks_and_preserves_evidence(self):
+        self.start()
+        state = self.state()
+        check, = state["checks"]
+        check.update(outcome="running", eligible=False, exit_status=None, finished_at=None, outputs=[])
+        record = self.directory / "run.json"
+        record.write_text(run_record(state))
+        self.assertIn("or cancel", self.call("resume")["next_action"])
+        self.assertEqual(self.state(), state)
+        cancelled = self.call("cancel", "Confirmed worker stopped")
+        self.assertEqual(cancelled["phase"], "cancelled")
+        after = self.state()
+        self.assertEqual(after["candidate"], state["candidate"])
+        self.assertEqual(after["checks"][0]["outcome"], "interrupted")
+        self.assertEqual(len(after["checks"][0]["outputs"]), 2)
+        self.assertFalse(after["checks"][0]["eligible"])
+        self.assertIn("Confirmed worker stopped", after["history"][-1]["reason"])
+        self.assertEqual(cancelled["unfinished_check_ids"], [])
+        self.assertIn("No active run", self.call("resume", expected=2).stderr)
+        self.create_run()

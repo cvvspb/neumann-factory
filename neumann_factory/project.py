@@ -74,8 +74,6 @@ def _document_paths(root, documents):
 
 def validate_config(root, config, *, require_documents=True, require_check_directories=True):
     require(isinstance(config, dict), "Project configuration must be an object.")
-    require("repair_limit" not in config,
-            "Remove the obsolete repair_limit setting from .agent/project.json. New runs use a fixed allowance.")
     slug(config.get("project_id"))
     require(isinstance(config.get("framework_ref"), str)
             and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", config["framework_ref"]),

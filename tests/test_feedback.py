@@ -13,7 +13,7 @@ import uuid
 from neumann_factory import feedback as fb, feedback_hosts as hosts
 from neumann_factory.common import Refused, digest
 from neumann_factory.run import Run
-import test_factory as fixtures
+import factory_case as fixtures
 
 FINDING = {"key": "entry-point", "reason": "The user asked twice where to start.",
            "scope": "Link one verified Explorer entry point.", "preserve": "Create files on request.",
@@ -39,7 +39,7 @@ class FeedbackTests(unittest.TestCase):
         framework = patch.object(hosts, "FACTORY_ROOT", self.factory)
         framework.start()
         self.addCleanup(framework.stop)
-        home = fixtures.FactoryTests.isolated_home(self.area / "home")
+        home = fixtures.FactoryCase.isolated_home(self.area / "home")
         home.start()
         self.addCleanup(home.stop)
 

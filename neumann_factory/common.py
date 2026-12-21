@@ -9,6 +9,7 @@ import re
 import signal
 import subprocess
 import tempfile
+import time
 import uuid
 
 FACTORY_ROOT = Path(__file__).resolve().parents[1]
@@ -164,12 +165,24 @@ def intact(run, artifact):
     return read_intact(run, artifact) is not None
 
 
+def _signal_group(process, sig):
+    """Signal a process group, allowing for macOS, which denies it while every member awaits collection."""
+    deadline = time.monotonic() + 1
+    while True:
+        process.poll()
+        try:
+            return os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            return None
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
+
+
 def stop_group(process):
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(process.pid, sig)
-        except ProcessLookupError:
-            pass
+        _signal_group(process, sig)
         try:
             process.wait(timeout=1)
         except subprocess.TimeoutExpired:
