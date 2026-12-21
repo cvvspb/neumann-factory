@@ -542,7 +542,7 @@ def dispatch_records(folder):
             if saved is None:
                 continue
             state = json.loads(saved)
-            for item in state["invocations"]:
+            for item in state["sessions"]["invocations"]:
                 identity, role = item["id"], item["role"]
                 if session_id(identity) != identity or role not in NATIVE_ROLES:
                     continue
@@ -552,7 +552,7 @@ def dispatch_records(folder):
                 capture = json.loads(raw) if raw else {}
                 report = saved_bytes(directory, f"{relative}/report.json")
                 saved_hash = (settlement.get("report") or {}).get("sha256")
-                report_entry = next((r for r in state["reports"] if
+                report_entry = next((r for r in state["evidence"]["reports"] if
                                      r["id"] == settlement.get("report_id")), {})
                 registered = (report_entry.get("path") == f"{relative}/report.json"
                               and report_entry.get("invocation_id") == identity
@@ -570,7 +570,7 @@ def dispatch_records(folder):
                                 "settlement": settlement.get("outcome", "unresolved"),
                                 "return_problem": settlement.get("return_problem"),
                                 "recovered": any(event.get("event") == "dispatch-recovered"
-                                                 and identity in event.get("reason", "") for event in state["history"])})
+                                                 and identity in event.get("reason", "") for event in state["run"]["history"])})
         except (OSError, ValueError, KeyError, AttributeError, TypeError):
             continue
     return records

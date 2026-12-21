@@ -10,6 +10,11 @@ deliver a run without knowing how approval, attribution or ownership are stored.
 - **Sessions** owns `sessions`: Coordinator launches and worker invocations with
   their settlements. It decides whether a return can be attributed and is current.
 
+Run keeps the dispatch lifecycle set by `unify-worker-dispatch`: reservation
+withdraws approval before the worker starts, and recovery, abandonment and
+takeover go through Run under the checkout lock. The other two modules decide
+the parts they own when Run asks them.
+
 Run passes a section to its owner and writes back what `to_record()` returns.
 It never looks inside. Outside readers open a run and use `summary()`.
 
@@ -40,22 +45,29 @@ session, so there is no second list of worker sessions to keep in step.
 # Landing
 
 `tools/land.py prepare` opens the delivery run with the package beside the
-script and asks Evidence for completion problems. It refuses if the run was
-recorded by different Factory sources, since those rules could differ. Running
-the script from a matching Factory checkout resolves that.
+script and asks Evidence for completion problems. The review context records the
+integration it covers and leaves out the phase, so the same rules judge a run in
+`verifying` and one that is already `complete`. Observer feedback uses them too.
+
+A delivery run can be pinned to another Factory revision than the script's
+checkout, for example after `main` has moved. Its own helper already judged
+completion. Landing checks the saved evidence again with the rules beside the
+script, and refuses a record it cannot read. The safeguards that belong to
+landing stay in the script: worktree and branch ownership, clean pins, linear
+history, required checks on the combined candidate, the target lock and archive.
 
 Preparation then records the hash of the run record and of every file that
 judgement relied on. Later steps compare the hashes. Equal bytes keep the
 judgement valid, and the package can move with `main` without blocking `land`
 or `cleanup`. Linked runs need the sectioned format, a terminal phase and no
-running check or live worker. They can come from another Factory revision.
+running check or live worker.
 
 # Format
 
 There is no version marker and no migration. A record without the three sections
-is refused with its path and recorded Factory revision. The refusal applies to every
-record in the checkout, including finished ones, so a run is started from a
-worktree without earlier-format records.
+is refused with its path and recorded Factory revision. A finished one is
+passed over when a command selects or starts a run, because it has no work left
+to protect. An unfinished one blocks, since its workers may still be running.
 
 # Checks
 

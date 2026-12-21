@@ -27,6 +27,11 @@ A registered report SHALL identify its producer by invocation ID.
 
 #### Scenario: Refuse the earlier format
 
-- **WHEN** a command reads a run recorded without the three sections
+- **WHEN** a command selects, starts beside or names an unfinished run recorded without the three sections
 - **THEN** it refuses before writing, and identifies the record and its Factory revision when available
 - **AND** the record stays unchanged for use with its matching helper
+
+#### Scenario: Pass over a finished earlier record
+
+- **WHEN** the checkout holds a completed or cancelled run recorded without the three sections
+- **THEN** it does not block starting or selecting another run, and stays unchanged

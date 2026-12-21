@@ -40,8 +40,9 @@ elif role == "observer":
                   evidence_references=[], suspected_cause="", alternative_explanation="",
                   proposed_bounded_correction="", expected_check="", uncertainty="")
 else:
-    state = json.loads(Path(field("Run and evidence: ")).read_bytes())
-    latest = {check["check_id"]: check["id"] for check in state["checks"]}
+    record = json.loads(Path(field("Run and evidence: ")).read_bytes())
+    state = record["run"]
+    latest = {check["check_id"]: check["id"] for check in record["evidence"]["checks"]}
     report = dict(verdict="pass", review_id=invocation, candidate_commit=state["candidate"]["commit"],
                   accepted_input_fingerprint=state["accepted_input_fingerprint"],
                   required_check_ids=state["required_check_ids"],

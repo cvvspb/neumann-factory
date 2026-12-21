@@ -222,14 +222,14 @@ def read_pinned_helper(framework, revision, *, definitions=False):
     return sources
 
 
-def verify_dispatch_sources(state):
+def verify_run_sources(framework_revision, inputs):
     """Check the running CLI and package against the run, even outside a Factory checkout."""
-    recorded = {entry["source"]: entry["sha256"] for entry in state["inputs"]
+    recorded = {entry["source"]: entry["sha256"] for entry in inputs
                 if entry["role"] == "framework"}
     for path in HELPER_SOURCES:
         require(digest(local(FACTORY_ROOT, path).read_bytes()) == recorded.get(path),
-                f"Helper differs from selected Factory revision {state['framework_revision']} ({path}). "
-                "Use the matching Factory checkout to launch this worker.")
+                f"Helper differs from selected Factory revision {framework_revision} ({path}). "
+                "Use the matching Factory checkout for this run.")
 
 
 def read_project_configuration(root, *, require_documents=True, require_check_directories=True):
@@ -238,15 +238,14 @@ def read_project_configuration(root, *, require_documents=True, require_check_di
                            require_check_directories=require_check_directories), raw
 
 
-def read_run_configuration(root, run, state):
+def read_run_configuration(root, run, saved, inputs):
     """Validate current definitions separately from directory availability."""
     config, raw = read_project_configuration(root, require_documents=False, require_check_directories=False)
-    saved = state["config"]
     if config.get("roles", {}) != saved.get("roles", {}):
         current_fields = {key: value for key, value in config.items() if key != "roles"}
         saved_fields = {key: value for key, value in saved.items() if key != "roles"}
         if encoded(current_fields) == encoded(saved_fields):
-            snapshot = next((item for item in state["inputs"] if item["role"] == "configuration"), None)
+            snapshot = next((item for item in inputs if item["role"] == "configuration"), None)
             require(snapshot is not None, "Saved project configuration snapshot is missing.")
             return saved, local(run, snapshot["path"]).read_bytes()
     return config, raw

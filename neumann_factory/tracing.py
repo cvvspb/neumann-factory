@@ -60,12 +60,14 @@ def observe(root, plugin, event, env=None):
         return {}
 
 
-def observe_run(root, run, state, event, *, blocker_count=0):
-    plugin = tracing_plugin(root, run)
-    assignment = state["assignments"][-1]
-    data = {key: state[key] for key in ("project_id", "run_id", "framework_revision", "created_at", "phase")}
-    data.update(event=event, timestamp=state["updated_at"], blocker_count=blocker_count,
-                assignment_id=assignment["id"], attempt=assignment["attempt"])
+def observe_run(run, event, *, blocker_count=0):
+    """Report a saved delivery step from the run's public values."""
+    root, facts, progress = run.root, run.facts, run.progress
+    plugin = tracing_plugin(root, run.directory)
+    data = {"project_id": facts.project_id, "run_id": facts.run_id, "framework_revision": facts.framework_revision,
+            "created_at": facts.created_at, "phase": progress.phase, "event": event, "timestamp": run.updated_at,
+            "blocker_count": blocker_count, "assignment_id": progress.assignment["id"],
+            "attempt": progress.assignment["attempt"]}
     _, _, thread_id = runtime_identity()
     if thread_id:
         data["coordinator_chat_id"] = thread_id

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import uuid
 
+FACTORY = Path(__file__).resolve().parents[1]
 MAIN = "refs/heads/main"
 RUNS = Path(".agent/runs")
 CONFIG = Path(".agent/project.json")
@@ -57,11 +58,6 @@ def read_bytes(path):
 
 def read(path):
     return json.loads(read_bytes(path).decode())
-
-
-def read_with_fingerprint(path):
-    data = read_bytes(path)
-    return json.loads(data.decode()), hashlib.sha256(data).hexdigest()
 
 
 def save(path, data):
@@ -195,20 +191,36 @@ def source_locks(project):
         yield descriptors
 
 
-def read_original_agreement(directory, state):
-    assignment = state["assignments"][0]
-    require(assignment["id"] == 1 and assignment["path"] == "assignments/001.md",
-            "Invalid original assignment record.")
-    data = read_bytes(safe(directory, assignment["path"]))
-    require(hashlib.sha256(data).hexdigest() == assignment["sha256"],
-            "The saved original assignment changed.")
-    files = [(item["role"], item["source"], item["sha256"]) for item in state["inputs"]]
-    files.append(("agreement", assignment["path"], assignment["sha256"]))
-    manifest = {"framework_revision": state["framework_revision"], "files": sorted(files)}
-    encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
-    require(hashlib.sha256(encoded).hexdigest() == state["accepted_input_fingerprint"],
-            "The saved original assignment does not match the verified inputs.")
-    return data.decode()
+def judge_runs(project, ids):
+    """Open the runs with the Factory's own modules, which decide whether the first is complete.
+
+    The runs can be pinned to another Factory revision. The saved evidence is
+    judged by the rules beside this script. Only preparation loads the Factory.
+    Later steps compare the hashes it recorded, so they still work once main
+    contains newer Factory sources.
+    """
+    # Avoid cached bytecode, as the Factory helper does.
+    sys.dont_write_bytecode = True
+    sys.pycache_prefix = os.devnull
+    sys.path.insert(0, str(FACTORY))
+    from neumann_factory import common, run as factory_run
+
+    try:
+        runs = [factory_run.Run.read(project, run_id) for run_id in ids]
+        for run in runs:
+            active = [item["invocation_id"] for item in run.sessions.summary().unsettled
+                      if item["outcome"] == "active"]
+            require(run.progress.phase in common.TERMINAL and not run.captured.unfinished and not active,
+                    f"Run {run.facts.run_id} must be complete or cancelled, with no unfinished check or live worker.")
+        delivery = runs[0]
+        require(delivery.progress.phase == "complete", "The delivery run must be complete.")
+        agreement = delivery.read_agreement().decode()
+        problems = delivery.evidence.completion_problems(delivery.progress)
+        require(not problems, "The delivery run no longer qualifies: " + "; ".join(problems))
+    except common.Refused as error:
+        raise Refused(str(error)) from error
+    relied_on = [delivery.facts.original_assignment, *delivery.captured.relied_on]
+    return runs, agreement, {item["path"]: item["sha256"] for item in relied_on}
 
 
 def select_change(project, feature, agreement):
@@ -223,79 +235,23 @@ def select_change(project, feature, agreement):
     return change
 
 
-def source_records(attempt, *, pin=False, verify_artifacts=True):
+def verify_source(attempt, *, verify_artifacts=True):
+    """Require the clean feature, its exact run records and the evidence judged at preparation."""
     primary, project = (Path(attempt[key]) for key in ("primary", "project"))
     owned(primary, project, attempt["feature_ref"])
     observed = observe(project)
     require(clean(observed) and observed["head"] == attempt["feature"]
             and observed["ref"] == attempt["feature_ref"], "Feature checkout is dirty or has drifted.")
     directory = safe(project, RUNS)
-    ids = attempt["runs"]
-    require(set(ids) == {item.name for item in directory.iterdir() if item.name not in RUN_LOCKS},
+    require(set(attempt["records"]) == {item.name for item in directory.iterdir() if item.name not in RUN_LOCKS},
             "Account for every run in the feature checkout with --run and --linked-run.")
-    records, originals = {}, set()
-    for run_id in ids:
-        record = safe(directory, Path(run_id) / "run.json")
-        state, records[run_id] = read_with_fingerprint(record)
-        require(state["run_id"] == run_id and state["checkout_root"] == str(project)
-                and state["project_id"] == attempt["project_id"]
-                and state["phase"] in {"complete", "cancelled"}
-                and not any(check["outcome"] == "running" for check in state["checks"]),
-                f"Run is active, unfinished or belongs to another checkout: {run_id}")
-        # A completed invocation retains its dispatch ID. An unfinished capture
-        # still needs investigation even if the run itself was cancelled.
-        for role in ("builder", "verifier", "observer"):
-            if dispatch := state.get(role + "_dispatch"):
-                invocation = read(safe(record.parent, f"artifacts/claude-{slug(dispatch)}/invocation.json"))
-                require(invocation["dispatch_id"] == dispatch and invocation["finished_at"],
-                        f"Unfinished {role} in {run_id}.")
-        if pin:
-            originals.update(value for value in (state["starting_commit"],
-                                                  (state["candidate"] or {}).get("commit")) if value)
-        if run_id == ids[0]:
-            require(state["phase"] == "complete" and state["candidate"]["commit"] == attempt["feature"]
-                    and state["candidate"]["status"] == "" and state["active_verifier"],
-                    "The completed run must cover the verified feature tip and have a Verifier verdict.")
-            require(ancestor(primary, attempt["base"], state["starting_commit"]),
-                    "The recorded base does not precede the completed run.")
-            checks = configuration(read(safe(project, CONFIG)))
-            require(checks == configuration(state["config"])
-                    and {check["id"] for check in checks} == set(state["required_check_ids"]),
-                    "The feature's required checks differ from the completed run.")
-            if verify_artifacts:
-                agreement = read_original_agreement(record.parent, state)
-                require(select_change(project, attempt["feature"], agreement) == attempt["change"],
-                        "The verified OpenSpec selection changed after preparation.")
-                verify_source_evidence(record.parent, state)
-    if pin:
-        attempt.update(records=records, source_checks=checks, source=observed,
-                       revisions=sorted(exact_commit(primary, item) for item in originals))
-    else:
-        require(records == attempt["records"], "Run records changed after preparation.")
-
-
-def verify_source_evidence(directory, state):
-    reports = {report["id"]: report for report in state["reports"] if report["kind"] == "verifier"}
-    metadata = reports[state["active_verifier"]]
-    path = safe(directory, metadata["path"])
-    verdict, digest = read_with_fingerprint(path)
-    require(digest == metadata["sha256"] and verdict["verdict"] == "pass"
-            and verdict["candidate_commit"] == state["candidate"]["commit"]
-            and verdict["accepted_input_fingerprint"] == state["accepted_input_fingerprint"],
-            "The completed Verifier verdict is missing, stale or changed.")
-    latest = {check["check_id"]: check for check in state["checks"]}
-    required = [latest[name] for name in state["required_check_ids"]]
-    require(set(verdict["evidence_ids"]) == {check["id"] for check in required},
-            "The completed verdict does not cover all required source checks.")
-    for check in required:
-        require(check["outcome"] == "passed" and check["eligible"] and check["exit_status"] == 0
-                and check["accepted_input_fingerprint"] == state["accepted_input_fingerprint"]
-                and check["before"] == check["after"] == state["candidate"] and len(check["outputs"]) == 2,
-                f"Invalid completed source check: {check['id']}")
-        for output in check["outputs"]:
-            file = safe(directory, output["path"])
-            require(file.is_file() and fingerprint(file) == output["sha256"],
-                    f"Source check output missing or changed: {file}")
+    require(all(hashlib.sha256(read_bytes(safe(directory, Path(run_id) / "run.json"))).hexdigest() == expected
+                for run_id, expected in attempt["records"].items()), "Run records changed after preparation.")
+    if verify_artifacts:
+        delivery = directory / attempt["runs"][0]
+        for name, expected in attempt["evidence"].items():
+            path = safe(delivery, name)
+            require(path.is_file() and fingerprint(path) == expected, f"Source evidence missing or changed: {path}")
 
 
 def target(attempt, *, expected=True):
@@ -369,7 +325,7 @@ def candidate_owner(attempt):
 def finish_prepare(path, attempt):
     project = Path(attempt["project"])
     with source_locks(project) as locks:
-        source_records(attempt)
+        verify_source(attempt)
         target(attempt)
         require("candidate" not in attempt, "This attempt is already prepared. Use a new attempt for changes.")
         candidate = candidate_owner(attempt)
@@ -445,10 +401,11 @@ def prepare(args):
     require(len(set(runs)) == len(runs), "Duplicate run IDs.")
     owned(primary, project, feature_ref)
     with source_locks(project) as locks:
-        state = read(safe(project, RUNS / runs[0] / "run.json"))
-        require(state["phase"] == "complete", "The delivery run must be complete.")
-        feature = exact_commit(primary, state["candidate"]["commit"])
-        agreement = read_original_agreement(safe(project, RUNS / runs[0]), state)
+        records = {item: hashlib.sha256(read_bytes(safe(project, RUNS / item / "run.json"))).hexdigest()
+                   for item in runs}
+        judged, agreement, evidence = judge_runs(project, runs)
+        facts = judged[0].facts
+        feature = exact_commit(primary, judged[0].progress.candidate["commit"])
         change = select_change(project, feature, agreement)
         base = exact_commit(primary, args.base)
         project_id = slug(read(safe(project, CONFIG))["project_id"])
@@ -458,13 +415,21 @@ def prepare(args):
                 "The evidence archive must be outside the project worktrees.")
         attempt = {"primary": str(primary), "project": str(project), "feature_ref": feature_ref,
                    "feature": feature, "base": base, "runs": runs, "project_id": project_id,
-                   "change": change, "archive": str(archive)}
+                   "change": change, "archive": str(archive), "records": records, "evidence": evidence}
         attempt["tip"] = target(attempt, expected=False)["head"]
         require(ancestor(primary, base, feature) and ancestor(primary, base, attempt["tip"]),
                 "Base must precede the verified feature and recorded main tip.")
         require(not git(primary, "rev-list", "-1", "--merges", f"{attempt['tip']}..{feature}"),
                 "The verified feature introduces merge commits.")
-        source_records(attempt, pin=True)
+        require(all(run.facts.project_id == project_id for run in judged), "A run belongs to another project.")
+        require(ancestor(primary, base, facts.starting_commit), "The recorded base does not precede the completed run.")
+        verify_source(attempt)
+        checks = configuration(read(safe(project, CONFIG)))
+        require(checks == configuration(facts.config),
+                "The feature's required checks differ from the completed run.")
+        pinned = {commit for run in judged for commit in
+                  (run.facts.starting_commit, (run.progress.candidate or {}).get("commit")) if commit}
+        attempt.update(source_checks=checks, revisions=sorted(exact_commit(primary, item) for item in pinned))
         artifacts = safe(project, RUNS / runs[0] / "artifacts")
         artifacts.mkdir(exist_ok=True)
         folder = Path(tempfile.mkdtemp(prefix="landing-", dir=artifacts))
@@ -510,7 +475,7 @@ def land(path, attempt, args):
     require(heading == f'Candidate {candidate["head"]}' and findings.strip(),
             "The review file must name the exact prepared candidate and include the Coordinator's findings.")
     with source_locks(project) as locks:
-        source_records(attempt)
+        verify_source(attempt)
         target(attempt)
         checkout = candidate_owner(attempt)
         require(observe(checkout) == candidate, "Prepared candidate is dirty or has changed.")
@@ -530,9 +495,9 @@ def land(path, attempt, args):
             require(result["after"] == candidate, "Candidate changed while running checks.")
             passed = passed and result["outcome"] == "passed"
         require(passed, f"Required checks failed. Inspect {run}.")
-        source_records(attempt)
+        verify_source(attempt)
         with branch_lock(primary, attempt["runs"][0]):
-            source_records(attempt, verify_artifacts=False)
+            verify_source(attempt, verify_artifacts=False)
             require(observe(candidate_owner(attempt)) == candidate, "Checked candidate has drifted.")
             before = target(attempt)
             linear(primary, attempt["tip"], candidate["head"])
@@ -681,7 +646,7 @@ def cleanup(path, attempt):
     print(f"Landing confirmed at {landed}. Checking cleanup under {archive}.", flush=True)
     if project.exists() or project.is_symlink():
         with source_locks(project):
-            source_records(attempt)
+            verify_source(attempt)
             removable(primary, project, allowed=RUNS)
             preserve_source(primary, attempt, source_attempt.with_name("feature.bundle"), create=True)
             for item in reversed(attempt["runs"]):  # Confirm the linked runs before the delivery run.
@@ -690,7 +655,7 @@ def cleanup(path, attempt):
             for item in attempt["runs"]:
                 remove_candidates(primary, safe(project, RUNS / item / "artifacts"), project, landed)
             require(ancestor(primary, landed, oid(primary, MAIN)), "Target no longer contains the recorded landing.")
-            source_records(attempt)
+            verify_source(attempt)
             removable(primary, project, allowed=RUNS)
             git(primary, "worktree", "remove", project)
     # Continue here after interruption or failure following worktree removal.

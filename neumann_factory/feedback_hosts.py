@@ -575,14 +575,15 @@ def request_decision(root, token, message):
     return {"handoff": token, "request": receipt["request"]}
 
 
-def record_outcome(root, state, kind, *, landing=None):
+def record_outcome(root, run, kind, *, landing=None):
     if not fb.enabled(root):
         return
-    identifier = "run:" + state["run_id"] + ":" + kind
+    run_id = run.facts.run_id
+    identifier = "run:" + run_id + ":" + kind
     if kind == "stall":
-        identifier += ":" + state["updated_at"]
-    fb.Inbox(root).record(identifier, kind=kind, run=state["run_id"], revision=state["framework_revision"],
-                          commit=landing["integrated"] if landing else (state["candidate"] or {}).get("commit"),
+        identifier += ":" + run.updated_at
+    fb.Inbox(root).record(identifier, kind=kind, run=run_id, revision=run.facts.framework_revision,
+                          commit=landing["integrated"] if landing else (run.progress.candidate or {}).get("commit"),
                           landing=landing, due=True)
     return True
 
@@ -606,13 +607,13 @@ def supervisor_evidence(run, path, attempt):
             "captures": [str(file.relative_to(run / "artifacts")) for file in sorted(directory.glob("*/result.json"))]}
 
 
-def checked_results(run, state, evidence):
+def checked_results(run, evidence):
     captures = evidence.get("captures")
     require(isinstance(captures, list) and captures, "Landing requires captured candidate check results.")
-    checks = {item["id"]: effective_check(item) for item in state["config"]["checks"]}
+    checks = {item["id"]: effective_check(item) for item in run.facts.config["checks"]}
     covered, receipts = set(), {}
     for relative in captures:
-        file = local(run / "artifacts", relative)
+        file = local(run.directory / "artifacts", relative)
         raw = file.read_bytes()
         capture = json.loads(raw)
         check = checks.get(capture["id"])
@@ -631,33 +632,33 @@ def checked_results(run, state, evidence):
         receipts[relative] = {"capture_sha256": digest(raw), "output_sha256": outputs}
         if check and all(capture[key] == check[key] for key in ("argv", "cwd", "timeout_seconds")):
             covered.add(capture["id"])
-    require(covered == set(state["required_check_ids"]), "Landing lacks captured configured checks.")
+    require(covered == set(run.facts.required_check_ids), "Landing lacks captured configured checks.")
     return receipts
 
 
-def checked_landing(root, run, state, args):
+def checked_landing(root, run, args):
     """Check the Coordinator's exact integration receipt against Git and the saved run."""
     target = args.target
     require(target.startswith("refs/heads/") and git(root, "check-ref-format", target, ok=False).returncode == 0,
             "Landing target must be a local branch ref.")
     tip = resolve_commit(root, target)
-    verified = state["candidate"]["commit"]
+    verified = run.progress.candidate["commit"]
     record = {"target": target, "verified": verified, "checked": verified,
-              "expected_tip": state["starting_commit"], "integrated": verified}
+              "expected_tip": run.facts.starting_commit, "integrated": verified}
     if args.evidence:
-        path = local(run / "artifacts", args.evidence)
+        path = local(run.directory / "artifacts", args.evidence)
         require(path.is_file(), "Landing evidence must be in the run's artifacts directory.")
         raw = path.read_bytes()
         evidence = json.loads(raw)
         if path.name == "attempt.json":
-            evidence = supervisor_evidence(run, path, evidence)
+            evidence = supervisor_evidence(run.directory, path, evidence)
         require(all(field in evidence for field in record)
                 and evidence["target"] == target and evidence["verified"] == verified
                 and evidence["checked"] == evidence["integrated"],
                 "Landing evidence must name the verified source, exact checked landing and passing required checks.")
         record = {**{key: evidence[key] for key in record}, "artifact": args.evidence,
                   "artifact_sha256": digest(raw),
-                  "check_captures": checked_results(run, state, evidence)}
+                  "check_captures": checked_results(run, evidence)}
         replayed = evidence.get("replayed", record["checked"])
         base = git(root, "merge-base", record["expected_tip"], verified).stdout.decode().strip()
         require(resolve_commit(root, replayed) == replayed
@@ -676,25 +677,23 @@ def checked_landing(root, run, state, args):
 
 
 def outcome(root, args):
-    from .run import load_run, select_active_run
-    from .session import require_current_coordinator
+    from .run import Run
 
-    from .evidence import Evidence
-
-    run, state = load_run(root, args.run) if args.run else select_active_run(root)
-    require_current_coordinator(state)
-    kind = args.kind
-    commit = (state["candidate"] or {}).get("commit")
+    run = Run.read(root, args.run) if args.run else Run.open(root, None)
+    run.sessions.require_current_coordinator()
+    kind, progress, run_id = args.kind, run.progress, run.facts.run_id
+    commit = (progress.candidate or {}).get("commit")
     landing = None
     if kind == "landing":
-        require(state["phase"] == "complete" and commit, "Landing requires a completed verified run.")
-        Evidence(run, {**state, "phase": "verifying"}).validate_for_completion()
-        landing = checked_landing(root, run, state, args)
+        require(progress.phase == "complete" and commit, "Landing requires a completed verified run.")
+        problems = run.evidence.completion_problems(progress)
+        require(not problems, "; ".join(problems))
+        landing = checked_landing(root, run, args)
         commit = landing["integrated"]
     elif kind == "cancellation":
-        require(state["phase"] == "cancelled", "Record cancellation through the Coordinator first.")
+        require(progress.phase == "cancelled", "Record cancellation through the Coordinator first.")
     else:
-        require(state["phase"] in {"building", "verifying", "complete"}, "The run cannot report a stall.")
+        require(progress.phase in {"building", "verifying", "complete"}, "The run cannot report a stall.")
     if args.handoff:
         file = fb.handoff_file(FACTORY_ROOT, args.handoff)
         require(fb.storage(root, "feedback-handoffs") == file.parent,
@@ -703,7 +702,7 @@ def outcome(root, args):
         with fb.locked(file.parent):
             receipt = fb.read(file)
             require(receipt and (thread or session) and receipt.get("owner") == (thread or session)
-                    and receipt.get("run", state["run_id"]) == state["run_id"],
+                    and receipt.get("run", run_id) == run_id,
                     "Outcome must come from the owning Coordinator and run.")
             require(receipt["status"] in {"owned", "stall", kind}, "Handoff outcome is already final.")
             if kind == "landing":
@@ -711,11 +710,11 @@ def outcome(root, args):
                 require(fb.descends(root, receipt["base"], commit) and commit != receipt["base"],
                         "Candidate must introduce the approved change after the recorded target base.")
             if receipt["status"] != kind:
-                receipt.update(status=kind, commit=commit, run=state["run_id"], at=fb.now(), landing=landing)
+                receipt.update(status=kind, commit=commit, run=run_id, at=fb.now(), landing=landing)
                 if kind in {"landing", "cancellation"}:
                     receipt.pop("request", None)
                 fb.save(file, receipt)
-    if record_outcome(root, state, kind, landing=landing):
+    if record_outcome(root, run, kind, landing=landing):
         worker_root = root
         if kind == "landing":
             try:

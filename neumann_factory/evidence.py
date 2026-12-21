@@ -1,27 +1,46 @@
 """Capture checks, record claims and decide what can count towards completion."""
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
 import subprocess
 import uuid
 
-from . import session
-from .common import Refused, digest, intact, local, now, read_intact, require, stop_group
+from .common import (Refused, digest, intact, local, now, read_intact, require, require_record,
+                     session_identity, stop_group)
 from .project import effective_check, read_candidate, require_check_directory
 
 OUTPUT_NAMES = ("stdout", "stderr")
+PROBLEMS = (OSError, ValueError, KeyError, TypeError, AttributeError, Refused)
+
+
+@dataclass(frozen=True)
+class ReturnOutcome:
+    """Either the registered report or the reason the return cannot count."""
+    report_id: str | None = None
+    problem: str | None = None
+
+
+@dataclass(frozen=True)
+class EvidenceSummary:
+    """What other modules and outside readers can know about the evidence."""
+    unfinished: tuple       # running checks with their process details
+    outstanding: tuple      # required check IDs that cannot support completion
+    latest_checks: dict     # execution ID and output paths by check ID
+    review_context: dict    # what a review of the current candidate covers
+    review_report: str | None
+    last_review_path: str | None
+    builder_returned: bool  # an intact Builder report covers the current attempt
+    reports: tuple          # registered claims with their invocation and artifact
+    relied_on: tuple        # files behind the current review and required results
+    lines: tuple            # handoff lines
 
 
 def _all_outputs_recorded(record):
     return len(record["outputs"]) == len(OUTPUT_NAMES)
 
 
-def has_unfinished_checks(state):
-    """Detect an outstanding command even in a previous run record."""
-    return any(c.get("outcome") == "running" for c in state.get("checks", []))
-
-
-def valid_check_observation(observation):
+def _valid_check_observation(observation):
     """Validate the recorded checkout that was observed before starting a check."""
     return (isinstance(observation, dict)
             and isinstance(observation.get("commit"), str)
@@ -31,7 +50,7 @@ def valid_check_observation(observation):
             and re.fullmatch(r"[0-9a-f]{64}", observation["dirty_fingerprint"]) is not None)
 
 
-def valid_check_status(check):
+def _valid_check_status(check):
     """Recognize only status combinations that check recording can produce."""
     if not {"finished_at", "exit_status"} <= check.keys():
         return False
@@ -54,24 +73,76 @@ def valid_check_status(check):
 
 
 class Evidence:
-    """Manage one run's evidence in memory. Run persists changes under its lock."""
+    """One run's checks, reports and review state. Run persists them under its lock.
 
-    def __init__(self, directory: Path, state: dict):
-        self.directory = directory
-        self._state = state
+    `pending` names the review in progress. `report` names the one that can
+    support completion. Starting a review withdraws the previous report.
+    """
 
-    def list_unfinished_checks(self) -> list[str]:
-        """Return the captured command IDs still awaiting an outcome."""
-        return [c["id"] for c in self._state["checks"] if c["outcome"] == "running"]
+    def __init__(self, directory: Path, record: dict, facts):
+        self._directory = directory
+        self._facts = facts
+        self._checks = record["checks"]
+        self._reports = record["reports"]
+        self._review = record["review"]
 
-    def mark_unfinished_interrupted(self):
+    @classmethod
+    def load(cls, directory, record, facts):
+        """Validate a saved section, or start an empty one from None."""
+        if record is None:
+            record = {"checks": [], "reports": [], "review": {"pending": None, "report": None}}
+        require_record(isinstance(record, dict), directory, "evidence")
+        for field, keys in (("reports", ("id", "kind", "path", "sha256", "invocation_id", "assignment_id",
+                                         "attempt", "review_context", "capture")),
+                            ("checks", ("id", "check_id", "outcome", "eligible"))):
+            rows = record.get(field)
+            require_record(isinstance(rows, list) and all(isinstance(item, dict) and item.keys() >= set(keys)
+                                                          for item in rows), directory, field)
+        for check in record["checks"]:
+            require_record(_valid_check_status(check), directory, f"checks: invalid saved status for {check['id']}")
+            require_record(_valid_check_observation(check.get("before")), directory,
+                           f"checks: invalid saved before observation for {check['id']}")
+        review = record.get("review")
+        reviews = [item["id"] for item in record["reports"] if item["kind"] == "verifier"]
+        require_record(isinstance(review, dict) and review.keys() == {"pending", "report"}
+                       and (review["pending"] is None or isinstance(review["pending"], str) and not review["report"])
+                       and (review["report"] is None or review["report"] in reviews), directory, "review")
+        return cls(directory, record, facts)
+
+    def to_record(self):
+        return {"checks": self._checks, "reports": self._reports, "review": self._review}
+
+    def run_check(self, check_id, progress, checkout, fingerprint, save, read_checked_inputs):
+        """Persist the running check, PID and final evidence through Run's save callback."""
+        root, run = Path(self._facts.checkout_root), self._directory
+        definition = self._definition(check_id)
+        require(definition is not None, "Unknown configured check: " + check_id)
+        identity = "check-" + uuid.uuid4().hex[:12]
+        paths = [f"checks/{identity}/{name}" for name in OUTPUT_NAMES]
+        record = {"id": identity, "check_id": check_id, "command": definition["argv"],
+                  "cwd": definition["cwd"], "timeout_seconds": definition["timeout_seconds"],
+                  "started_at": now(), "finished_at": None, "outcome": "running", "exit_status": None,
+                  "before": checkout, "after": None, "eligible": False, "pid": None,
+                  "accepted_input_fingerprint": fingerprint,
+                  "assignment_id": progress.assignment["id"], "attempt": progress.assignment["attempt"],
+                  "required_check_ids": list(self._facts.required_check_ids), "output_paths": paths, "outputs": []}
+        self._checks.append(record)
+        self._review["report"] = None
+        save("check-running", identity + ": " + check_id)
+        _run_command(root, run, record, definition, save)
+        _record_result(root, run, record, definition, read_checked_inputs)
+        save("check-finished", identity + ": " + record["outcome"])
+        return {"id": identity, "check_id": check_id, "outcome": record["outcome"], "eligible": record["eligible"],
+                "outputs": record["outputs"], "exit_code": 0 if record["eligible"] else 1}
+
+    def interrupt_unfinished(self):
         """Record the interruption after the Coordinator has confirmed workers stopped."""
-        for check in self._state["checks"]:
+        for check in self._checks:
             if check["outcome"] == "running":
                 outputs = []
                 for path in check["output_paths"]:
                     try:
-                        data = local(self.directory, path).read_bytes()
+                        data = local(self._directory, path).read_bytes()
                     except (OSError, Refused) as error:
                         check["error"] = str(error)
                     else:
@@ -79,27 +150,110 @@ class Evidence:
                 check.update(outcome="interrupted", finished_at=now(), exit_status=None,
                              eligible=False, outputs=outputs)
 
-    def _clear_approval(self):
-        self._state["active_verifier"] = None
-
     def invalidate(self, reason):
         """Withdraw approval and mark checks superseded without erasing their results."""
-        for check in self._state["checks"]:
+        for check in self._checks:
             check["eligible"] = False
             check.setdefault("invalidated_reason", reason)
-        self._clear_approval()
+        self._review["report"] = None
 
-    def validate_report(self, kind, data, invocation_id):
+    def begin_review(self, invocation_id):
+        """Withdraw the current report while a new review is in progress."""
+        self._review.update(pending=invocation_id, report=None)
+
+    def end_review(self, invocation_id):
+        """Close a review that produced no usable report. Other invocations have no effect."""
+        if self._review["pending"] == invocation_id:
+            self._review["pending"] = None
+
+    def accept_return(self, producer, progress):
+        """Register a worker's report by path and hash, or say why it cannot count."""
+        try:
+            require(not producer.problem, producer.problem)
+            self._validate_return(producer, progress)
+        except PROBLEMS as error:
+            self.end_review(producer.invocation_id)
+            return ReturnOutcome(problem=str(error))
+        identity = f"{producer.role}-{producer.invocation_id}"
+        self._reports.append({
+            **producer.report, "id": identity, "kind": producer.role, "at": now(),
+            "classification": "agent report; not a tool-captured check",
+            "invocation_id": producer.invocation_id, "assignment_id": producer.assignment_id,
+            "attempt": producer.attempt, "review_context": producer.review_context,
+            "capture": list(producer.capture),
+        })
+        if producer.role == "verifier":
+            self._review.update(pending=None, report=identity)
+        return ReturnOutcome(report_id=identity)
+
+    def integrity_problems(self) -> list[str]:
+        """Inspect every eligible check output, then the current review if present."""
+        problems = ["Check output altered or missing: " + output["path"]
+                    for check in self._checks if check["eligible"]
+                    for output in check["outputs"] if not intact(self._directory, output)]
+        report = self._current_report()
+        if report and not intact(self._directory, report):
+            problems.append("Verifier report altered or missing: " + report["path"])
+        return problems
+
+    def completion_problems(self, progress) -> list[str]:
+        """Explain why the current review cannot complete the run. Empty means it can."""
+        try:
+            self._validate_completion(progress)
+        except PROBLEMS as error:
+            return [str(error)]
+        return []
+
+    def summary(self, progress) -> EvidenceSummary:
+        latest = self._latest_checks()
+        reviews = [item for item in self._reports if item["kind"] == "verifier"]
+        report = self._current_report()
+        relied_on = [output for name in self._facts.required_check_ids if name in latest
+                     for output in latest[name]["outputs"]]
+        if report:
+            relied_on += [{key: report[key] for key in ("path", "sha256")}, *report["capture"]]
+        return EvidenceSummary(
+            unfinished=tuple({key: item.get(key) for key in ("id", "check_id", "pid", "started_at", "output_paths")}
+                             for item in self._checks if item["outcome"] == "running"),
+            outstanding=tuple(self._outstanding(progress)),
+            latest_checks={name: {"id": item["id"], "output_paths": item.get("output_paths", [])}
+                           for name, item in latest.items()},
+            review_context=self._review_context(progress),
+            review_report=self._review["report"],
+            last_review_path=reviews[-1]["path"] if reviews else None,
+            builder_returned=self._builder_returned(progress),
+            reports=tuple({key: item[key] for key in ("id", "kind", "path", "sha256", "invocation_id")}
+                          for item in self._reports),
+            relied_on=tuple(relied_on), lines=tuple(self._describe()))
+
+    def _definition(self, check_id):
+        return next((effective_check(check) for check in self._facts.config["checks"]
+                     if check["id"] == check_id), None)
+
+    def _latest_checks(self):
+        return {check["check_id"]: check for check in self._checks}
+
+    def _review_context(self, progress):
+        """Identify the integration and check results that a review covers."""
+        return {"candidate": progress.candidate, "integration": progress.integration,
+                "accepted_input_fingerprint": progress.accepted_input_fingerprint,
+                "checks": {name: check["id"] for name, check in self._latest_checks().items()}}
+
+    def _current_report(self):
+        return next((item for item in self._reports if item["id"] == self._review["report"]), None)
+
+    def _validate_return(self, producer, progress):
         """Parse a role claim and bind it to this invocation."""
-        report = json.loads(data, object_pairs_hook=_unique_report_fields)
+        kind = producer.role
+        report = json.loads(producer.data, object_pairs_hook=_unique_report_fields)
         require(isinstance(report, dict), "Worker report must be a JSON object.")
         if kind == "verifier":
-            require(self._state["phase"] == "verifying", "Record Verifier reports during verification.")
+            require(progress.phase == "verifying", "Record Verifier reports during verification.")
             _validate_verifier_report(report)
-            require(report["review_id"] == invocation_id, "Verifier review ID does not match its invocation.")
-            self._validate_review_evidence(report)
+            require(report["review_id"] == producer.invocation_id, "Verifier review ID does not match its invocation.")
+            self._validate_review_evidence(report, progress)
         else:
-            require(report.get("invocation_id") == invocation_id, "Report invocation ID does not match its worker.")
+            require(report.get("invocation_id") == producer.invocation_id, "Report invocation ID does not match its worker.")
             if kind == "builder":
                 require(isinstance(report.get("summary"), str) and report["summary"].strip(),
                         "Builder report needs a summary.")
@@ -112,161 +266,97 @@ class Evidence:
                                 ("observed_discrepancy", "suspected_cause", "alternative_explanation",
                                  "proposed_bounded_correction", "expected_check", "uncertainty")),
                         "Observer report needs evidence references and diagnostic findings.")
-        return report
+        for claimed in (report.get("session_id"), report.get("session", {}).get("session_id")):
+            require(claimed in (None, "unknown") or
+                    (isinstance(claimed, str) and session_identity(claimed) == session_identity(producer.session_id)),
+                    "Report claims a different worker session.")
 
-    def record_report(self, kind, artifact, producer):
-        """Register the original bytes by path and hash without writing a copy."""
-        state = self._state
-        identity = f"{kind}-{producer['dispatch_id']}"
-        index = len(state["sessions"])
-        state["sessions"].append(producer)
-        state["reports"].append({
-            **artifact, "id": identity, "kind": kind, "at": now(),
-            "classification": "agent report; not a tool-captured check", "session_index": index,
-            "invocation_id": producer["dispatch_id"], "assignment_id": producer["assignment_id"],
-            "attempt": producer["attempt"],
-        })
-        if kind == "verifier":
-            state["active_verifier"] = identity
-        return identity
+    def _covers_attempt(self, report, progress):
+        return (report["assignment_id"], report["attempt"]) == (progress.assignment["id"],
+                                                                progress.assignment["attempt"])
 
-    def execute_check(self, root, check_id, save, checkout, fingerprint, read_checked_inputs):
-        """Persist the running check, PID and final evidence through Run's save callback."""
-        run, state = self.directory, self._state
-        definitions = {c["id"]: c for c in state["config"]["checks"]}
-        require(check_id in definitions, "Unknown configured check: " + check_id)
-        definition = effective_check(definitions[check_id])
-        assignment = state["assignments"][-1]
-        identity = "check-" + uuid.uuid4().hex[:12]
-        paths = [f"checks/{identity}/{name}" for name in OUTPUT_NAMES]
-        record = {"id": identity, "check_id": check_id, "command": definition["argv"],
-                  "cwd": definition["cwd"], "timeout_seconds": definition["timeout_seconds"],
-                  "started_at": now(), "finished_at": None, "outcome": "running", "exit_status": None,
-                  "before": checkout, "after": None, "eligible": False, "pid": None,
-                  "accepted_input_fingerprint": fingerprint,
-                  "assignment_id": assignment["id"], "attempt": assignment["attempt"],
-                  "required_check_ids": list(state["required_check_ids"]), "output_paths": paths, "outputs": []}
-        state["checks"].append(record)
-        self._clear_approval()
-        save("check-running", identity + ": " + check_id)
-        _run_command(root, run, record, definition, save)
-        _record_result(root, run, record, definition, read_checked_inputs)
-        save("check-finished", identity + ": " + record["outcome"])
-        return {"id": identity, "check_id": check_id, "outcome": record["outcome"], "eligible": record["eligible"],
-                "outputs": record["outputs"], "exit_code": 0 if record["eligible"] else 1}
+    def _capture_intact(self, report):
+        return all(intact(self._directory, item) for item in report["capture"])
 
-    def _find_active_report(self):
-        state = self._state
-        return next(r for r in state["reports"] if r["id"] == state["active_verifier"])
+    def _builder_returned(self, progress):
+        return any(report["kind"] == "builder" and self._covers_attempt(report, progress)
+                   and intact(self._directory, report) and self._capture_intact(report) for report in self._reports)
 
-    def find_integrity_problems(self) -> list[str]:
-        """Inspect every eligible check output, then the active report if present."""
-        run, state = self.directory, self._state
-        problems = []
-        for check in state["checks"]:
-            if check["eligible"]:
-                for output in check["outputs"]:
-                    if not intact(run, output):
-                        problems.append("Check output altered or missing: " + output["path"])
-        if state["active_verifier"]:
-            report = self._find_active_report()
-            if not intact(run, report):
-                problems.append("Verifier report altered or missing: " + report["path"])
-        return problems
-
-    def _latest_required_checks(self, required):
-        return {c["check_id"]: c for c in self._state["checks"] if c["check_id"] in required}
-
-    def _matches_candidate(self, record):
-        state = self._state
-        assignment = state["assignments"][-1]
-        definition = next((effective_check(check) for check in state["config"]["checks"]
-                           if check["id"] == record["check_id"]), None)
-        return (definition is not None and state["candidate"] is not None and not state["candidate"]["status"]
-                and record["before"] == state["candidate"] == record["after"]
-                and record["accepted_input_fingerprint"] == state["accepted_input_fingerprint"]
-                and record.get("assignment_id") == assignment["id"] and record.get("attempt") == assignment["attempt"]
-                and sorted(record["required_check_ids"]) == state["required_check_ids"]
+    def _matches_candidate(self, record, progress):
+        definition = self._definition(record["check_id"])
+        return (definition is not None and progress.candidate is not None and not progress.candidate["status"]
+                and record["before"] == progress.candidate == record["after"]
+                and record["accepted_input_fingerprint"] == progress.accepted_input_fingerprint
+                and self._covers_attempt(record, progress)
+                and sorted(record["required_check_ids"]) == list(self._facts.required_check_ids)
                 and record["command"] == definition["argv"] and record["cwd"] == definition["cwd"]
                 and record["timeout_seconds"] == definition["timeout_seconds"])
 
-    def _validate_required_result(self, record):
-        run = self.directory
+    def _validate_required_result(self, record, progress):
         require(record["outcome"] == "passed" and record["exit_status"] == 0 and record["eligible"],
                 "Required evidence is failed, unfinished or ineligible: " + record["id"])
-        require(self._matches_candidate(record), "Required evidence is stale: " + record["id"])
-        require(_all_outputs_recorded(record) and all(intact(run, x) for x in record["outputs"]),
+        require(self._matches_candidate(record, progress), "Required evidence is stale: " + record["id"])
+        require(_all_outputs_recorded(record) and all(intact(self._directory, x) for x in record["outputs"]),
                 "Check output hash mismatch: " + record["id"])
 
-    def outstanding_required_checks(self) -> list[str]:
+    def _outstanding(self, progress):
         """List configured checks whose latest result cannot support completion."""
-        required = set(self._state["required_check_ids"])
-        latest = self._latest_required_checks(required)
-        outstanding = list(required - latest.keys())
-        for check_id, record in latest.items():
+        latest = self._latest_checks()
+        outstanding = []
+        for check_id in sorted(self._facts.required_check_ids):
             try:
-                self._validate_required_result(record)
+                require(check_id in latest, "Missing required check: " + check_id)
+                self._validate_required_result(latest[check_id], progress)
             except Refused:
                 outstanding.append(check_id)
-        return sorted(outstanding)
+        return outstanding
 
-    def has_current_builder_return(self) -> bool:
-        """Recognise an intact Builder report for the current assignment attempt."""
-        run, state = self.directory, self._state
-        assignment = state["assignments"][-1]
-        return any(report["kind"] == "builder" and report.get("assignment_id") == assignment["id"]
-                   and report.get("attempt") == assignment["attempt"] and intact(run, report)
-                   and not session.find_producer_problem(run, state, report) for report in state["reports"])
-
-    def validate_for_completion(self) -> str:
-        """Require a valid pass citing the latest required results and return its report ID."""
-        run, state = self.directory, self._state
-        pending = next((item["id"] for item in reversed(state["invocations"])
-                        if item["role"] == "verifier" and item.get("settlement") is None), None)
+    def _validate_completion(self, progress):
+        """Require a valid pass citing the latest required results."""
+        pending = self._review["pending"]
         require(not pending, f"Verifier invocation {pending} is awaiting reconciliation.")
-        require(state["active_verifier"], "Missing current Verifier report.")
-        metadata = self._find_active_report()
-        problem = session.find_producer_problem(run, state, metadata)
-        require(not problem, problem)
-        data = read_intact(run, metadata)
+        metadata = self._current_report()
+        require(metadata, "Missing current Verifier report.")
+        require(self._covers_attempt(metadata, progress), "Report belongs to a previous assignment or attempt.")
+        require(metadata["review_context"] == self._review_context(progress),
+                "Verifier report does not match the current integrated candidate, inputs and checks.")
+        require(self._capture_intact(metadata), f"Worker capture was altered or removed for {metadata['id']}.")
+        data = read_intact(self._directory, metadata)
         require(data is not None, "Verifier report hash mismatch.")
         report = json.loads(data, object_pairs_hook=_unique_report_fields)
         _validate_verifier_report(report)
-        require(report["review_id"] == state["sessions"][metadata["session_index"]].get("dispatch_id"),
+        require(report["review_id"] == metadata["invocation_id"],
                 "Verifier review ID does not match the recorded producer.")
         require(report["verdict"] == "pass", "Verifier is " + report["verdict"] + ", not pass.")
         require(not any(o["blocking"] for o in report["omissions"]), "Verifier lists an acceptance-blocking omission.")
-        self._validate_review_evidence(report)
-        return metadata["id"]
+        self._validate_review_evidence(report, progress)
 
-    def _validate_review_evidence(self, report):
-        state = self._state
-        require(report["candidate_commit"] == state["candidate"]["commit"], "Verifier candidate is stale.")
-        require(report["accepted_input_fingerprint"] == state["accepted_input_fingerprint"], "Verifier inputs are stale.")
-        required = set(state["required_check_ids"])
+    def _validate_review_evidence(self, report, progress):
+        require(report["candidate_commit"] == progress.candidate["commit"], "Verifier candidate is stale.")
+        require(report["accepted_input_fingerprint"] == progress.accepted_input_fingerprint,
+                "Verifier inputs are stale.")
+        required = set(self._facts.required_check_ids)
         require(set(report["required_check_ids"]) == required, "Verifier required-check set differs.")
-        latest = self._latest_required_checks(required)
+        latest = {name: check for name, check in self._latest_checks().items() if name in required}
         require(set(latest) == required, "Missing required checks: " + ", ".join(sorted(required - set(latest))))
         require(set(report["evidence_ids"]) == {c["id"] for c in latest.values()},
                 "Verifier evidence must identify the latest result for every required check.")
         if report["verdict"] == "pass":
             for record in latest.values():
-                self._validate_required_result(record)
+                self._validate_required_result(record, progress)
 
-    def describe_results(self) -> list[str]:
+    def _describe(self):
         """Render check outcomes and separate agent claims for the recovery handoff."""
-        state = self._state
         rows = []
-        for check in state["checks"]:
+        for check in self._checks:
             rows.append(f'- {check["id"]}: {check["check_id"]} {check["outcome"]}; eligible={check["eligible"]}; '
                         f'candidate={check["before"]["commit"]}; outputs=' +
                         ", ".join(check.get("output_paths", []))
                         + (f'; process group={check["pid"]}' if check.get("pid") else ""))
-        for required in state["required_check_ids"]:
-            if not any(c["check_id"] == required for c in state["checks"]):
-                rows.append("- " + required + ": missing")
+        latest = self._latest_checks()
+        rows += ["- " + name + ": missing" for name in self._facts.required_check_ids if name not in latest]
         rows += ["", "## Reports / claims", ""]
-        rows += [f'- {r["kind"]}: {r["path"]} (sha256 {r["sha256"]})' for r in state["reports"]]
+        rows += [f'- {r["kind"]}: {r["path"]} (sha256 {r["sha256"]})' for r in self._reports]
         return rows
 
 

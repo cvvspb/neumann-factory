@@ -507,6 +507,8 @@ else:
         self.assertEqual(resources.read_json(folder / "test-command/overrides.json"), resources.read_json(overrides))
         started = resources.read_json(folder / "scratch/run-start.json")
         state = resources.read_json(self.repo / ".agent/runs" / started["run_id"] / "run.json")
+        coordinator, = state["sessions"]["coordinators"]
+        state = state["run"]
         self.assertEqual(state["run_id"], started["run_id"])
         self.assertEqual(state["phase"], "building")
         self.assertEqual(state["starting_commit"], self.pin)
@@ -516,7 +518,6 @@ else:
         self.assertEqual(state["config"]["checks"], [{"id": "public", "argv": ["true"]}])
         self.assertEqual(state["role_settings"]["builder"]["sources"],
                          {"runtime": "shipped", "model": "shipped", "effort": "caller"})
-        coordinator, = state["sessions"]
         self.assertEqual(coordinator["session_id"], "00000000-0000-4000-8000-000000000001")
         self.assertEqual(coordinator["thread_id"], "00000000-0000-4000-8000-000000000002")
         self.assertEqual(coordinator["observed"], {"runtime": "codex", "model": "unknown", "effort": "unknown"})

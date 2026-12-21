@@ -113,7 +113,7 @@ def execute_record_command(args, root):
                 from neumann_factory import feedback_hosts
 
                 try:
-                    if feedback_hosts.record_outcome(root, run._state, "cancellation"):
+                    if feedback_hosts.record_outcome(root, run, "cancellation"):
                         feedback_hosts.spawn(root, "review")
                 except feedback_hosts.FAILURES:
                     result["feedback_outcome"] = "unavailable"

@@ -128,18 +128,17 @@ def resolve_for_project(config, path, roles=RUN_ROLES):
     return resolve_roles(config.get("roles", {}), caller, roles)
 
 
-def select_worker(state, requested_role):
+def select_worker(phase, role_settings, requested_role):
     """Select a named delivery role and use the run's saved settings."""
-    phase = state["phase"]
     role_name = requested_role or {"building": "builder", "verifying": "verifier"}.get(phase)
     require(role_name in REPORT_ROLES, f"Select a worker role with --role in the {phase} phase.")
-    return role_name, state["role_settings"][role_name]
+    return role_name, role_settings[role_name]
 
 
-def read_instructions(run, state, role):
+def read_instructions(run, inputs, role):
     """Read the exact role snapshot for this run."""
     source = f"roles/{role}.md"
-    snapshot = next((item for item in state["inputs"]
+    snapshot = next((item for item in inputs
                      if item["role"] == "framework" and item["source"] == source), None)
     require(snapshot is not None, f"Missing pinned role: {source}")
     instructions = local(run, snapshot["path"]).read_bytes()

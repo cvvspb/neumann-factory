@@ -18,8 +18,9 @@ several modules.
 - A report identifies its producer by invocation ID instead of list position.
 - `tools/land.py` and the feedback commands use these modules. The separate
   completion rules in `tools/land.py` go away.
-- **BREAKING** Runs recorded in the earlier flat format are refused. Finish or
-  cancel them with their matching helper first. There is no migration.
+- **BREAKING** Unfinished runs recorded in the earlier flat format are refused.
+  Finish or cancel them with their matching helper first. There is no
+  migration. Finished ones stay readable as files and do not block new runs.
 
 ## Capabilities
 

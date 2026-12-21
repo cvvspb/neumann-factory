@@ -122,9 +122,10 @@ elif role == "observer":
                   evidence_references=[], suspected_cause="", alternative_explanation="",
                   proposed_bounded_correction="", expected_check="", uncertainty="")
 else:
-    state = json.loads(Path(run_path.decode()).read_bytes())
+    record = json.loads(Path(run_path.decode()).read_bytes())
+    state = record["run"]
     candidate = state["candidate"]
-    latest = {record["check_id"]: record["id"] for record in state["checks"]}
+    latest = {record["check_id"]: record["id"] for record in record["evidence"]["checks"]}
     report = {
         "verdict": os.environ.get("FACTORY_FIXTURE_VERDICT", "pass"),
         "review_id": review_id,

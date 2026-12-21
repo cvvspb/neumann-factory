@@ -3,18 +3,25 @@
 ### Requirement: Judge a delivery with the run's own completion rules
 
 The repository-local landing script SHALL use the Factory's evidence module to
-decide whether the delivery run is complete. It SHALL refuse a delivery run
-recorded by Factory sources that differ from the ones it loaded.
+decide whether the delivery run is complete. It SHALL accept a run pinned to a
+Factory revision that differs from the script's checkout, provided its record
+can be read and its saved evidence qualifies. It SHALL keep its own checkout,
+target, history and archive safeguards.
 
 #### Scenario: Prepare a completed run
 
 - **WHEN** the delivery run's checks, report and captures still qualify
 - **THEN** preparation proceeds and records the hashes of the run records and the files the decision relied on
 
-#### Scenario: The sources differ
+#### Scenario: The run is pinned to another Factory revision
 
-- **WHEN** the script's Factory sources differ from those recorded by the delivery run
-- **THEN** preparation refuses before creating a candidate and explains how to use a matching Factory checkout
+- **WHEN** the script's Factory sources differ from those recorded by a completed delivery run
+- **THEN** preparation judges the saved evidence and proceeds if it qualifies
+
+#### Scenario: The run no longer qualifies
+
+- **WHEN** the review is pending or missing, or a report, capture or check output changed
+- **THEN** preparation refuses before creating a candidate and names the problem
 
 #### Scenario: Evidence changes after preparation
 

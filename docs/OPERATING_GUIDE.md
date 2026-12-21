@@ -565,6 +565,8 @@ dedicated worktree, branch, recorded base and completed run. Add
 verified commit from the run and the single project-relative OpenSpec proposal
 path from the saved original assignment. It checks that the proposal is active
 in the verified feature and that the replayed change matches before archiving.
+It judges the saved evidence with the same rules as `complete`. The run can be
+pinned to a different Factory revision. Later steps compare the recorded hashes.
 
 ```sh
 python3 tools/land.py prepare --project "$PROJECT" --feature-branch "$FEATURE_BRANCH" \
@@ -795,7 +797,7 @@ worktree for delivery.
    import sys
 
    with open(sys.argv[1]) as record:
-       run = json.load(record)
+       run = json.load(record)["run"]
    if run["phase"] != "complete" or run["candidate"]["commit"] != sys.argv[2]:
        sys.exit("The completed run must cover the recorded feature tip")
    PY
@@ -925,8 +927,9 @@ checkout. New runs snapshot the executable and its Python modules. A local edit
 to either can cause a revision mismatch, including during `dispatch`. Runs created
 with older versions retain their original snapshots and can still use the
 checkout that created them.
-Use that pinned helper and the saved project settings for runs created before
-the ten-repair allowance.
+Use that pinned helper for an unfinished run whose `run.json` lacks the `run`,
+`evidence` and `sessions` sections. The current helper refuses those records and
+passes over finished ones.
 
 If the installed helper has changed, use an existing Factory checkout at the
 required commit or create a detached worktree. Use `framework_revision` from

@@ -1,4 +1,5 @@
-"""File, process and Git operations shared by the Factory commands."""
+"""Shared values and the file, process and Git operations behind the Factory commands."""
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -23,6 +24,36 @@ class Refused(Exception):
 def require(condition, message):
     if not condition:
         raise Refused(message)
+
+
+@dataclass(frozen=True)
+class RunFacts:
+    """What a run fixes at start. Every module judges against the same values."""
+    run_id: str
+    project_id: str
+    checkout_root: str
+    created_at: str
+    framework_revision: str
+    starting_commit: str
+    config: dict
+    required_check_ids: tuple
+    role_settings: dict
+    original_assignment: dict
+
+
+@dataclass(frozen=True)
+class Progress:
+    """Where a run stands now. Run builds a fresh view for each question."""
+    phase: str
+    candidate: dict | None
+    accepted_input_fingerprint: str
+    assignment: dict
+    integration: int
+
+
+def require_record(condition, directory, problem):
+    """Refuse a saved section that its owner cannot interpret."""
+    require(condition, f"Incomplete or invalid run record: {directory / 'run.json'} ({problem})")
 
 
 def now():
@@ -54,6 +85,14 @@ def runtime_identity():
     if not claude_session and (codex_session or codex_thread):
         return "codex", codex_session, codex_thread
     return None, None, None
+
+
+def session_identity(value):
+    """Group alternate spellings of the same UUID without folding opaque runtime IDs."""
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return value
 
 
 def slug(value):

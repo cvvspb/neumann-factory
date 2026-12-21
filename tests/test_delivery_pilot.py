@@ -475,7 +475,7 @@ class ScoredPilotTests(unittest.TestCase):
         marker = runtime_evidence.runtime_probe_marker(metadata, "factory", FACTORY_REVISION)
         run = folder / "factory-runs/run"
         run.mkdir(parents=True)
-        state = {"invocations": [], "reports": [], "history": []}
+        state = {"run": {"history": []}, "evidence": {"reports": []}, "sessions": {"invocations": []}}
         self.write_rollout(private, metadata["session_id"], probe=(probe, marker, "1" * 32))
         for index, (role, session_number) in enumerate(
             (("builder", 2), ("builder", 2), ("verifier", 3), ("observer", 4)), start=2
@@ -511,11 +511,11 @@ class ScoredPilotTests(unittest.TestCase):
             report = capture_dir / "report.json"
             report.write_text("{}")
             artifact = {"path": f"{path}/report.json", "sha256": grading.sha256(report.read_bytes())}
-            state["invocations"].append({"id": invocation, "role": role, "settlement": {
+            state["sessions"]["invocations"].append({"id": invocation, "role": role, "settlement": {
                 "capture": {"sha256": grading.sha256(capture.read_bytes())}, "report": artifact,
                 "report_id": invocation, "outcome": "registered",
             }})
-            state["reports"].append({**artifact, "id": invocation, "invocation_id": invocation})
+            state["evidence"]["reports"].append({**artifact, "id": invocation, "invocation_id": invocation})
         (run / "run.json").write_text(json.dumps(state))
         process = {"exit_code": 0}
         result = runtime_evidence.collect_runtime(attempt, folder, metadata, self.settings, "factory",

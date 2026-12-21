@@ -21,7 +21,7 @@ if __name__ == "__main__":
 
 from neumann_factory.common import TERMINAL, Refused, atomic, encoded, git, local, read_json, require, slug
 from neumann_factory.project import verify_run_storage
-from neumann_factory.run import load_run
+from neumann_factory.run import Run
 from neumann_factory.tracing import tracing_plugin
 
 EU_LANGSMITH_API = "https://eu.api.smith.langchain.com"
@@ -354,19 +354,19 @@ def worker_children(rows, record, parent, project_id, standalone_url):
 def nest_worker_trace(project, directory, record, publication):
     """Nest the original publication without selecting a delivery run."""
     verify_run_storage(project)
-    run, state = load_run(project, record["run_id"])
+    run = Run.read(project, record["run_id"])
     session = str(uuid.UUID(record["claude_session_id"]))
     capture_id = record["capture_id"]
     require(capture_id == record["dispatch_id"]
-            and directory == local(run, "artifacts/" + record["worker_role"] + "-" + capture_id)
-            and record["project_root"] == str(project) and record["project_id"] == state["project_id"]
+            and directory == local(run.directory, "artifacts/" + record["worker_role"] + "-" + capture_id)
+            and record["project_root"] == str(project) and record["project_id"] == run.facts.project_id
             and session == record["claude_session_id"] and record.get("worker_role") and record.get("finished_at")
             and read_json(local(directory, "invocation.json")) == record,
             "Capture must be finished and match the original checkout, project, run and Claude worker session.")
     require(any(record.get("assignment_id") == assignment["id"]
                 and record.get("assignment_sha256") == assignment["sha256"]
                 and type(record.get("attempt")) is int and 1 <= record["attempt"] <= assignment["attempt"]
-                for assignment in state["assignments"]),
+                for assignment in run.assignments),
             "Capture does not match an assignment and attempt of the original run.")
     ignored = git(project, "check-ignore", "-q", "--no-index",
                   str(directory.relative_to(project)) + "/", ok=False)
@@ -425,7 +425,7 @@ def nest_worker_trace(project, directory, record, publication):
         copies = None
         retry_submission_at = 0
         while time.monotonic() < deadline:
-            if tracing_plugin(project, run, default="langsmith") != "langsmith":
+            if tracing_plugin(project, run.directory, default="langsmith") != "langsmith":
                 save("paused")
                 return 1
             try:
@@ -444,7 +444,7 @@ def nest_worker_trace(project, directory, record, publication):
                         save("submitted", nested_run_id=copies[0]["id"], span_count=len(copies))
                         return 0
                     if retry_submission_at <= time.monotonic() < deadline:
-                        if tracing_plugin(project, run, default="langsmith") != "langsmith":
+                        if tracing_plugin(project, run.directory, default="langsmith") != "langsmith":
                             save("paused")
                             return 1
                         cloud("api", "runs/batch", "-X", "POST", "--input", "-", payload={"post": missing})

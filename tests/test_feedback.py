@@ -7,12 +7,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 from neumann_factory import feedback as fb, feedback_hosts as hosts
 from neumann_factory.common import Refused, digest
-from neumann_factory.run import select_active_run
+from neumann_factory.run import Run
 import test_factory as fixtures
 
 FINDING = {"key": "entry-point", "reason": "The user asked twice where to start.",
@@ -91,7 +91,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertFalse(fb.storage(clone).exists())
         (self.root / ".agent/runs/broken").mkdir(parents=True)
         with self.assertRaisesRegex(Refused, "Missing or invalid run record"):
-            select_active_run(self.root)
+            Run.open(self.root, None)
         fb.enable(linked, False)
         self.assertFalse(fb.enabled(self.root))
 
@@ -504,15 +504,14 @@ class FeedbackTests(unittest.TestCase):
     def test_landing_review_uses_primary_after_feature_cleanup(self):
         linked = self.area / "linked"
         fixtures.git(self.root, "worktree", "add", "--detach", linked, self.pin)
-        linked_run = linked / ".agent/runs/fixture"
         fb.enable(self.root, True)
-        state = {"run_id": "fixture", "phase": "complete", "framework_revision": "verified-factory-revision",
-                 "candidate": {"commit": "verified-feature"}}
+        run = Mock(updated_at="recorded")
+        run.facts.run_id, run.facts.framework_revision = "fixture", "verified-factory-revision"
+        run.progress.phase, run.progress.candidate = "complete", {"commit": "verified-feature"}
+        run.evidence.completion_problems.return_value = []
         evidence = {"integrated": self.pin, "verified": "verified-feature"}
         args = Namespace(run="fixture", kind="landing", handoff=None)
-        with patch("neumann_factory.run.load_run", return_value=(linked_run, state)), \
-                patch("neumann_factory.session.require_current_coordinator"), \
-                patch("neumann_factory.evidence.Evidence.validate_for_completion"), \
+        with patch("neumann_factory.run.Run.read", return_value=run), \
                 patch.object(hosts, "checked_landing", return_value=evidence), \
                 patch.object(hosts, "subprocess") as process:
             self.assertEqual(hosts.outcome(linked, args)["commit"], self.pin)
@@ -522,4 +521,4 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(process.Popen.call_args.kwargs["cwd"], self.root)
         recorded, = self.inbox.batch().values()
         self.assertEqual(recorded["commit"], self.pin)
-        self.assertEqual(recorded["revision"], state["framework_revision"])
+        self.assertEqual(recorded["revision"], "verified-factory-revision")
