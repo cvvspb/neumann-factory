@@ -28,11 +28,6 @@ target, history and archive safeguards.
 - **WHEN** a run record or a file the decision relied on changes before landing or cleanup
 - **THEN** the script refuses that step and leaves the source worktree in place
 
-#### Scenario: Archived evidence changes before a cleanup retry
-
-- **WHEN** the worktree has been removed and an archived file the decision relied on differs from its recorded hash
-- **THEN** cleanup names the file and keeps the feature branch
-
 #### Scenario: Main moves to newer Factory sources
 
 - **WHEN** the landing itself or another delivery changes the Factory sources on main

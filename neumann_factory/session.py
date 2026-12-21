@@ -71,7 +71,7 @@ class Sessions:
             isinstance(item, dict) and all(isinstance(item.get(key), str) for key in ("session_id", "thread_id"))
             and isinstance(item.get("observed"), dict) for item in coordinators), directory, "coordinators")
         require_record(isinstance(invocations, list) and all(
-            isinstance(item, dict) and isinstance(item.get("id"), str) and str(session_identity(item["id"])) == item["id"]
+            isinstance(item, dict) and _valid_invocation_id(item.get("id"))
             and item.get("role") in REPORT_ROLES and isinstance(item.get("context"), dict)
             and isinstance(item.get("requested"), dict)
             and (item.get("settlement") is None or isinstance(item["settlement"], dict))
@@ -239,6 +239,11 @@ class Sessions:
                        and item["context"]["identity"] == self._identity(progress)), None)
         return latest["settlement"].get("return_problem") if latest else None
 
+    def producers(self) -> dict:
+        """Map each registered report to the invocation and role that settled with it."""
+        return {item["settlement"]["report_id"]: (item["id"], item["role"]) for item in self._invocations
+                if item.get("settlement") and item["settlement"].get("report_id")}
+
     def summary(self) -> SessionSummary:
         return SessionSummary(len(self._coordinators), tuple(
             {**self.status(item["id"]), "settled": bool(item.get("settlement")),
@@ -287,6 +292,14 @@ class Sessions:
                    and item.get("settlement") and item["settlement"]["outcome"] != "abandoned"]
         require(session_id != "unknown" and session_identity(session_id) not in map(session_identity, others),
                 "Worker identity is unknown or shared with another role.")
+
+
+def _valid_invocation_id(value):
+    """Factory issues canonical UUIDs. Native session IDs can be opaque, but these cannot."""
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
 
 
 def _capture_directory(invocation):

@@ -51,6 +51,8 @@ def write_run(root, *, project, config, base, candidate, phase="complete", agree
                 "accepted_input_fingerprint": fingerprint, "required_check_ids": names, "evidence_ids": names,
                 "requirement_references": ["R1"], "omissions": []})),
         }]
+        invocations = [{"id": REVIEW, "role": "verifier", "context": {}, "requested": {}, "settlement": {
+            "outcome": "registered", "report_id": "review"}}, *invocations]
     settings = {"runtime": "codex", "model": "fixture", "effort": "high",
                 "sources": dict.fromkeys(("runtime", "model", "effort"), "fixture")}
     write("run.json", json.dumps({

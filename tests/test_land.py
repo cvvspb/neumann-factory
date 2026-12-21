@@ -201,6 +201,14 @@ class LandingTests(LandingFixture):
                 record.write_text(json.dumps(saved))
                 self.prepare(error="Worker capture was altered, removed or left incomplete")
         reviewed["capture"] = complete
+        invocation, = saved["sessions"]["invocations"]
+        for identity, problem in (("broken-id", "(invocations)"),
+                                  ("0b0b9a52-6f0e-4c39-a3c3-64f6a1f7a1d5", "(report producers)")):
+            with self.subTest(identity=identity):
+                invocation["id"] = identity
+                record.write_text(json.dumps(saved))
+                self.prepare(error=problem)
+        invocation["id"] = REVIEW
         saved["evidence"]["review"] = {"pending": REVIEW, "report": None}
         record.write_text(json.dumps(saved))
         self.prepare(error="awaiting reconciliation")
@@ -275,9 +283,9 @@ class LandingTests(LandingFixture):
     def test_replayed_delivery_archives_linked_runs_and_recovers_original_tip(self):
         tree = self.git(self.primary, "rev-parse", self.base + "^{tree}")
         linked = self.git(self.primary, "commit-tree", tree, "-p", self.base, "-m", "linked run")
-        worker = {"id": REVIEW, "role": "builder", "context": {}, "requested": {}}
+        worker = {"id": "0b0b9a52-6f0e-4c39-a3c3-64f6a1f7a1d5", "role": "builder", "context": {}, "requested": {}}
         self.make_run("linked", "cancelled", linked, helper="0" * 64, invocations=[worker])
-        lock = self.write(self.project, f".agent/runs/linked/artifacts/builder-{REVIEW}/worker.lock", "")
+        lock = self.write(self.project, f".agent/runs/linked/artifacts/builder-{worker['id']}/worker.lock", "")
         with lock.open() as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             self.prepare("--linked-run", "linked", error="Run linked must be complete or cancelled")

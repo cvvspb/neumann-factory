@@ -3845,6 +3845,14 @@ sys.exit(int(os.environ"""))
                     self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
                 finally:
                     path.write_bytes(original)
+        produced, = state["invocations"]
+        for identity, problem in (("broken-id", "(invocations)"), (str(uuid.uuid4()), "(report producers)")):
+            with self.subTest(identity=identity):
+                damaged = run_record(state | {"invocations": [produced | {"id": identity}]}).encode()
+                record.write_bytes(damaged)
+                for command in (("resume",), ("dispatch", "--recover", produced["id"]), ("complete",)):
+                    self.assertIn(problem, self.call(*command, expected=2).stderr)
+                self.assertEqual((record.read_bytes(), handoff.read_bytes()), (damaged, before[1]))
         emptied = state | {"reports": [report | {"capture": []}]}
         record.write_text(run_record(emptied))
         self.assertIn("left incomplete", self.call("complete", expected=2).stderr)

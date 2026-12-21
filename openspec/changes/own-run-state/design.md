@@ -16,9 +16,7 @@ takeover go through Run under the checkout lock. The other two modules decide
 the parts they own when Run asks them.
 
 Run passes a section to its owner and writes back what `to_record()` returns.
-It never looks inside. Outside readers open a run and use `summary()`. `Run.read`
-opens one in its checkout. `Run.inspect` opens a copy kept elsewhere, which the
-isolated evaluator uses. The evaluator still hashes the captured bytes itself.
+It never looks inside. Outside readers open a run and use `summary()`.
 
 # Values passed between modules
 
@@ -38,10 +36,6 @@ context and the capture hashes, alongside the report.
 and withdraws the current report. A registered return replaces both. A failed or
 abandoned return clears `pending`. A new check or a repair withdraws the report.
 A pending review always prevents completion.
-
-A report counts only with the complete capture of the turn that produced it. The
-capture's own `invocation.json` lists its files, and Evidence compares that list
-with the saved one before checking the hashes.
 
 The design was drawn at `7407427`. Worker dispatch has since been unified, so
 the continued-review marker it proposed to merge is already gone. Invocations
@@ -65,7 +59,7 @@ history, required checks on the combined candidate, the target lock and archive.
 Preparation then records the hash of the run record and of every file that
 judgement relied on. Later steps compare the hashes. Equal bytes keep the
 judgement valid, and the package can move with `main` without blocking `land`
-or `cleanup`. A cleanup retry checks the archived copies after the worktree is gone. Linked runs need the sectioned format, a terminal phase and no
+or `cleanup`. Linked runs need the sectioned format, a terminal phase and no
 running check or live worker.
 
 # Format

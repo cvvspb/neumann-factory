@@ -204,6 +204,10 @@ class Evidence:
             return [str(error)]
         return []
 
+    def producers(self) -> dict:
+        """Map each report to the invocation and role it names as its producer."""
+        return {item["id"]: (item["invocation_id"], item["kind"]) for item in self._reports}
+
     def summary(self, progress) -> EvidenceSummary:
         latest = self._latest_checks()
         reviews = [item for item in self._reports if item["kind"] == "verifier"]

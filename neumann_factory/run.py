@@ -311,7 +311,9 @@ class Run:
                 f"Run {directory.name} does not use the sectioned run format: {directory / 'run.json'}. Use the pinned "
                 f"Factory helper at revision {record.get('framework_revision', 'unknown')}.")
         _validate_state(root, directory, record["run"])
-        return cls(root, framework, directory, record["run"], record["evidence"], record["sessions"])
+        run = cls(root, framework, directory, record["run"], record["evidence"], record["sessions"])
+        require_record(run.evidence.producers() == run.sessions.producers(), directory, "report producers")
+        return run
 
     @classmethod
     def open(cls, root, framework):
