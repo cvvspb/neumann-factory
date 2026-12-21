@@ -4,8 +4,7 @@ Neumann Factory (`neumann-factory`) is a reusable, local, file-based coordinatio
 framework. Use this repository's local OpenSpec workflow for substantive changes.
 Read the accepted proposal, behavioural deltas and binding design choices under
 `openspec/changes/`.
-`docs/IMPLEMENTATION_PLAN.md` records the historical baseline. Read it, `README.md`
-and [the operating guide](docs/OPERATING_GUIDE.md) before a substantial change.
+Read `README.md` and [the operating guide](docs/OPERATING_GUIDE.md) before a substantial change.
 Contributor setup and strict validation commands are in `docs/OPENSPEC.md`.
 Consumer projects use their own conventions.
 
@@ -29,8 +28,8 @@ includes CLI commands and flags. Avoid compatibility wrappers and aliases.
 Keep the Factory CLI and its Python modules standard-library only. Put
 reusable logic in `neumann_factory/`. When adding runtime modules, cover them
 in revision checks, snapshots and isolated evaluation.
-Use the installed runtime for agents and tools. Do not introduce a scheduler,
-database, provider layer, permanent observer or automatic policy updates.
+Launch agents through the installed Codex and Claude Code CLIs. Do not introduce
+a scheduler, database, permanent observer or automatic policy updates.
 Record justified future work in `TODO.md` with a trigger.
 
 Preserve unrelated work. Never move project requirements into `.agent/`.

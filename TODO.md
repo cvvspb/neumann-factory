@@ -56,14 +56,13 @@ Revisit each item when its trigger applies.
 | Scheduler, parallel builders, worktree management | Serial execution is a measured bottleneck and integration ownership is clear. |
 | Database or remote run storage | Real transactional concurrency, cross-machine access or substantial queries are needed. |
 | Full runtime hooks and transcript ingestion | Useful diagnoses repeatedly lack specific available evidence. |
-| Separate Codex turn lookup from the Claude launcher | Codex session log changes repeatedly break trace links or another caller needs the lookup. Prefer a host-provided turn ID when available. |
 | Continuous observer or automatic actions | Advisory findings are demonstrably accurate and allowed actions can be bounded. |
 | Observer calibration / false positives / framing comparisons | The advisory observer is useful enough to consider broader authority. One demonstration is not calibration. |
 | Automatic prompt/playbook optimisation | Recurring failure classes and representative independent evaluations exist. |
 | Separate services for evaluation cases | A selected case needs a companion container or live service to exercise a required check. |
 | Code quality in delivery evaluations | Revisit after the first correctness comparison, using two passing submissions to identify a quality difference worth measuring. |
 | Standing Researcher role | A second role needs delegated project research, or repeated failures show the need for standing worker instructions. |
-| Provider adapters or model routing | A second actual runtime is needed after the first route works. |
+| Automatic model routing | Evaluations show that a fixed model for each role limits delivery. |
 | Embeddings, context scoring, memory retrieval | Direct references cannot resolve a concrete retrieval failure. |
 | Automatic context resets | Measurements on the chosen workload show a benefit over explicit checkpoints. |
 | Dashboard, hosted service, plugin registry, workflow language | The working file process has a demonstrated usability gap. |

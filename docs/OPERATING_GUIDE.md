@@ -421,8 +421,7 @@ and `.agent/project.json` changes. Keep historical run records intact and
 use [the matching helper](#use-a-matching-factory-helper) for those runs.
 
 Read [the workflow](../workflows/change.md) and [review decisions](REVIEW.md).
-The [baseline plan](IMPLEMENTATION_PLAN.md) retains the accepted scope and
-historical context. [TODO.md](../TODO.md) lists deferred work and its triggers.
+[TODO.md](../TODO.md) lists deferred work and its triggers.
 The [completed local demonstration](DEMONSTRATION.md) records the actual
 fresh builder, observer, coordinator-resume and verifier sessions, acceptance
 result and remaining real-project attachment step.
