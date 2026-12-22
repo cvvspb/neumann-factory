@@ -122,8 +122,8 @@ diff and check evidence to Anthropic via Claude Code for review and necessary
 rechecks.” The Coordinator receives the accepted commit, worktree and the
 user's approval for that batch. If an independent invoice editor batch uses a
 Codex Verifier override, its line can read “**Invoice editor** · Keep the
-selected invoice open after save and land on local `main`. Say ‘go’ to
-deliver.” “Go Export. What if the CSV spans two pages?” approves Export and
+selected invoice open after save and land on local `main`. Codex reviews. Say
+‘go’ to deliver.” “Go Export. What if the CSV spans two pages?” approves Export and
 its stated review. The editor waits for its own go. A dependent batch waits until
 its prerequisite lands and is checked. Architect stays read-only and the
 Coordinator records the refactoring in the project's usual requirements
@@ -350,9 +350,9 @@ to guide a walkthrough. Architect instead reads
 [module-review](../skills/module-review/SKILL.md) to assess interface costs.
 
 Use investigation alone with a repository and a factual question for findings
-without a walkthrough. Explorer reads existing glossaries directly and loads
-`domain-modeling` only for explicit requests to shape terminology or record a
-domain decision. A diagram request authorises just the diagram.
+without a walkthrough. Explorer reads existing glossaries directly. It can read
+`domain-modeling` when that helps, and edits a glossary or decision only on
+request. A diagram request authorises just the diagram.
 
 The Designer starts by reading `grilling`. It consults the project glossary
 directly for established terms and reads `domain-modeling` when shaping terms,

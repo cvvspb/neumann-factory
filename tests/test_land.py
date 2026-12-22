@@ -269,14 +269,39 @@ class LandingTests(LandingFixture):
         other = "openspec/changes/other/proposal.md"
         self.write(self.project, other, "also accepted")
         self.feature = self.commit(self.project)
-        self.make_run("run", "complete", self.feature, agreement=f"Deliver {self.proposal} and {other}.\n")
+        self.make_run("run", "complete", self.feature, agreement=f"Deliver {self.proposal} and `./{other}`.\n")
         attempt = self.prepare()
-        self.assertEqual(self.prepared(attempt)["archived"], ["example", "other"])
+        self.assertEqual(list(self.prepared(attempt)["archived"]), ["example", "other"])
         landed = self.land(attempt)
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
         self.assertEqual(self.git(self.primary, "log", "--format=%s", "-2"),
                          "Archive OpenSpec change other\nArchive OpenSpec change example")
         self.assertFalse(self.project.exists())
+
+    def test_finish_prepare_repeats_an_archive_that_a_resolution_dropped(self):
+        other = "openspec/changes/other/proposal.md"
+        self.write(self.primary, other, "accepted")
+        base = self.commit(self.primary)
+        self.git(self.project, "rebase", "-q", base)
+        self.write(self.project, "openspec/changes/other/tasks.md", "tasks")
+        self.feature = self.commit(self.project)
+        self.make_run("run", "complete", self.feature, agreement=f"Deliver {self.proposal} and {other}.\n")
+        self.advance(other, "edited on main")
+        attempt = self.prepare(error="replayed OpenSpec change differs from the verified feature")
+        prepared = self.prepared(attempt)
+        candidate = Path(prepared["worktree"])
+        first = prepared["archived"]["example"]
+        self.assertFalse((candidate / self.proposal).exists())
+        self.git(candidate, "checkout", "-q", "--detach", prepared["replayed"])
+        self.write(candidate, other, "accepted")
+        self.commit(candidate)
+        self.invoke("finish-prepare", attempt)
+        repeated = self.prepared(attempt)["archived"]
+        self.assertNotEqual(repeated["example"]["commit"], first["commit"])
+        landed = self.land(attempt)
+        for active, archived in ((self.proposal, repeated["example"]), (other, repeated["other"])):
+            self.assertEqual(self.git(self.primary, "ls-tree", "--name-only", landed, "--", active), "")
+            self.assertTrue((self.primary / archived["archive"] / "proposal.md").is_file())
 
     def test_prepare_refuses_work_that_main_already_contains(self):
         self.make_run("run", "complete", self.feature, agreement="Fix the export.\n")

@@ -24,9 +24,9 @@ prediction. Correct the affected conclusions openly.
 Keep exploration in conversation. Leave project files and run state alone.
 Keep no profile or exploration log. Only on request, save the agreed view at
 its intended destination with enough context to interpret it. Verify the
-result and check the diff for scope. Load [domain-modeling](../skills/domain-modeling/SKILL.md)
-only when explicitly asked to shape vocabulary or record a domain decision.
-Its writing instructions apply only to edits the engineer requested.
+result and check the diff for scope. [domain-modeling](../skills/domain-modeling/SKILL.md)
+can help with vocabulary and domain decisions. Its writing instructions apply
+only to edits the engineer requested.
 
 Leave proposals to the Designer, acceptance to the engineer and delivery to
 the Coordinator.

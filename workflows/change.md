@@ -170,8 +170,8 @@ report. These rules hold:
   with a detail, accepting specs, silence or a change of topic is no go. A
   changed scope needs a new line and a new go. One go starts one delivery.
 - **Say who reviews.** Run `roles verifier` in the delivery project with any
-  overrides planned for the run. If it selects Claude Code, the same line names
-  the recipient and the review material, as below. The Coordinator asks again
+  overrides planned for the run and name the reviewer in the same line. For
+  Claude Code, also name the recipient and the review material, as below. The Coordinator asks again
   before it sends more material or uses another recipient.
 - **One owner per delivery.** Open one fresh Coordinator for each batch with the
   settings from `roles coordinator`, a self-contained brief and the user's go.

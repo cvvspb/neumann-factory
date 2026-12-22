@@ -30,7 +30,7 @@ RUNS = Path(".agent/runs")
 CONFIG = Path(".agent/project.json")
 RUN_LOCKS = (".coordinator.lock", ".builder.lock")
 PROPOSAL_REFERENCE = re.compile(
-    r"(?<![\w./-])openspec/changes/([a-zA-Z0-9][a-zA-Z0-9_-]*)/proposal\.md(?![\w/-]|\.[\w])"
+    r"(?<![\w./-])(?:\./)?openspec/changes/([a-zA-Z0-9][a-zA-Z0-9_-]*)/proposal\.md(?![\w/-]|\.[\w])"
 )
 GIT_ENV = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0"}
 CHECK_ENV = {**GIT_ENV, "PYTHONDONTWRITEBYTECODE": "1", "OPENSPEC_TELEMETRY": "0",
@@ -348,7 +348,12 @@ def finish_prepare(path, attempt):
         require("candidate" not in attempt, "This attempt is already prepared. Use a new attempt for changes.")
         candidate = candidate_owner(attempt)
         for change in attempt["changes"]:
-            if change not in attempt["archived"]:
+            if not still_archived(candidate, attempt["archived"].get(change)):
+                if attempt["archived"].pop(change, None):
+                    # The checkout went back to before this archive, so the change starts over.
+                    attempt.pop("replayed")
+                    archive_start_path(path, change).unlink()
+                    save(path, attempt)
                 archive_change(path, attempt, candidate, change, locks)
         observed = observe(candidate)
         require(clean(observed) and not observed["ref"], "Finish the detached rebase and commit any resolution.")
@@ -363,13 +368,27 @@ def finish_prepare(path, attempt):
               f"Candidate: {observed['head']}\nReview checkout: {candidate}\nAttempt: {path}")
 
 
+def archive_start_path(path, change):
+    return path.parent / f"archive-start-{change}.json"
+
+
+def still_archived(candidate, archived):
+    """Say if the candidate still contains this archive commit and the archive it made."""
+    if archived is None:
+        return False
+    commit, folders = archived["commit"], (archived["active"], archived["archive"])
+    return (ancestor(candidate, commit, "HEAD")
+            and git(candidate, "ls-tree", "-z", commit, "--", *folders)
+            == git(candidate, "ls-tree", "-z", "HEAD", "--", *folders))
+
+
 def archive_change(path, attempt, candidate, change, locks):
     """Sync and archive one delivered OpenSpec change in its own commit. A retry continues an interrupted one."""
     project, current = Path(attempt["project"]), observe(candidate)
     active = Path("openspec/changes") / change
     active_path = safe(candidate, active)
     archive = Path("openspec/changes/archive")
-    archive_start = path.parent / f"archive-start-{change}.json"
+    archive_start = archive_start_path(path, change)
     started = archive_start.exists()
     recovering = started and not active_path.exists()
     require(not current["ref"] and (clean(current) or
@@ -416,7 +435,7 @@ def archive_change(path, attempt, candidate, change, locks):
     observed = observe(candidate)
     require(clean(observed) and not observed["ref"], "Candidate is dirty after archival.")
     attempt.setdefault("replayed", replay)
-    attempt["archived"].append(change)
+    attempt["archived"][change] = {"commit": observed["head"], "active": str(active), "archive": str(archives[0])}
     save(path, attempt)
 
 
@@ -447,7 +466,7 @@ def prepare(args):
                 "The evidence archive must be outside the project worktrees.")
         attempt = {"primary": str(primary), "project": str(project), "feature_ref": feature_ref,
                    "feature": feature, "runs": runs, "project_id": project_id,
-                   "changes": changes, "archived": [], "archive": str(archive), "records": records, "evidence": evidence}
+                   "changes": changes, "archived": {}, "archive": str(archive), "records": records, "evidence": evidence}
         attempt["tip"] = target(attempt, expected=False)["head"]
         attempt["base"] = git(primary, "merge-base", attempt["tip"], feature).strip()
         attempt["unseen"] = unseen_commits(primary, attempt)
