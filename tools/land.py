@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
 """Prepare and deliver a completed Neumann Factory change to local main."""
+import os
+import sys
+
+if __name__ == "__main__":
+    # Python searches this folder first. Drop it, so that a stray file cannot replace a standard-library module.
+    HERE = os.path.dirname(os.path.realpath(__file__))
+    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry) != HERE]
+
 import argparse
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
@@ -7,14 +15,12 @@ import fcntl
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import re
 import shutil
 import signal
 import stat
 import subprocess
-import sys
 import tempfile
 import uuid
 
@@ -202,7 +208,10 @@ def judge_runs(project, ids):
     # Avoid cached bytecode, as the Factory helper does.
     sys.dont_write_bytecode = True
     sys.pycache_prefix = os.devnull
+    # Load the package beside this script and nothing else from the checkout.
     sys.path.insert(0, str(FACTORY))
+    import neumann_factory
+    sys.path.remove(str(FACTORY))
     from neumann_factory import common, run as factory_run
 
     try:

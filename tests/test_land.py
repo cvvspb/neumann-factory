@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 
+from factory_case import plant_stray_modules
 from run_records import REVIEW, write_run
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -159,6 +160,14 @@ class LandingTests(LandingFixture):
         self.feature = self.commit(self.project)
         self.make_run("run", "complete", self.feature)
         self.assert_prepared_archive(self.prepare(), "implementation", self.base)
+
+    def test_stray_files_beside_the_script_never_replace_a_module(self):
+        factory = self.area / "factory"
+        for folder in ("tools", "neumann_factory"):
+            shutil.copytree(SOURCE / folder, factory / folder)
+        plant_stray_modules(factory, factory / "tools")
+        self.script = factory / "tools/land.py"
+        self.assertTrue(self.prepare().is_file())
 
     def test_prepare_refuses_to_archive_target_edits_to_the_verified_change(self):
         self.git(self.primary, "merge", "--ff-only", self.feature)

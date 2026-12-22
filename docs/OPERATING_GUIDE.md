@@ -791,12 +791,12 @@ worktree for delivery.
 
      source="$PROJECT/.agent/runs/$RUN"
      archive="$HOME/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN"
-     python3 -B - "$FACTORY" "$PROJECT" "$RUN" "$FEATURE_COMMIT" <<'PY'
+     python3 -I -B - "$FACTORY" "$PROJECT" "$RUN" "$FEATURE_COMMIT" <<'PY'
    from pathlib import Path
    import sys
 
    factory, project, run_id, commit = sys.argv[1:]
-   sys.path.insert(0, factory)
+   sys.path.append(factory)
    from neumann_factory.run import Run
 
    progress = Run.read(Path(project).resolve(), run_id).progress

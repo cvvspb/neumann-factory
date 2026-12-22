@@ -34,6 +34,13 @@ def commit(root):
     git(root, "commit", "-qm", "fixture candidate")
 
 
+def plant_stray_modules(*folders):
+    """Put a file named like each standard-library module in the folders. Importing any of them ends the process."""
+    for folder in folders:
+        for name in sys.stdlib_module_names - set(sys.builtin_module_names):
+            (folder / f"{name}.py").write_text("import os\nos.write(2, b'A stray module ran.')\nos._exit(99)\n")
+
+
 def read_run(directory):
     """Read a saved run as one mapping. The section names are only spelled out here."""
     record = json.loads((directory / "run.json").read_bytes())

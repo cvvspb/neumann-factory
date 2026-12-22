@@ -3,9 +3,13 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
+import sys
 from unittest.mock import patch
 
-from factory_case import SOURCE, STANDALONE_ROLES, VERSION_POLICY_KEY, commit, FactoryCase, git, make_repo
+from factory_case import (
+    SOURCE, STANDALONE_ROLES, VERSION_POLICY_KEY, commit, FactoryCase, git, make_repo, plant_stray_modules,
+)
 
 
 class FactoryRevisionTests(FactoryCase):
@@ -34,6 +38,24 @@ class FactoryRevisionTests(FactoryCase):
         path.write_bytes(pinned)
         self.assertFalse(self.call("resume")["mismatches"])
         self.assertTrue(self.state()["checks"][-1]["eligible"])
+
+    def test_stray_files_in_the_installation_never_replace_a_module(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        plant_stray_modules(self.framework, self.framework / "tracing")
+        impostor = self.area / "elsewhere/neumann_factory"
+        impostor.mkdir(parents=True)
+        (impostor / "__init__.py").write_text("raise SystemExit('Another package was loaded.')\n")
+        helper = [str(self.framework / "neumann-factory"), "--project", str(self.root), "roles"]
+        # The plugin reads its event after every import and reports that this one is empty.
+        plugin = [str(self.framework / "tracing/langsmith.py"), "--prepare"]
+        for flags, extra in ((), {}), (("-I",), {}), ((), {"PYTHONPATH": str(impostor.parent)}):
+            with self.subTest(flags=flags, extra=extra):
+                run = {"env": {**os.environ, **extra}, "input": "", "capture_output": True, "text": True}
+                result = subprocess.run([sys.executable, *flags, *helper], **run)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["framework_revision"], self.config["framework_ref"])
+                result = subprocess.run([sys.executable, *flags, *plugin], **run)
+                self.assertTrue(result.stderr.startswith("LangSmith tracing failed: Expecting value"), result.stderr)
 
     def test_pinned_factory_inputs_use_exact_blob_bytes_and_require_every_source(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")

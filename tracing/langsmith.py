@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """EU LangSmith tracing plugin and its opt-in native Claude integration."""
+import os
+import sys
+
+if __name__ == "__main__":
+    # Python searches this folder first. Drop it, so that a stray file cannot replace a standard-library module.
+    HERE = os.path.dirname(os.path.realpath(__file__))
+    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry) != HERE]
+
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import time
 import uuid
 
@@ -16,8 +22,10 @@ if __name__ == "__main__":
     # -B prevents writes only. A same-size checkout within a second can leave stale .pyc files.
     sys.dont_write_bytecode = True
     sys.pycache_prefix = os.devnull
-    # Direct plugin execution puts tracing/ on the search path, one level below the package.
+    # Load the package beside this plugin and nothing else from the checkout.
     sys.path.insert(0, str(FACTORY))
+    import neumann_factory
+    sys.path.remove(str(FACTORY))
 
 from neumann_factory.common import TERMINAL, Refused, atomic, encoded, git, local, read_json, require, slug
 from neumann_factory.project import verify_run_storage
