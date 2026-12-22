@@ -209,11 +209,13 @@ class FeedbackTests(unittest.TestCase):
         fb.enable(self.root, True)
         self.cli = StandInAgents(self.area / "bin")
         self.revision = fixtures.git(self.factory, "rev-parse", "HEAD")
-        self.cli.sign_in({"loggedIn": False})
-        result, changes, _, receipt = self.start_handoff("claude-code")
-        self.assertEqual((result, changes), ({"handoff": "manual"}, ["starting", "manual"]))
-        self.assertEqual(receipt["status"], "prepared")
-        self.assertIsNone(self.cli.call())
+        for account in ({"loggedIn": False}, None, []):
+            with self.subTest(account=account):
+                self.cli.sign_in(account)
+                result, changes, _, receipt = self.start_handoff("claude-code")
+                self.assertEqual((result, changes), ({"handoff": "manual"}, ["starting", "manual"]))
+                self.assertEqual(receipt["status"], "prepared")
+                self.assertIsNone(self.cli.call())
 
     def test_a_handoff_that_reports_no_session_stays_uncertain(self):
         fb.enable(self.root, True)

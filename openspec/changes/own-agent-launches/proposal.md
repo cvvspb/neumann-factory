@@ -12,11 +12,13 @@ handoff launcher has no test.
 
 - Add `neumann_factory/agents.py` with a small interface: `Turn` runs one
   background turn, `read_turn` interprets its captured output, `ask` returns
-  one answer, `open_chat` opens an interactive chat, `current_chat` identifies
+  one answer, `read_activity` lists the steps of a captured Claude Code
+  session for tracing, `open_chat` opens an interactive chat, `current_chat` identifies
   the chat running a command and `launch_args` gives the model and effort
   arguments.
-- Remove `claude.py` and `codex.py`, and the launch code in `session.py`,
-  `feedback_hosts.py`, `role.py` and `common.py`.
+- Remove `claude.py` and `codex.py`, the launch code in `session.py`,
+  `feedback_hosts.py`, `role.py` and `common.py`, and the decoding of Claude
+  Code output in `tracing.py`. Tracing keeps its own summary.
 - **BREAKING** Every Claude Code session the Factory opens uses the
   subscription. API keys and Bedrock, Vertex and Foundry switches are ignored
   for reviews, handoffs and chats too.

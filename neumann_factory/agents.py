@@ -115,7 +115,7 @@ class Turn:
         auth = subprocess.run(["claude", "auth", "status", "--json"], cwd=self._cwd, env=self.env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
         account = json.loads(auth.stdout) if auth.returncode == 0 else {}
-        require(account.get("loggedIn") is True and account.get("authMethod") == "claude.ai"
+        require(isinstance(account, dict) and account.get("loggedIn") is True and account.get("authMethod") == "claude.ai"
                 and account.get("apiProvider") == "firstParty",
                 "Cannot launch Claude Code: sign in to your Claude subscription in Terminal.")
 
@@ -126,14 +126,14 @@ class Turn:
         except BrokenPipeError:
             pass
         reported = None
-        for event in _json_objects(process.stdout):
+        for _, event in _json_objects(process.stdout):
             if event.get("type") == "thread.started":
                 session = event.get("thread_id")
             elif event.get("type") == "system" and event.get("subtype") == "init":
                 session = event.get("session_id")
             else:
                 continue
-            if session and reported is None:
+            if isinstance(session, str) and session and reported is None:
                 reported = session
                 on_session(session)
 
@@ -147,7 +147,19 @@ def read_turn(selection, session_id, resumed, exit_status, stdout, stderr):
     except ValueError:
         events = None
     read = _read_claude if selection["runtime"] == "claude-code" else _read_codex
-    return read(selection, session_id, resumed, exit_status, events, stderr.decode(errors="replace").strip())
+    return read(selection, session_id, resumed, exit_status, events, stderr.strip())
+
+
+def read_activity(stdout, session_id):
+    """Yield (line number, timestamp, step) for each step of one captured Claude Code session.
+
+    A step is a dict with "kind" and the values shown in `_claude_step`. Text,
+    tool arguments and tool output are left out.
+    """
+    for number, event in _json_objects(stdout):
+        step = _claude_step(event) if event.get("session_id") == session_id else None
+        if step:
+            yield number, event.get("timestamp"), step
 
 
 def ask(selection, prompt, timeout):
@@ -164,7 +176,7 @@ def ask(selection, prompt, timeout):
                                 cwd=working, env=_agent_environment(selection), timeout=timeout)
     require(result.returncode == 0, "The agent did not complete its answer.")
     if codex:
-        answers = [event["item"]["text"] for event in _json_objects(result.stdout.splitlines())
+        answers = [event["item"]["text"] for _, event in _json_objects(result.stdout.splitlines())
                    if event.get("type") == "item.completed" and event.get("item", {}).get("type") == "agent_message"]
         require(answers, "The agent returned no final message.")
         return answers[-1]
@@ -237,13 +249,14 @@ def _toml(value):
 
 
 def _json_objects(lines):
-    for line in lines:
+    """Yield each JSON object with its line number and skip everything else."""
+    for number, line in enumerate(lines, start=1):
         try:
             value = json.loads(line)
         except ValueError:
             continue
         if isinstance(value, dict):
-            yield value
+            yield number, value
 
 
 def _unique_fields(pairs):
@@ -257,6 +270,41 @@ def _reported(values, requested):
     """Prefer a value that differs from the request, so that a mismatch is never hidden."""
     values = [value for value in values if isinstance(value, str) and value not in {"", "unknown"}]
     return next((value for value in values if value != requested), values[0] if values else "unknown")
+
+
+def _counts(values, keys):
+    if not isinstance(values, dict):
+        return {}
+    return {key: values[key] for key in keys if type(values.get(key)) is int and values[key] >= 0}
+
+
+def _claude_step(event):
+    kind, message = event.get("type"), event.get("message")
+    if kind == "system" and event.get("subtype") == "init":
+        return {"kind": "opened", "model": event.get("model"), "claude_code_version": event.get("claude_code_version")}
+    if kind == "result":
+        return {"kind": "finished", "is_error": event.get("is_error") is True,
+                "usage": _counts(event.get("usage"), ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                                                      "cache_read_input_tokens")),
+                "timing": _counts(event, ("duration_api_ms", "ttft_ms", "num_turns"))}
+    if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+        return None
+    blocks = [block for block in message["content"] if isinstance(block, dict)]
+    if kind == "assistant":
+        return {"kind": "response", "id": message.get("id"), "model": message.get("model"),
+                "input_usage": _counts(message.get("usage"), ("input_tokens", "cache_read_input_tokens",
+                                                              "cache_creation_input_tokens")),
+                "blocks": [block["type"] for block in blocks
+                           if block.get("type") in ("text", "thinking", "tool_use")],
+                "tool_calls": [(block["id"], block.get("name")) for block in blocks
+                               if block.get("type") == "tool_use" and isinstance(block.get("id"), str)]}
+    if kind == "user":
+        details = event.get("tool_use_result") if len(blocks) == 1 else None
+        read = _counts(details.get("file") if isinstance(details, dict) else None, ("numLines", "startLine"))
+        return {"kind": "tool_results",
+                "results": [(block["tool_use_id"], block.get("is_error") is True, read) for block in blocks
+                            if block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str)]}
+    return None
 
 
 def _read_claude(selection, session, resumed, exit_status, events, stderr):
@@ -282,7 +330,7 @@ def _read_claude(selection, session, resumed, exit_status, events, stderr):
                   "model": _reported([report.get("model") for report in reports], selection["model"]),
                   "effort": _reported(efforts, selection["effort"])},
         resume_unavailable=bool(resumed and exit_status == 1 and valid and (not events or refused)
-                                and stderr == missing),
+                                and stderr == missing.encode()),
         continuable=started and ended,
         runtime_success=(started and ended and result.get("is_error") is not True
                          and result.get("subtype", "success") == "success"))
@@ -292,7 +340,7 @@ def _read_codex(selection, requested_session, resumed, exit_status, events, stde
     valid = events is not None
     events = events or []
     threads = [event.get("thread_id") for event in events if event.get("type") == "thread.started"]
-    terminals = [event["type"] for event in events if event.get("type") in {"turn.completed", "turn.failed"}]
+    terminals = [event["type"] for event in events if event.get("type") in ("turn.completed", "turn.failed")]
     session = "unknown"
     if len(threads) == 1 and isinstance(threads[0], str):
         try:
@@ -301,12 +349,12 @@ def _read_codex(selection, requested_session, resumed, exit_status, events, stde
             pass
     started = valid and session != "unknown" and (not resumed or session == requested_session)
     ended = len(terminals) == 1 and events[-1].get("type") == terminals[0]
-    reports = [event for event in events if event.get("type") in {
-        "thread.started", "turn.started", "turn.completed", "turn.failed"}]
+    reports = [event for event in events if event.get("type") in (
+        "thread.started", "turn.started", "turn.completed", "turn.failed")]
     efforts = [report.get(key) for report in reports for key in ("reasoning_effort", "model_reasoning_effort", "effort")]
-    missing = {f"{prefix}no rollout found for {kind} id {requested_session}"
-               for prefix in ("", "Error: ") for kind in ("thread", "conversation")}
-    missing.add(f"Error: thread/resume: thread/resume failed: no rollout found for thread id "
+    missing = [f"{prefix}no rollout found for {kind} id {requested_session}"
+               for prefix in ("", "Error: ") for kind in ("thread", "conversation")]
+    missing.append(f"Error: thread/resume: thread/resume failed: no rollout found for thread id "
                 f"{requested_session} (code -32600)")
     refused = not stderr and len(events) == 1 and events[0].get("type") == "error" and events[0].get("message") in missing
     return TurnResult(
@@ -315,7 +363,7 @@ def _read_codex(selection, requested_session, resumed, exit_status, events, stde
                   "model": _reported([report.get("model") for report in reports], selection["model"]),
                   "effort": _reported(efforts, selection["effort"])},
         resume_unavailable=bool(resumed and exit_status == 1 and valid
-                                and (refused or not events and stderr in missing)),
+                                and (refused or not events and stderr.decode(errors="replace").strip() in missing)),
         continuable=started and ended,
         runtime_success=started and ended and terminals[0] == "turn.completed")
 

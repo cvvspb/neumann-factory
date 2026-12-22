@@ -99,7 +99,7 @@ class TurnTests(AgentCase):
 
         with self.assertRaisesRegex(agents.NotStarted, "The checkout changed"):
             agents.Turn(CODEX, self.project).run(b"", starting=refuse)
-        for account in ({"loggedIn": False}, SIGNED_IN | {"authMethod": "api_key"},
+        for account in (None, [], {"loggedIn": False}, SIGNED_IN | {"authMethod": "api_key"},
                         SIGNED_IN | {"apiProvider": "bedrock"}):
             with self.subTest(account=account):
                 self.cli.sign_in(account)
@@ -181,7 +181,43 @@ class ReadTurnTests(unittest.TestCase):
                 self.assertTrue(unavailable())
                 self.assertFalse(unavailable(resumed=False))
                 self.assertFalse(unavailable(status=2))
-                self.assertFalse(unavailable(stderr=b"network unavailable"))
+                for near in (b"network unavailable", b"\xff" + stderr.encode(), b"Warning.\n" + stderr.encode()):
+                    self.assertFalse(unavailable(stderr=near))
+        self.assertFalse(self.read(CLAUDE, [refusal], resumed=True, status=1,
+                                   stderr=b"\xc2\xa0" + claude.encode()).resume_unavailable)
+
+    def test_an_unexpected_error_shape_is_an_ordinary_failure(self):
+        for selection in (CODEX, CLAUDE):
+            for event in ({"type": "error", "message": {"reason": "unavailable"}}, {"type": {}}, {"type": ["error"]}):
+                for resumed in (False, True):
+                    with self.subTest(runtime=selection["runtime"], event=event, resumed=resumed):
+                        result = self.read(selection, [event], resumed=resumed, status=1)
+                        self.assertFalse(result.resume_unavailable or result.continuable or result.runtime_success)
+
+    def test_the_steps_of_a_claude_session_leave_out_its_content(self):
+        def event(kind, **fields):
+            return {"type": kind, "session_id": SESSION, "timestamp": "2026-12-22T00:00:00Z", **fields}
+
+        output = lines(
+            event("system", subtype="init", model="claude-opus-5-5", claude_code_version="2.1.0"), "not an event",
+            event("assistant", message={"id": "message-1", "model": "claude-opus-5-5",
+                                        "usage": {"input_tokens": 3, "output_tokens": 9, "cache_read_input_tokens": -1},
+                                        "content": [{"type": "text", "text": "private"},
+                                                    {"type": "tool_use", "id": "call-1", "name": "Read",
+                                                     "input": {"file_path": "private"}}]}),
+            event("user", message={"content": [{"type": "tool_result", "tool_use_id": "call-1", "content": "private"}]},
+                  tool_use_result={"file": {"numLines": 4, "content": "private"}}),
+            event("assistant", message={"content": "private"}) | {"session_id": OTHER},
+            event("result", is_error=True, num_turns=1, usage={"output_tokens": 9}, result="private"))
+        steps = list(agents.read_activity(output.encode().splitlines(), SESSION))
+        self.assertEqual([number for number, _, _ in steps], [1, 3, 4, 6])
+        self.assertEqual({timestamp for _, timestamp, _ in steps}, {"2026-12-22T00:00:00Z"})
+        self.assertEqual([step for _, _, step in steps], [
+            {"kind": "opened", "model": "claude-opus-5-5", "claude_code_version": "2.1.0"},
+            {"kind": "response", "id": "message-1", "model": "claude-opus-5-5", "input_usage": {"input_tokens": 3},
+             "blocks": ["text", "tool_use"], "tool_calls": [("call-1", "Read")]},
+            {"kind": "tool_results", "results": [("call-1", False, {"numLines": 4})]},
+            {"kind": "finished", "is_error": True, "usage": {"output_tokens": 9}, "timing": {"num_turns": 1}}])
 
 
 class AskTests(AgentCase):

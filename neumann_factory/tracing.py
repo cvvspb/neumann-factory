@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import re
 import uuid
 
-from .agents import current_chat
+from .agents import current_chat, read_activity
 from .common import FACTORY_ROOT, Refused, encoded, git, local, require, stop_group
 
 LANGSMITH_PLUGIN = FACTORY_ROOT / "tracing/langsmith.py"
@@ -92,32 +92,11 @@ BUILT_IN_TOOLS = {
 }
 
 
-def integer_fields(values, keys):
-    if not isinstance(values, dict):
-        return {}
-    return {key: values[key] for key in keys if type(values.get(key)) is int and values[key] >= 0}
+def is_label(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value)
 
 
-def _stream_events(lines):
-    for number, line in enumerate(lines, start=1):
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            yield number, event
-
-
-def session_events(stdout, session_id):
-    if stdout.is_file():
-        with stdout.open("rb") as stream:
-            for number, event in _stream_events(stream):
-                if event.get("session_id") == session_id:
-                    yield number, event
-
-
-def observed_time(event, started, finished):
-    timestamp = event.get("timestamp")
+def observed_time(timestamp, started, finished):
     if isinstance(timestamp, str):
         try:
             at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
@@ -135,50 +114,29 @@ def stream_metadata(directory, record):
     summary = {"session_initialised": False}
     namespace = uuid.UUID(record["dispatch_id"])
     started, finished = (datetime.fromisoformat(record[key]) for key in ("started_at", "finished_at"))
-    for line, event in session_events(stream, record["claude_session_id"]):
-        kind = event.get("type")
-        if kind == "system" and event.get("subtype") == "init":
+    captured = stream.read_bytes().split(b"\n") if stream.is_file() else []
+    for line, timestamp, step in read_activity(captured, record["claude_session_id"]):
+        at = observed_time(timestamp, started, finished)
+        if step["kind"] == "opened":
             summary["session_initialised"] = True
-            for key in ("model", "claude_code_version"):
-                value = event.get(key)
-                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value):
-                    summary[key] = value
-            continue
-        if kind == "result":
-            summary["is_error"] = event.get("is_error") is True
-            summary["usage"] = integer_fields(event.get("usage"), (
-                "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
-            ))
-            summary["timing"] = integer_fields(event, ("duration_api_ms", "ttft_ms", "num_turns"))
-            continue
-        message = event.get("message")
-        if not isinstance(message, dict) or not isinstance(message.get("content"), list):
-            continue
-        blocks = [block for block in message["content"] if isinstance(block, dict)]
-        at = observed_time(event, started, finished)
-        model_id = None
-        if kind == "assistant":
-            model = message.get("model")
-            if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
-                summary.setdefault("model", model)
-                response_key = ("model:" + message["id"] if isinstance(message.get("id"), str)
-                                else "model-line:" + str(line))
+            summary.update({key: step[key] for key in ("model", "claude_code_version") if is_label(step[key])})
+        elif step["kind"] == "finished":
+            summary.update({key: step[key] for key in ("is_error", "usage", "timing")})
+        elif step["kind"] == "response":
+            model_id = None
+            if is_label(step["model"]):
+                summary.setdefault("model", step["model"])
+                response_key = "model:" + step["id"] if isinstance(step["id"], str) else "model-line:" + str(line)
                 model_id = str(uuid.uuid5(namespace, response_key))
-                response = models.setdefault(model_id, {"id": model_id, "model": model, "input_usage": {},
+                response = models.setdefault(model_id, {"id": model_id, "model": step["model"], "input_usage": {},
                                                         "blocks": set(), "first_capture_line": line})
                 if at:
                     response["first"] = min(at, response.get("first", at))
                     response["last"] = max(at, response.get("last", at))
                 response["last_capture_line"] = line
-                response["input_usage"].update(integer_fields(message.get("usage"), (
-                    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
-                )))
-                response["blocks"].update(b["type"] for b in blocks
-                                          if b.get("type") in ("text", "thinking", "tool_use"))
-        for block in blocks:
-            if kind == "assistant" and block.get("type") == "tool_use" and isinstance(block.get("id"), str):
-                call_id = block["id"]
-                name = block.get("name")
+                response["input_usage"].update(step["input_usage"])
+                response["blocks"].update(step["blocks"])
+            for call_id, name in step["tool_calls"]:
                 tool = {"id": str(uuid.uuid5(namespace, "tool:" + call_id)),
                         "name": name if isinstance(name, str) and name in BUILT_IN_TOOLS else "Tool call",
                         "outcome": "result_unobserved", "call_capture_line": line}
@@ -187,12 +145,9 @@ def stream_metadata(directory, record):
                 if model_id:
                     tool["model_response_id"] = model_id
                 calls.setdefault(call_id, tool)
-            if kind == "user" and block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str):
-                details = event.get("tool_use_result") if len(blocks) == 1 else None
-                file = details.get("file") if isinstance(details, dict) else None
-                results.setdefault(block["tool_use_id"], (
-                    at, block.get("is_error") is True, line, integer_fields(file, ("numLines", "startLine")),
-                ))
+        else:
+            for call_id, failed, counts in step["results"]:
+                results.setdefault(call_id, (at, failed, line, counts))
     for response in models.values():
         response["blocks"] = sorted(response["blocks"])
     for call_id, tool in calls.items():
