@@ -69,7 +69,8 @@ class Sessions:
             and isinstance(item.get("observed"), dict) for item in coordinators), directory, "coordinators")
         require_record(isinstance(invocations, list) and all(
             isinstance(item, dict) and _valid_invocation_id(item.get("id"))
-            and item.get("role") in REPORT_ROLES and isinstance(item.get("context"), dict)
+            and item.get("role") in (*REPORT_ROLES, "observer")  # Older runs can hold finished Observer turns.
+            and isinstance(item.get("context"), dict)
             and isinstance(item.get("requested"), dict)
             and (item.get("settlement") is None or isinstance(item["settlement"], dict))
             for item in invocations) and len({item["id"] for item in invocations}) == len(invocations),

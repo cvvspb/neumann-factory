@@ -454,11 +454,12 @@ def reconcile(root, inbox):
                       "coordinator_request": receipt.get("request")}
             if landed:
                 fields.update(landed_revision=receipt["commit"], landed_at=receipt["at"])
-            inbox.update_delivery(identifier, {"dispatching", "starting", "uncertain", "launched", "owned",
-                                               "stall", "cancellation", "landing", "manual"}, **fields)
-        if status == "landing":
-            inbox.record("handoff:" + proposal["handoff"], kind="factory_landing",
-                         commit=receipt["commit"], run=receipt["run"], due=True)
+            replaced = {"dispatching", "starting", "uncertain", "launched", "owned", "stall", "cancellation",
+                        "landing", "manual"} | ({"landed"} if landed else set())
+            inbox.update_delivery(identifier, replaced, **fields)
+            if landed:
+                inbox.record(f"handoff:{proposal['handoff']}:{receipt['commit']}", kind="factory_landing",
+                             commit=receipt["commit"], run=receipt["run"], due=True)
 
 
 def claim(root, token):
@@ -490,15 +491,17 @@ def request_decision(root, token, message):
     return {"handoff": token, "request": receipt["request"]}
 
 
-def record_outcome(root, run, kind, *, commit=None):
+def record_outcome(root, run, kind, *, commit=None, **observed):
     if not fb.enabled(root):
         return
     run_id = run.facts.run_id
     identifier = "run:" + run_id + ":" + kind
     if kind == "stall":
         identifier += ":" + run.updated_at
+    elif kind == "landing":
+        identifier += f":{commit}:{observed['on_main']}"  # A later report with other facts is an event of its own.
     fb.Inbox(root).record(identifier, kind=kind, run=run_id, revision=run.facts.framework_revision,
-                          commit=commit or (run.progress.candidate or {}).get("commit"), due=True)
+                          commit=commit or (run.progress.candidate or {}).get("commit"), due=True, **observed)
     return True
 
 
@@ -527,7 +530,7 @@ def outcome(root, args):
             if kind != "stall":
                 receipt.pop("request", None)
             fb.save(file, receipt)
-    if record_outcome(root, run, kind, commit=commit):
+    if record_outcome(root, run, kind, commit=commit, on_main=result["on_main"]):
         worker_root = root
         if kind == "landing":
             try:

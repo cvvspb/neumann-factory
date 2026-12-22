@@ -536,15 +536,21 @@ class FeedbackTests(unittest.TestCase):
         run = Mock(updated_at="recorded")
         run.facts.run_id, run.facts.framework_revision = "fixture", "verified-factory-revision"
         run.progress.phase, run.progress.candidate = "complete", {"commit": "verified-feature"}
+        (linked / "feature.txt").write_text("Not on main yet.\n")
+        feature = fixtures.commit(linked) or fixtures.git(linked, "rev-parse", "HEAD")
         args = Namespace(run="fixture", kind="landing", handoff=None, commit=self.pin)
         with patch("neumann_factory.run.Run.read", return_value=run), \
                 patch.object(hosts, "subprocess") as process:
+            early = Namespace(run="fixture", kind="landing", handoff=None, commit=feature)
+            self.assertFalse(hosts.outcome(linked, early)["on_main"])
+            process.reset_mock()
             self.assertEqual(hosts.outcome(linked, args),
                              {"outcome": "landing", "commit": self.pin, "on_main": True})
         fixtures.git(self.root, "worktree", "remove", linked)
         process.Popen.assert_called_once()
         self.assertEqual(process.Popen.call_args.args[0][-4:], ["--project", str(self.root), "feedback", "review"])
         self.assertEqual(process.Popen.call_args.kwargs["cwd"], self.root)
-        recorded, = self.inbox.batch().values()
-        self.assertEqual(recorded["commit"], self.pin)
+        early, recorded = self.inbox.batch().values()
+        self.assertEqual((early["commit"], early["on_main"]), (feature, False))
+        self.assertEqual((recorded["commit"], recorded["on_main"]), (self.pin, True))
         self.assertEqual(recorded["revision"], "verified-factory-revision")

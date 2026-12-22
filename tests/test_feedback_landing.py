@@ -72,6 +72,7 @@ class FeedbackLandingTests(FactoryCase):
             with patch.object(hosts, "FACTORY_ROOT", target):
                 hosts.reconcile(origin, inbox)
             self.assertEqual(inbox.inspect("OBS-1")["proposal"]["delivery"], "landing")
+            self.assertNotIn("factory_landing", [event["kind"] for event in inbox.read()["events"].values()])
             (target / "unrelated.md").write_text("Concurrent project note.\n")
             commit(target)
             expected_tip = git(target, "rev-parse", "HEAD")
@@ -121,10 +122,23 @@ mv openspec/changes/example openspec/changes/archive/2026-12-19-example
             outcome = inbox.inspect("OBS-1")["proposal"]
             self.assertEqual(outcome["delivery"], "landed")
             self.assertEqual(outcome["landed_revision"], recorded["commit"])
+            event, = (item for item in inbox.read()["events"].values() if item["kind"] == "factory_landing")
+            self.assertEqual(event["commit"], candidate)
             batch = {"old": {"kind": "turn", "at": fb.now(), "revision": old},
                      "updated": {"kind": "turn", "at": fb.now(), "revision": recorded["commit"]}}
             eligible, _ = hosts.follow_up_brief({"OBS-1": outcome}, batch, set(batch))
             self.assertEqual(eligible, {"OBS-1": ["updated"]})
+            # A later report can name another commit, even after a review has used the first event.
+            with inbox.change() as data:
+                for identifier in data["events"]:
+                    fb.save(inbox.accounted(identifier), {"at": fb.now()})
+                data["events"].clear()
+            file = fb.handoff_file(target, token)
+            fb.save(file, {**fb.read(file), "commit": expected_tip})
+            hosts.reconcile(origin, inbox)
+            self.assertEqual(inbox.inspect("OBS-1")["proposal"]["landed_revision"], expected_tip)
+            event, = inbox.read()["events"].values()
+            self.assertEqual((event["kind"], event["commit"]), ("factory_landing", expected_tip))
         self.assertEqual(self.config_path.read_bytes(), original_pin)
         self.assertEqual({path.relative_to(origin_run): path.read_bytes()
                           for path in origin_run.rglob("*") if path.is_file()}, original_evidence)

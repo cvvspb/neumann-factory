@@ -413,6 +413,25 @@ if sys.argv[1] == '-p':
         self.assertEqual(self.state()["reports"], [])
         self.assertEqual(result["run"]["phase"], "building")
 
+    def test_a_run_with_a_finished_observer_turn_can_continue_and_complete(self):
+        self.create_run()
+        state = self.state()
+        state["role_settings"]["observer"] = state["role_settings"]["builder"]
+        state["invocations"].append({"id": str(uuid.uuid4()), "role": "observer", "context": {"identity": {}},
+                                     "requested": dict.fromkeys(("runtime", "model", "effort"), "fixture"),
+                                     "settlement": {"outcome": "registered", "report_id": "observer-report"}})
+        state["reports"].append({"id": "observer-report", "kind": "observer", "path": "artifacts/report.json",
+                                 "sha256": "0" * 64, "invocation_id": state["invocations"][0]["id"], "assignment_id": 1,
+                                 "attempt": 1, "review_context": None, "capture": []})
+        (self.directory / "run.json").write_text(run_record(state))
+        self.call("resume")
+        self.assertIn("invalid choice", self.dispatch("--role", "observer", expected=2).stderr)
+        self.call("integrate")
+        self.report()
+        self.call("complete")
+        self.assertEqual(self.state()["invocations"][0]["role"], "observer")
+        self.create_run()
+
     def test_malformed_check_status_blocks_selection_dispatch_and_replacement(self):
         self.start()
         state = self.state()

@@ -303,6 +303,12 @@ class LandingTests(LandingFixture):
             self.assertEqual(self.git(self.primary, "ls-tree", "--name-only", landed, "--", active), "")
             self.assertTrue((self.primary / archived["archive"] / "proposal.md").is_file())
 
+    def test_a_run_with_an_observer_turn_can_land(self):
+        observer = {"id": "b7a1d1a0-6c1c-4a6e-9a55-0c0f6f0e7d11", "role": "observer", "context": {}, "requested": {},
+                    "settlement": {"outcome": "lost", "report_id": None}}
+        self.make_run("run", "complete", self.feature, invocations=(observer,))
+        self.land(self.prepare())
+
     def test_prepare_refuses_work_that_main_already_contains(self):
         self.make_run("run", "complete", self.feature, agreement="Fix the export.\n")
         self.git(self.primary, "merge", "--ff-only", self.feature)
