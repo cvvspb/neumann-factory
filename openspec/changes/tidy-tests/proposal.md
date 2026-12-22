@@ -9,10 +9,9 @@ removed commands and flags, and others repeat a rule that another test covers.
 
 ## What Changes
 
-- Factory commands read all the committed files of one Factory revision in one
-  batch, in place of one Git process per file. A checkout that `git status`
-  reports as clean needs no further Git process to be fingerprinted. Results
-  and refusals stay the same.
+- Factory commands read their own committed files with one Git process. A
+  checkout that `git status` reports as clean needs no further Git process to
+  be fingerprinted. Results and refusals stay the same.
 - Tests run the CLI inside the test process. They start it as a real process
   where that matters: for a separate Factory checkout, another working
   directory, a signal or a concurrent command.

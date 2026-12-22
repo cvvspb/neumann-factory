@@ -148,7 +148,9 @@ class RunLifecycleTests(FactoryCase):
         self.call("integrate")
         self.report()
         self.call("complete")
-        self.assertNotIn("format_version", json.loads((self.directory / "run.json").read_bytes()))
+        record = json.loads((self.directory / "run.json").read_bytes())
+        for fields in (record, *record.values()):
+            self.assertNotIn("format_version", fields)
 
     def test_start_requires_a_nonempty_assignment(self):
         for brief in ("", " \t\n"):

@@ -202,8 +202,10 @@ def select_framework_revision(framework, config):
     return revision
 
 
-def _read_factory_files(framework, revision, paths):
-    """Return the committed bytes of each Factory path in one Git batch, or None where it has no file."""
+@functools.cache
+def _read_factory_files(framework, revision):
+    """Read the Factory's code and definitions at a full commit ID once. A path without a file there gives None."""
+    paths = (*HELPER_SOURCES, *DEFINITIONS)
     request = "".join(f"{revision}:{path}\n" for path in paths).encode()
     stream = BytesIO(git(framework, "cat-file", "--batch", stdin=request).stdout)
     files = {}
@@ -222,7 +224,8 @@ def read_pinned_helper(framework, revision, *, definitions=False):
     require(re.fullmatch(r"[0-9a-f]{40,64}", revision), "framework_ref is not a full commit ID.", "Pin it using init.")
     git(framework, "rev-parse", "--verify", revision + "^{commit}")
     paths = (*HELPER_SOURCES, *DEFINITIONS) if definitions else HELPER_SOURCES
-    sources = _read_factory_files(framework, revision, paths)
+    committed = _read_factory_files(framework.resolve(), revision)
+    sources = {path: committed[path] for path in paths}
     for path, data in sources.items():
         require(data is not None, f"Missing Factory source at {revision}: {path}")
     for path in HELPER_SOURCES:
@@ -250,9 +253,9 @@ def _committed_files():
     commit = resolve_commit(root, "HEAD")
     for entry in git(root, "--literal-pathspecs", "ls-tree", "-z", commit, "--", *HELPER_SOURCES).stdout.split(b"\0"):
         require(not entry or entry.startswith(REGULAR_FILE),
-                f"No regular file at revision {commit}: {os.fsdecode(entry.partition(b"\t")[2])}")
-    return commit, {path: digest(data or b"")
-                    for path, data in _read_factory_files(root, commit, HELPER_SOURCES).items()}
+                f"No regular file at revision {commit}: " + os.fsdecode(entry.partition(b"\t")[2]))
+    committed = _read_factory_files(root.resolve(), commit)
+    return commit, {path: digest(committed[path] or b"") for path in HELPER_SOURCES}
 
 
 def running_revision(started_with, inputs):
