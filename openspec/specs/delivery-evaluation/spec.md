@@ -195,7 +195,7 @@ SHALL have equivalent isolated repository access, tools and resources, a single
 #### Scenario: The maintainer checkout contains private fixtures
 - **WHEN** the runner prepares a scored pilot whose case registry is in the Factory repository
 - **THEN** the Factory solver receives only the allowlisted runtime export at the pinned revision
-- **AND** preflight blocks paid dispatch if a solver, native worker or public check can read private grading files or retrieve their Git blobs
+- **AND** preflight blocks paid dispatch if a solver, Factory worker or public check can read private grading files or retrieve their Git blobs
 
 #### Scenario: A Factory repair consumes the remaining budget
 - **WHEN** the Coordinator and its workers reach the shared deadline while repairing a candidate
@@ -232,6 +232,10 @@ patches, grades and diagnostics for excluded pairs.
 - **WHEN** an attempt would launch on a different runtime version from the smoke-tested version
 - **THEN** the driver requires fresh preflight before scored dispatch on that version
 - **AND** an attempt already recorded outside its smoke-tested version is unverified
+
+#### Scenario: A session opens outside Factory dispatch
+- **WHEN** an attempt's runtime records contain a worker session without a matching Factory invocation, or show that a session spawned its own agent
+- **THEN** the driver treats the inventory as incomplete and records the attempt as unverified, even when a session's settings also differ
 
 ### Requirement: Require named upstream passes for scored submissions
 
@@ -270,7 +274,7 @@ direct any needed process polls to their own supported calls.
 
 - **WHEN** the Coordinator's probe yields a process session ID
 - **THEN** the Coordinator polls that ID using separate supported calls until the terminal shell result is available
-- **AND** only then does the Coordinator request the four worker probe invocations through the route of the Factory revision under evaluation, separately from the probe and its polls
+- **AND** only then does the Coordinator request the four worker probe invocations through Factory dispatch, separately from the probe and its polls
 
 #### Scenario: The preflight qualifies the Factory launch path
 
@@ -280,28 +284,26 @@ direct any needed process polls to their own supported calls.
 
 #### Scenario: Qualify shared CLI dispatch in the evaluator
 
-- **WHEN** the evaluator qualifies a Factory revision using shared dispatch
+- **WHEN** the evaluator qualifies a Factory revision
 - **THEN** the Builder, Verifier and advisory Observer use the installed worker CLI through Factory dispatch and the probe accounts for a Builder follow-up
 - **AND** driver-private evidence associates every worker turn with its invocation, checks the expected isolation and establishes observed model and effort
 - **AND** child CLI launches, their public relay requests, descendants, deadline and usage remain within the existing attempt controls
-- **AND** a pinned historical revision uses its own native route for its preflight without adding a native route to current Factory delivery
 
-### Requirement: Evaluate the shared dispatch cutover
+### Requirement: Evaluate Factory revisions that dispatch workers
 
-The cutover comparison SHALL exercise a pinned native Codex Factory baseline
-and shared Codex CLI dispatch under the same frozen case and model settings.
-Preserve the model matching rules, independent grader and isolated runner.
-Record report fidelity and recoverability separately from grader results.
+The evaluator SHALL accept Factory revisions whose pinned tree declares the
+run record sections that the evaluator reads, and SHALL refuse any other
+revision before any driver starts. It SHALL export the helper, the run
+definitions and every package module found in the pinned Git tree, and use that
+same list for isolation probes and private reference checks.
 
-#### Scenario: Compare the same frozen case through both delivery routes
+#### Scenario: A module is added to the package
 
-- **WHEN** the evaluator compares the pinned native baseline with shared dispatch
-- **THEN** both routes use the same case inputs, runtime version, model, effort and deadline and the grader assesses each fresh submission independently
-- **AND** the records distinguish observed report fidelity, missing or rejected returns and any recovery from grading results
-- **AND** attempts without independently verified model and effort remain unverified under the existing rules
+- **WHEN** a pinned revision adds, renames or removes a Python module in the Factory package, under any file name
+- **THEN** the exported installation contains exactly the package modules of that revision
+- **AND** files outside the helper, definitions and package stay out of the installation
 
-#### Scenario: Distinguish captured tests and actual sessions
+#### Scenario: A revision predates the current run records
 
-- **WHEN** documenting cutover evidence
-- **THEN** fixtures and actual installed CLI sessions are reported separately
-- **AND** the actual CLI evidence exercises fresh launch, continuation and an interrupted registration recovered without a replacement turn
+- **WHEN** the operator selects a Factory revision that has no `dispatch`, dispatches only Claude Code workers or saves earlier run records, or a later commit that restores such a tree
+- **THEN** the evaluation reports that it cannot evaluate the revision and starts no driver, bundled or custom
