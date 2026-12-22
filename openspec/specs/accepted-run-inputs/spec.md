@@ -57,12 +57,12 @@ branch moving independently SHALL have no effect on that pin.
 - **WHEN** the Coordinator edits ordinary files, creates commits, incorporates parallel work or updates ordinary configured guides during building
 - **THEN** normal progress, Builder reporting, resume and external development diagnostics work without adopting the checkout, even with uncommitted work
 - **AND** handoff and resume distinguish the observed checkout from a pinned candidate and do not treat ordinary development as a mismatch
-- **AND** the helper still protects selected requirements, project identity, saved assignment, Factory revision, role selections and evidence integrity
+- **AND** the helper still protects the saved agreement, project identity, role selections and evidence integrity
 
 #### Scenario: Integrate the reviewed checkout
 
 - **WHEN** the Coordinator successfully integrates a clean committed checkout
-- **THEN** the Factory pins that commit and snapshots ordinary committed document changes for verification
+- **THEN** the Factory pins that commit and snapshots the committed guides and project configuration for verification
 - **AND** only Factory checks captured during verification with matching clean before and after states, inputs, required checks, output integrity and attempt can qualify
 - **AND** dirty checks, superseded evidence and stale reviews cannot count, and a failed integration leaves no pin
 
@@ -75,11 +75,12 @@ branch moving independently SHALL have no effect on that pin.
 
 #### Scenario: Acknowledge an interrupted check
 
-- **WHEN** a previous integration left a running check without a final outcome
-- **THEN** ordinary resume reports unfinished work and available process details without mutating run state or replaying anything
-- **AND** the Coordinator investigates side effects and ensures surviving workers and descendants have stopped before deliberately retrying integrate or cancelling
-- **AND** that action accounts for interrupted executions without an acknowledgement flag, preserves valid passes, and respects the checkout lock and existing pin
-- **AND** no other operation can silently credit an unfinished execution or start overlapping verification
+- **WHEN** a previous integration left a check without a final outcome
+- **THEN** ordinary `resume` reports it, its process group and whether it still runs, without changing run state or replaying anything
+- **AND** while it runs, integration, repair, amendment, dispatch, cancellation and completion refuse and name its process group
+- **AND** once it has stopped, the next of these commands records it as interrupted without a confirmation from the Coordinator
+- **AND** a retry preserves valid passes and respects the checkout lock and the existing pin
+- **AND** an interrupted check never counts and two verifications never overlap
 
 ### Requirement: Derive delivery constraints from evidence
 
@@ -242,9 +243,9 @@ and optional role overrides.
 ### Requirement: Verify against the saved agreement
 
 The Factory SHALL save the readable, nonempty original assignment from
-`start FILE [--overrides FILE]` as the immutable agreement. It SHALL keep
-the original available through all attempts, bind checks and verification
-to it and preserve configuration, guide, checkout and candidate safeguards.
+`start FILE [--overrides FILE]`. The agreement SHALL be that original, which
+never changes, and any amendment the user approves. It SHALL stay available
+through all attempts, and checks and verification SHALL be bound to it.
 The agreement MAY state requirements or reference project sources and their
 revision. Agents SHALL interpret and reconcile those references. The Verifier
 SHALL be able to cite either form.
@@ -269,14 +270,14 @@ SHALL be able to cite either form.
 #### Scenario: The saved agreement changes after repair
 
 - **WHEN** the saved original assignment is altered or missing after a repair
-- **THEN** it cannot be accepted as a new agreement or reused to qualify evidence
+- **THEN** it cannot be accepted as a new agreement or reused to qualify evidence, and the same holds for an amendment
 - **AND** ordinary delivery refuses to proceed and resume identifies the discrepancy
 
 #### Scenario: A selected acceptance example changes during a run
 
 - **WHEN** a project file referenced by the original agreement changes during delivery
 - **THEN** agents resolve the discrepancy against the saved agreement and never treat the edit as accepted
-- **AND** the Coordinator restores the agreed requirement or starts a linked run after the revised agreement is approved
+- **AND** the Coordinator restores the agreed requirement or adds an amendment that the user approved
 
 #### Scenario: A delivery checkbox changes
 
@@ -285,9 +286,9 @@ SHALL be able to cite either form.
 
 #### Scenario: Revise requirements independently of implementation
 
-- **WHEN** a changed agreement is approved
-- **THEN** the Coordinator starts a linked new run with a new original assignment and does not inherit eligible checks or approval
-- **AND** the previous agreement and evidence remain inspectable and the existing scope decisions at repair limits remain required
+- **WHEN** the user approves a changed agreement
+- **THEN** the Coordinator amends it in the same run, and no earlier check or approval counts for it
+- **AND** the original agreement and earlier evidence remain inspectable and the repair limit still applies
 
 ### Requirement: Attach the selected project in place
 
@@ -358,8 +359,11 @@ completion.
 
 #### Scenario: Reconcile a changed configuration
 
-- **WHEN** a project adds, removes or redefines a required check during delivery
-- **THEN** the saved definitions remain binding and the Coordinator must restore them or start another run for the revised configuration
+- **WHEN** a project commits an added, removed or redefined check or another configuration change before integration
+- **THEN** integration adopts the committed configuration as it adopts guides and runs every check it defines
+- **AND** the run status, handoff, Verifier opening and completion show each changed setting with its earlier and new value
+- **AND** a change of project identity is refused, and a change after integration needs `repair` before it can be adopted
+- **AND** the roles saved at the start of the run stay as they are
 
 #### Scenario: Retry only failed and missing evidence
 
@@ -371,7 +375,7 @@ completion.
 
 #### Scenario: Rerun a check whose output was altered
 
-- **WHEN** the saved output of a passing check was altered or removed and the Coordinator runs `integrate` on the same clean pin
+- **WHEN** the saved output of a current check, passed or failed, was altered or removed and the Coordinator runs `integrate` on the same clean pin
 - **THEN** the altered result stops counting, any review of it is withdrawn and integration runs that check again
 - **AND** the altered files, the original record and the other passing results stay as they are
 
@@ -379,14 +383,13 @@ completion.
 
 The Factory SHALL use the checkout's sole active run for `dispatch`,
 `integrate`, `repair`, `cancel`, `complete` and `resume`. The Factory SHALL retain generated run IDs,
-checkout ownership checks and evidence identity. Recovery and abandonment
-SHALL identify an invocation in the selected active run. Resume SHALL return the
+checkout ownership checks and evidence identity. Resume SHALL return the
 saved `framework_revision` and `role_settings` as top-level fields.
 
 #### Scenario: Recover the saved launch choices
 
 - **WHEN** a caller uses `resume` after the installation's local main or the role defaults change
-- **THEN** the response includes the run's recorded Factory revision and role settings with their sources, even when reporting a helper mismatch
+- **THEN** the response includes the run's recorded Factory revision and role settings with their sources, even when the running Factory cannot be used
 - **AND** inspection leaves the saved run unchanged
 
 #### Scenario: Work in a linked worktree
@@ -416,15 +419,15 @@ saved `framework_revision` and `role_settings` as top-level fields.
 
 ### Requirement: Change a run through separate commands
 
-The Coordinator SHALL use separate `integrate`, `repair` and `cancel` commands.
-Each SHALL enforce checkout locking and Coordinator identity, automatically
-record meaningful history and retain tracing and evidence safeguards. Before initial integration, any Builder capable of changing the
-candidate SHALL stop and its invocation SHALL settle. Only `cancel` SHALL
-accept a positional explanation and only `repair` an assignment file.
+The Coordinator SHALL use separate `integrate`, `repair`, `amend` and `cancel`
+commands. Each SHALL enforce checkout locking and Coordinator identity,
+record history and retain tracing and evidence safeguards. Any Builder capable
+of changing the candidate SHALL stop before initial integration. Only `cancel`
+SHALL accept a positional explanation.
 
 #### Scenario: Integrate and verify the current implementation
 
-- **WHEN** the Coordinator runs `integrate` on reviewed, committed work with no unresolved Builder invocation
+- **WHEN** the Coordinator runs `integrate` on reviewed, committed work with no running Builder
 - **THEN** Factory pins the clean candidate, enters verifying and executes the required checks
 - **AND** the reviewed work may have been produced directly by the Coordinator
 - **AND** the result identifies the candidate and check outcomes without committing files or automatically dispatching a Verifier
@@ -432,7 +435,7 @@ accept a positional explanation and only `repair` an assignment file.
 
 #### Scenario: Integrate after a failed Builder handoff
 
-- **GIVEN** the Builder has stopped and its terminal failure or abandonment is recorded
+- **GIVEN** the Builder has stopped without a usable report
 - **WHEN** the Coordinator reviews and commits the candidate and runs `integrate`
 - **THEN** the failed or missing Builder report does not prevent initial integration
 - **AND** the integration and handoff preserve the failure and its invocation reference
@@ -445,12 +448,12 @@ accept a positional explanation and only `repair` an assignment file.
 
 #### Scenario: Integration cannot proceed
 
-- **WHEN** a Builder can still affect the candidate, its invocation needs recovery or abandonment, the candidate is dirty, the saved agreement is altered or another required safeguard fails
+- **WHEN** a Builder is still running, the candidate is dirty, the saved agreement is altered or another required safeguard fails
 - **THEN** initial integration leaves the candidate unpinned, executes no required checks and identifies the blocker
 
 #### Scenario: Repair the same assignment
 
-- **WHEN** the Coordinator runs `repair` in an active run with no unfinished checks
+- **WHEN** the Coordinator runs `repair` in an active run with no running check
 - **THEN** the next attempt uses one repair and returns to building with the existing execution instructions, releasing the pin and invalidating previous verification
 - **AND** no earlier verification or failure is needed
 
@@ -458,7 +461,7 @@ accept a positional explanation and only `repair` an assignment file.
 
 - **WHEN** the candidate moved, a guide or check directory is missing or check output was altered, and the Coordinator runs `repair` or dispatches a Builder
 - **THEN** the command goes ahead and shows each problem, and the Builder's opening lists the ones that remain
-- **AND** an altered agreement, changed project configuration or changed Factory files still stop it
+- **AND** an altered agreement, a changed project identity or uncommitted Factory files still stop it
 - **AND** integration, a Verifier review and completion still need the drift resolved
 
 #### Scenario: Revise a Builder assignment
@@ -473,7 +476,7 @@ accept a positional explanation and only `repair` an assignment file.
 - **THEN** the run ends as cancelled without requiring a passing result, replaying a command or adopting current files
 - **AND** local history records the supplied explanation or a generated cancellation message when omitted
 - **AND** the explanation does not affect acceptance or enter tracing payloads
-- **AND** the Coordinator is responsible for accounting for any surviving workers first
+- **AND** a running check still stops the command, and the Coordinator is responsible for any surviving worker
 
 #### Scenario: Continue checkpointing progress
 
@@ -514,10 +517,10 @@ A registered report SHALL identify its producer by invocation ID.
 ### Requirement: Report the state of a run as facts
 
 The Factory SHALL report the phase, observed checkout, pinned candidate,
-mismatches, constraints, unresolved invocations, outstanding checks and
-repairs used and allowed. It SHALL NOT suggest a next step. The command
-result, the handoff and `resume` SHALL agree for the same state and
-observations. Inspection with `resume` SHALL leave the run record unchanged.
+amendments, configuration changes, Factory versions, mismatches, constraints,
+unresolved invocations, outstanding checks and repairs used and allowed. It
+SHALL NOT suggest a next step. The command result, the handoff and `resume`
+SHALL agree for the same state. `resume` SHALL leave the run record unchanged.
 
 #### Scenario: Read the state after a failed check
 
@@ -527,7 +530,7 @@ observations. Inspection with `resume` SHALL leave the run record unchanged.
 
 #### Scenario: Read the state with a worker outstanding
 
-- **WHEN** a Builder or Verifier invocation is running or awaits reconciliation, including after a takeover
+- **WHEN** a Builder or Verifier invocation is running or its outcome is not yet recorded, including after a takeover
 - **THEN** `resume` and the handoff identify the invocation and its observed outcome
 - **AND** completion does not rely on an earlier review while a newer one is pending
 
@@ -535,3 +538,51 @@ observations. Inspection with `resume` SHALL leave the run record unchanged.
 
 - **WHEN** a run completes or is cancelled
 - **THEN** its handoff shows the final phase and the preserved evidence
+
+#### Scenario: Read the state from any delivery command
+
+- **WHEN** the Coordinator runs `start`, `dispatch`, `integrate`, `repair` or `amend`
+- **THEN** the result includes the state of the run, which `dispatch` returns under `run`
+- **AND** it names a required check that has no current result as missing, without showing an earlier attempt's pass
+
+#### Scenario: Read a refusal
+
+- **WHEN** a command is refused and there is a way to resolve the refusal
+- **THEN** its error message MAY name it
+- **AND** saved state, the handoff and worker openings hold the problem alone
+
+#### Scenario: Another Coordinator inspects the run
+
+- **WHEN** a known different Coordinator runs `resume`
+- **THEN** the response alone adds that the run belongs to another Coordinator, and the shared handoff does not
+
+### Requirement: Amend the agreement within a run
+
+The Coordinator SHALL add an amendment with `amend FILE --approval TEXT`,
+quoting the user's approval. The Factory SHALL leave the original unchanged,
+protect the amendment by its hash and return the run to building. Earlier
+checks and reviews SHALL stop counting. An amendment SHALL use no repair.
+A worker SHALL have no command that changes the agreement and SHALL say in its
+report if it finds the agreement wrong.
+
+#### Scenario: Amend in the user's words
+
+- **WHEN** the user approves a change to the agreement and the Coordinator runs `amend` with their words
+- **THEN** the run continues in building without a pin, with its original, amendments and earlier evidence intact
+- **AND** later workers read the original with every amendment, and the Verifier judges the candidate against both
+- **AND** the run status, handoff and completion show each amendment beside the quoted words
+
+#### Scenario: Refuse an amendment without the user's words
+
+- **WHEN** the amendment is empty, the approval is missing or blank, or a known different Coordinator runs the command
+- **THEN** the Factory refuses it and the run stays as it was
+
+#### Scenario: An amendment changes on disk
+
+- **WHEN** a saved amendment is altered or missing
+- **THEN** delivery refuses to proceed and `resume` identifies it
+
+#### Scenario: Amend while a worker runs
+
+- **WHEN** a worker returns a report for the agreement as it stood before an amendment
+- **THEN** the report stays inspectable and does not count

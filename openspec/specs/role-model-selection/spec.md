@@ -23,7 +23,7 @@ apply the caller’s settings and carry the caller’s overrides into the run.
 
 - **WHEN** an evaluation driver supplies a Coordinator runtime, model and effort and explicit worker selections for an automated run
 - **THEN** the driver opens the Coordinator in the requested runtime and applies the requested model and effort through its launch controls
-- **AND** the Coordinator saves the caller's choices when starting the run and dispatch uses those saved choices for workers
+- **AND** the Coordinator saves the caller's choices when starting the run and dispatch uses those saved choices for workers unless the Coordinator names others
 
 #### Scenario: Start a Designer directly or dispatch the advisory Observer
 
@@ -38,15 +38,15 @@ apply the caller’s settings and carry the caller’s overrides into the run.
 
 #### Scenario: Dispatch a worker with the saved runtime
 
-- **WHEN** dispatch selects a worker saved with Codex or Claude Code
-- **THEN** the Factory starts the corresponding installed CLI with that worker's saved model and effort and a pinned opening for the exact invocation
+- **WHEN** dispatch selects a worker with Codex or Claude Code settings
+- **THEN** the Factory starts the corresponding installed CLI with that worker's requested model and effort and a pinned opening for the exact invocation
 - **AND** it preserves available identity and terminal outcome without holding the Coordinator write lock for the lifetime of the worker
 - **AND** it registers a validated return under the checkout lock for the originating run and attempt
 
 #### Scenario: Reject a launch that contradicts the saved role
 
-- **WHEN** the selected CLI is unavailable or cannot apply a saved launch setting
-- **THEN** Factory reports the launch failure with the role and saved selection and retains available diagnostics
+- **WHEN** the selected CLI is unavailable or cannot apply a requested launch setting
+- **THEN** Factory reports the launch failure with the role and requested selection and retains available diagnostics
 - **AND** dispatch starts neither a native Codex subagent nor a substitute runtime or model
 
 ### Requirement: Check the settings of an already-open Coordinator chat
@@ -76,7 +76,7 @@ or differing Coordinator settings alone SHALL NOT block the run.
 
 - **WHEN** a returning Coordinator records a different model or effort
 - **THEN** the difference alone does not prevent reporting, integration or completion with otherwise valid evidence
-- **AND** a mismatch on a worker still blocks that worker's result
+- **AND** a mismatch on a worker is shown and does not block that worker's result
 
 #### Scenario: Compare controlled deliveries
 
@@ -88,7 +88,8 @@ or differing Coordinator settings alone SHALL NOT block the run.
 The Coordinator SHALL save the resolved run settings and their sources.
 Fresh launches for the same run SHALL use the saved runtime, model ID and
 effort. Observations from an existing interactive Coordinator chat do not
-change the saved launch choices. Changing one of these selections SHALL require a new run.
+change the saved launch choices. A dispatch MAY name
+other settings for one worker turn and SHALL leave the saved ones unchanged.
 
 #### Scenario: Defaults change before a repair
 
@@ -96,12 +97,19 @@ change the saved launch choices. Changing one of these selections SHALL require 
 - **THEN** both launches use their respective saved run selections
 - **AND** a subsequent new run resolves its choices using the current defaults
 
+#### Scenario: Choose other settings for one dispatch
+
+- **WHEN** the Coordinator runs `dispatch` with `--model`, `--effort` or `--runtime`
+- **THEN** the worker launches with those settings and the saved settings for the rest
+- **AND** another runtime also needs `--model` and `--effort`, and an invalid choice is refused before launch
+- **AND** the invocation records what was requested, and the next dispatch without these options uses the saved settings
+
 ### Requirement: Make launch failures and observations visible
 
 The Factory SHALL record requested and automatically observed settings separately.
 Dispatch requires no manual settings or failure registration. Missing observations
-stay unknown. A runtime-reported mismatch for a worker SHALL block that worker's
-result. If a launch cannot apply a setting, report the role, setting and failure.
+stay unknown. A mismatch reported by the runtime SHALL be shown and SHALL NOT
+block the worker's result. If a launch cannot apply a setting, report the role, setting and failure.
 Before a Designer chat opens, include its requested settings in the launch
 instructions and use host evidence for observations.
 
@@ -112,10 +120,9 @@ instructions and use host evidence for observations.
 
 #### Scenario: A saved model becomes unavailable before a repair
 
-- **WHEN** the runtime refuses a saved Builder model on a repair attempt and the operator chooses a different model
-- **THEN** the Coordinator accounts for any surviving workers and cancels the old run, preserving its settings and evidence
-- **AND** the new run uses the replacement model and records the old run ID and reason for replacement in its saved assignment
-- **AND** the replacement uses the existing per-run repair rules, including the user scope decision if the old run's budget was exhausted
+- **WHEN** the runtime refuses a saved Builder model on a repair attempt and the Coordinator chooses a different model
+- **THEN** the Coordinator dispatches the Builder with that model in the same run
+- **AND** the run keeps its saved settings, evidence and repair count
 
 #### Scenario: The runtime reports the selected settings
 
@@ -125,12 +132,18 @@ instructions and use host evidence for observations.
 #### Scenario: The runtime reports a different model or effort
 
 - **WHEN** the Verifier is launched with `claude-opus-5-5` at `high` and runtime evidence identifies a different model or effort
-- **THEN** the session record shows the requested and observed values and the Verifier result is blocked
+- **THEN** the dispatch result, session record and handoff show the requested and observed values
+- **AND** an otherwise valid verdict counts
 
 #### Scenario: The runtime omits the effective effort
 
 - **WHEN** the runtime reports a model identity but no effort for a session with explicit settings
 - **THEN** the session record includes the selected runtime, requested model and effort, reported model and unknown observed effort
+
+#### Scenario: Show the Verifier at completion
+
+- **WHEN** a run completes
+- **THEN** the result shows the requested and observed settings of the Verifier whose review it relies on, with any difference between them
 
 ### Requirement: Resolve Explorer independently of a delivery run
 
@@ -183,18 +196,6 @@ For fresh role resolution and new runs, the Factory SHALL honour an installation
 
 - **WHEN** the policy is invalid or ambiguous, local main is unavailable under latest, or the executing helper differs from the selected commit
 - **THEN** the helper explains the failure without silently substituting a different revision
-
-### Requirement: Preserve the Factory revision throughout delivery
-
-A saved run SHALL keep its recorded Factory revision for subsequent launches within that run, resume, integration, verification and completion. Existing checks on helper identity and changes to project inputs SHALL remain effective.
-
-#### Scenario: Update the installation with a run in progress
-
-- **GIVEN** a run started at Factory revision B
-- **WHEN** local main advances to C or the operator changes the installation policy
-- **THEN** the run continues against B using a matching helper and its saved settings
-- **AND** integrating a project change does not switch the run to C or back to an older project pin
-- **AND** existing runs created before the policy was introduced retain their recorded revision
 
 ### Requirement: Read user role defaults from the home directory
 
@@ -300,8 +301,8 @@ the saved choices without rereading the caller file.
 ### Requirement: Continue a Verifier conversation within one run
 
 Factory SHALL start delivery verification separately from the Builder and
-normally continue the Verifier conversation within the run using the saved
-settings. It SHALL distinguish conversation identity from each review and
+normally continue the Verifier conversation within the run when the requested
+settings are the same. It SHALL distinguish conversation identity from each review and
 require a new verdict for the current context. Reuse SHALL add no public CLI
 options or configuration settings. A newer pending Verifier invocation for
 the current integration SHALL make the earlier pass ineligible.
@@ -323,25 +324,25 @@ the current integration SHALL make the earlier pass ineligible.
 #### Scenario: Handle an unavailable or unreliable conversation
 
 - **WHEN** no usable conversation can be resumed, its context is exhausted or unreliable, or the Coordinator requests a fresh reviewer
-- **THEN** Factory uses saved settings and the latest accepted inputs, outstanding findings and evidence for the fresh review
+- **THEN** Factory uses the requested settings and the latest accepted inputs, outstanding findings and evidence for the fresh review
 - **AND** a fresh Verifier receives the initial review opening, including when a resume refusal triggered the fresh launch
 - **AND** automatic fallback after a resume refusal requires a definite pre-start refusal for the addressed conversation
-- **AND** uncertainty about a previous turn requires reconciliation, and failure evidence and settings safeguards remain in force
+- **AND** a previous turn that may still be running prevents a new one, and failure evidence stays on record
 
 #### Scenario: Request another review of an unchanged candidate
 
 - **GIVEN** an eligible pass for the current candidate and captured checks
 - **WHEN** the Coordinator starts a newer review against those same inputs
 - **THEN** completion cannot use the earlier pass while the newer review is pending
-- **AND** an invalid return or abandonment cannot restore that earlier approval
+- **AND** an invalid or lost return cannot restore that earlier approval
 - **AND** completion requires an eligible pass for the current review
 
 #### Scenario: Take over with a newer review still pending
 
 - **GIVEN** an earlier pass is ineligible because a newer review is pending for the same candidate and check executions
 - **WHEN** a different Coordinator runs `resume --takeover` for the active run
-- **THEN** takeover changes the Coordinator identity and leaves the newer invocation pending until it is reconciled
-- **AND** the newer review registers when its worker returns or the current Coordinator recovers it
+- **THEN** takeover changes the Coordinator identity and leaves the newer invocation pending until its outcome is recorded
+- **AND** the newer review registers when its worker returns, or with the next command if its launcher could not record it
 - **AND** completion still refuses to use the earlier pass
 
 #### Scenario: Keep separate runs and roles independent
@@ -367,59 +368,14 @@ conversation reuse. Reuse SHALL introduce no public CLI option or setting.
 #### Scenario: Choose a fresh Builder
 
 - **WHEN** continuation is unavailable or the Coordinator requests a replacement
-- **THEN** a fresh Builder can take the current assignment with saved settings after outstanding workers are accounted for
+- **THEN** a fresh Builder can take the current assignment once no other Builder is running
 - **AND** automatic fallback requires a definite pre-start refusal of the requested continuation
 
 #### Scenario: Keep the provenance of continued work
 
 - **WHEN** a Builder continues after a prior assignment, attempt or invocation
 - **THEN** an earlier report cannot count as the return of the current invocation
-- **AND** delayed or ambiguous returns cannot supersede the current attempt and recovery cannot duplicate a registration
-
-### Requirement: Recover or abandon an exact worker invocation
-
-Factory SHALL recover a trustworthy terminal outcome or abandon a stopped
-invocation without one using `dispatch --recover ID` or `dispatch --abandon ID`.
-Both SHALL enforce checkout, active run and Coordinator ownership safeguards
-and launch no worker. Ordinary `resume` SHALL expose unresolved invocation
-identity and known outcome without settling the invocation. A Coordinator
-takeover SHALL NOT make a worker's report stale.
-
-#### Scenario: Recover a finished capture after interrupted registration
-
-- **WHEN** registration was interrupted after a successful terminal capture and the original report still qualifies
-- **THEN** recovery validates the recorded worker outcome, report integrity and current registration context and registers the existing report in place
-- **AND** repeating recovery returns the original report identity without changing a later decision
-
-#### Scenario: Take over while a worker runs
-
-- **WHEN** a different Coordinator takes over the run before a worker returns
-- **THEN** the dispatch that launched the worker still records its return, and a qualifying report counts
-- **AND** only the current Coordinator can recover or abandon an invocation whose return was not recorded
-
-#### Scenario: Recover from incomplete or altered evidence
-
-- **WHEN** a trustworthy terminal capture exists but execution failed, the report is missing, invalid or altered, or registration became stale before it completed
-- **THEN** the current Coordinator can recover the invocation as a settled failure, with its available artifacts, recorded hash when present and the reason no report qualified
-- **AND** repeating recovery returns the recorded outcome without granting approval, duplicating history or changing a newer decision
-
-#### Scenario: Recovery cannot establish a terminal outcome
-
-- **WHEN** a reserved invocation lacks a trustworthy terminal outcome, even if a report file exists
-- **THEN** recovery leaves the invocation unresolved and identifies whether to wait or confirm the worker has stopped before abandonment
-
-#### Scenario: Abandon a stopped invocation with no recoverable outcome
-
-- **GIVEN** the Coordinator has confirmed the worker stopped and accounted for its effects
-- **WHEN** the Coordinator abandons the unresolved invocation whose terminal outcome cannot be recovered
-- **THEN** the Factory records the abandonment, preserves any available report file and capture, and settles that invocation without granting approval
-- **AND** a delayed result cannot register for the abandoned invocation or restore an earlier Verifier approval
-
-#### Scenario: Refuse an unsafe reconciliation
-
-- **WHEN** the ID belongs to a different run, the caller has been displaced, or abandonment targets a known live worker or an invocation with a trustworthy terminal outcome
-- **THEN** the Factory refuses the operation and identifies the applicable recovery or inspection step
-- **AND** ordinary dispatch cannot replay a turn whose outcome is still unresolved
+- **AND** delayed or ambiguous returns cannot supersede the current attempt and a later command cannot register a return twice
 
 ### Requirement: Use the Claude subscription for every Claude Code session
 
@@ -463,6 +419,11 @@ before the Factory checks its own files.
 
 - **WHEN** `PYTHONPATH` names a folder with a different `neumann_factory` package
 - **THEN** the command loads the package beside it
+
+#### Scenario: A planted module stands beside a module of the package
+
+- **WHEN** the package folder holds a folder or compiled module with the name of one of its own modules, such as `role/` beside `role.py`
+- **THEN** every command refuses and names it before any of its code runs
 
 ### Requirement: Resolve launch settings for each Factory role
 
@@ -574,54 +535,6 @@ preserve requested settings separately.
 - **THEN** the helper records only unambiguous valid identity data without asking the caller for missing information
 - **AND** it does not copy requested model or effort into the observed fields
 
-### Requirement: Launch named Factory roles
-
-A launching `dispatch [--role ROLE] [--brief FILE]` SHALL accept only Builder,
-Verifier and the in-run advisory Observer. It SHALL use the saved role
-settings, pinned role instructions, original agreement, current assignment and
-applicable review and check references. It SHALL automatically obtain available
-Coordinator context and preserve distinct invocation and conversation identities.
-Each conversation SHALL have at most one unresolved turn.
-
-#### Scenario: Select a default or explicit role
-
-- **WHEN** the Coordinator omits the role during building or verifying
-- **THEN** Factory selects Builder or Verifier respectively
-- **AND** an explicit Builder or Verifier role requests a fresh conversation, and an explicit Observer role starts a fresh advisory investigation
-
-#### Scenario: Request a review while a check fails
-
-- **WHEN** the Coordinator dispatches a Verifier during verification with a failed or missing required check
-- **THEN** the Verifier starts and its opening shows the latest result of each required check
-- **AND** no verdict permits completion until every required check passes and a current review covers those results
-
-#### Scenario: Refuse conflicting launch inputs
-
-- **WHEN** a caller requests a non-worker role or mixes `dispatch --recover ID` or `dispatch --abandon ID` with launch options or each other
-- **THEN** the CLI refuses before launching, creating a capture or mutating state
-
-#### Scenario: Use the current dispatch context
-
-- **WHEN** a different Coordinator thread dispatches a worker after resumption
-- **THEN** dispatch uses the current unambiguous thread and available turn for correlation
-- **AND** a missing thread neither blocks a valid launch nor causes an earlier thread to be attributed to it
-
-#### Scenario: Continue an identifiable conversation
-
-- **WHEN** Factory considers continuing a worker conversation
-- **THEN** it continues only if the session identity is known and the latest invocation started and has a trustworthy, recorded terminal outcome suitable for continuation
-
-#### Scenario: A conversation has an outstanding or abandoned turn
-
-- **WHEN** a dispatch would continue a conversation whose latest invocation is unresolved or abandoned
-- **THEN** Factory does not send another turn to that conversation or select an older invocation as the continuation point
-- **AND** it identifies the applicable reconciliation or fresh launch path
-
-#### Scenario: A resumed conversation is definitely unavailable
-
-- **WHEN** the CLI definitively refuses the addressed conversation before starting the requested turn
-- **THEN** Factory retains the refusal under the original invocation and starts fresh with the saved settings, a distinct invocation ID, a rebuilt opening and a new report path
-
 ### Requirement: Look up settings for one role or all roles
 
 The Factory SHALL support `roles [ROLE] [--overrides FILE]` as a read-only
@@ -670,7 +583,7 @@ attempt. Reports SHALL remain claims, separate from captured checks.
 
 #### Scenario: Protect against stale and ambiguous returns
 
-- **WHEN** launch or execution fails, the report is missing, a Verifier or Observer report is invalid, the return is ambiguous, observed settings disagree, or the invocation context is stale
+- **WHEN** launch or execution fails, the report is missing, a Verifier or Observer report is invalid, the return is ambiguous, or the invocation context is stale
 - **THEN** available report bytes and diagnostics remain inspectable against the original invocation and Factory records the failure where ownership permits
 - **AND** the result cannot grant approval or attach a report to another invocation
 - **AND** stdout, a chat verdict and manually supplied bytes cannot substitute for the invocation's report file
@@ -678,7 +591,7 @@ attempt. Reports SHALL remain claims, separate from captured checks.
 #### Scenario: Review the integrated evidence
 
 - **WHEN** Factory dispatches a delivery Verifier against an integrated candidate
-- **THEN** its pinned opening identifies the applicable agreement, candidate and latest required check executions, with their outcomes and output paths
+- **THEN** its pinned opening identifies the applicable agreement with its amendments, configuration changes, candidate and latest required check executions, with their outcomes and output paths
 - **AND** only a current Verifier verdict on the review context that the Factory saved at dispatch is eligible for approval
 
 #### Scenario: Completion rechecks an in-place report
@@ -692,3 +605,116 @@ attempt. Reports SHALL remain claims, separate from captured checks.
 - **WHEN** a worker's turn has ended in an identifiable, reusable conversation and its report was malformed or missing
 - **THEN** a correction can continue the conversation with a new invocation and report path
 - **AND** earlier report files and their failed outcomes are preserved
+
+#### Scenario: Review work committed before the run started
+
+- **WHEN** the feature branch had commits before `start` and Factory supplies `review.diff`
+- **THEN** the diff covers every change since the branch left local `main`, up to the reviewed candidate
+- **AND** it starts at the run's starting commit when the work is on `main` itself or shares no history with a local `main`
+
+### Requirement: Launch a worker role
+
+`dispatch` SHALL launch only Builder, Verifier and the in-run advisory Observer.
+It SHALL accept a role, a brief and the settings of this turn. It SHALL supply
+the pinned role instructions, agreement with its amendments, current assignment
+and applicable review and check references. It SHALL record the available
+Coordinator context and keep invocation and conversation identities distinct.
+Each conversation SHALL have at most one unresolved turn.
+
+#### Scenario: Select a default or explicit role
+
+- **WHEN** the Coordinator omits the role during building or verifying
+- **THEN** Factory selects Builder or Verifier respectively
+- **AND** an explicit Builder or Verifier role requests a fresh conversation, and an explicit Observer role starts a fresh advisory investigation
+
+#### Scenario: Request a review while a check fails
+
+- **WHEN** the Coordinator dispatches a Verifier during verification with a failed or missing required check
+- **THEN** the Verifier starts and its opening shows the latest result of each required check
+- **AND** no verdict permits completion until every required check passes and a current review covers those results
+
+#### Scenario: Refuse conflicting launch inputs
+
+- **WHEN** a caller requests a non-worker role or names an invalid model or effort
+- **THEN** the CLI refuses before launching, creating a capture or mutating state
+
+#### Scenario: Use the current dispatch context
+
+- **WHEN** a different Coordinator thread dispatches a worker after resumption
+- **THEN** dispatch uses the current unambiguous thread and available turn for correlation
+- **AND** a missing thread neither blocks a valid launch nor causes an earlier thread to be attributed to it
+
+#### Scenario: Continue an identifiable conversation
+
+- **WHEN** Factory considers continuing a worker conversation
+- **THEN** it continues only if the session identity is known and the latest invocation used the same requested settings and has a trustworthy, recorded terminal outcome suitable for continuation
+
+#### Scenario: A conversation has an outstanding or lost turn
+
+- **WHEN** the latest invocation of a conversation is still running or was lost
+- **THEN** Factory sends no other turn to that conversation and selects no older invocation as the continuation point
+- **AND** a dispatch after a lost turn starts a fresh conversation
+
+#### Scenario: A resumed conversation is definitely unavailable
+
+- **WHEN** the CLI definitively refuses the addressed conversation before starting the requested turn
+- **THEN** Factory retains the refusal under the original invocation and starts fresh with the same requested settings, a distinct invocation ID, a rebuilt opening and a new report path
+
+### Requirement: Record a worker outcome that its launcher could not
+
+The next delivery command SHALL record the outcome of a worker that ended
+without its launcher recording it. The Factory SHALL determine from its own
+lock and capture if the worker still runs, finished or stopped, and SHALL ask
+for no confirmation. It SHALL launch no worker for this. Ordinary `resume`
+SHALL show the invocation and its outcome without recording it. A Coordinator
+takeover SHALL NOT make a worker's report stale.
+
+#### Scenario: The worker finished
+
+- **WHEN** a worker finished but its launcher could not record the return, and the Coordinator runs the next dispatch, integration, repair, amendment or completion
+- **THEN** that command first validates the saved capture and report and registers the report, or records why it does not count
+- **AND** a report that is missing, invalid, altered or stale is recorded as a failure with its available artifacts
+- **AND** each return is recorded once and cannot change a newer decision
+
+#### Scenario: The worker stopped without a result
+
+- **WHEN** an invocation's process has ended and left no trustworthy outcome, even if a report file exists
+- **THEN** the next of these commands records the invocation as lost and keeps its files
+- **AND** a delayed result cannot register for it or restore an earlier Verifier approval
+
+#### Scenario: The worker still runs
+
+- **WHEN** the worker of an unrecorded invocation is still running
+- **THEN** the Factory keeps the invocation and starts no second turn in that conversation and no second Builder
+- **AND** initial integration refuses while it is a Builder, and completion does not rely on a review that a running Verifier replaces
+
+#### Scenario: Take over while a worker runs
+
+- **WHEN** a different Coordinator takes over the run before a worker returns
+- **THEN** the dispatch that launched the worker still records its return, and a qualifying report counts
+- **AND** a displaced Coordinator cannot record outcomes with a later command
+
+### Requirement: Record each Factory version a run uses
+
+A saved run SHALL keep the Factory revision and role instructions it started
+with. Any committed Factory version MAY continue it, and the run SHALL record
+each version that changes it. A Factory with uncommitted changes to its own
+files SHALL refuse to change a run other than by cancelling it.
+
+#### Scenario: Update the installation with a run in progress
+
+- **GIVEN** a run started at Factory revision B
+- **WHEN** local main advances to C or the operator changes the installation policy
+- **THEN** the installation at C continues the run with its saved settings and role instructions
+- **AND** the run status and handoff list B and C, and inspecting the run alone records nothing
+
+#### Scenario: The Factory has uncommitted changes
+
+- **WHEN** the executable or a module of the running Factory differs from its own commit
+- **THEN** delivery commands refuse and name the changed files, and `resume` shows the problem
+- **AND** the Coordinator can still cancel the run
+
+#### Scenario: The Factory is not a Git checkout
+
+- **WHEN** a copy of the Factory outside Git runs a delivery command
+- **THEN** it can continue only a run that started with the same Factory files

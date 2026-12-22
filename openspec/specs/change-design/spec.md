@@ -280,7 +280,7 @@ The interactive role SHALL keep compatible additions for a follow-up. It
 SHALL promptly direct a hold or invalidating correction to the current
 Coordinator. Only the Coordinator SHALL change the handed-off worktree or
 operate its run. A revised agreement SHALL follow the existing rules for a
-new original assignment, linked run and fresh evidence. A revised scope
+an amendment in the user's words and fresh evidence. A revised scope
 requires its own recap and go.
 
 #### Scenario: A later idea can wait
