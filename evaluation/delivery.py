@@ -156,9 +156,10 @@ def factory_case_exclusion(case, repo, commits):
 def run_sections(repo, commit):
     """Read the sections of the run record that the pinned Factory declares, without executing its code."""
     try:
-        source = git(repo, "show", commit + ":neumann_factory/run.py").decode()
-        return ast.literal_eval(re.search(r"^SECTIONS = (.+)$", source, re.MULTILINE)[1])
-    except (EvaluationError, TypeError, ValueError, SyntaxError):
+        module = ast.parse(git(repo, "show", commit + ":neumann_factory/run.py"))
+        return next((ast.literal_eval(node.value) for node in module.body if isinstance(node, ast.Assign)
+                     and [ast.unparse(target) for target in node.targets] == ["SECTIONS"]), None)
+    except (EvaluationError, ValueError, SyntaxError):
         return None
 
 

@@ -42,6 +42,18 @@ class SupportedRevisionTests(unittest.TestCase):
                     resolve(commit)
 
 
+    def test_only_a_module_level_declaration_counts(self):
+        cases = ((b'SECTIONS  = {\n    "run",\n    "evidence",  # checks\n    "sessions",\n}\n', True),
+                 (b'"""\n' + RUN_RECORDS + b'"""\n', False),
+                 (b'def example():\n    ' + RUN_RECORDS, False),
+                 (b'SECTIONS = {"run", "evidence"}\n', False),
+                 (b'SECTIONS = set(["run", "evidence", "sessions"])\n', False),
+                 (b'SECTIONS = {\n', False))
+        for source, supported in cases:
+            with self.subTest(source=source), patch.object(delivery, "git", return_value=source):
+                self.assertEqual(delivery.run_sections(Path(), "pin") == {"run", "evidence", "sessions"}, supported)
+
+
 class DeliveryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="delivery-test-")
