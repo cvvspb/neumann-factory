@@ -6,49 +6,6 @@ Resolve and apply a runtime, concrete model ID and reasoning effort for each Fac
 
 ## Requirements
 
-### Requirement: Apply settings before a fresh session starts
-
-The Factory SHALL open fresh sessions in the selected runtime with the
-requested model and effort. The settings SHALL be available before opening
-a Designer or Coordinator chat. For manual launch, identify the role and
-settings in the opening instructions. An automated Coordinator launch SHALL
-apply the caller’s settings and carry the caller’s overrides into the run.
-
-#### Scenario: Open a Coordinator after design acceptance
-
-- **WHEN** the user opens a fresh Coordinator from an accepted design handoff with an explicit Coordinator selection
-- **THEN** the choice is applied at peer-chat launch or provided to the user for manual selection before the chat starts
-
-#### Scenario: The evaluation driver launches a Coordinator
-
-- **WHEN** an evaluation driver supplies a Coordinator runtime, model and effort and explicit worker selections for an automated run
-- **THEN** the driver opens the Coordinator in the requested runtime and applies the requested model and effort through its launch controls
-- **AND** the Coordinator saves the caller's choices when starting the run and dispatch uses those saved choices for workers unless the Coordinator names others
-
-#### Scenario: Start a Designer directly or dispatch the advisory Observer
-
-- **WHEN** the operator opens a Designer directly or dispatches an advisory Observer with an explicit role selection
-- **THEN** the launch uses that role's choice, with manual selection instructions where required for the Designer chat
-
-#### Scenario: A Codex Coordinator launches the shipped Claude Verifier
-
-- **WHEN** the Codex Coordinator dispatches a Verifier saved with Claude Code
-- **THEN** Factory starts the installed Claude Code CLI with the Verifier's saved settings and pinned opening
-- **AND** the invocation captures a worker conversation identity distinct from the Coordinator
-
-#### Scenario: Dispatch a worker with the saved runtime
-
-- **WHEN** dispatch selects a worker with Codex or Claude Code settings
-- **THEN** the Factory starts the corresponding installed CLI with that worker's requested model and effort and a pinned opening for the exact invocation
-- **AND** it preserves available identity and terminal outcome without holding the Coordinator write lock for the lifetime of the worker
-- **AND** it registers a validated return under the checkout lock for the originating run and attempt
-
-#### Scenario: Reject a launch that contradicts the saved role
-
-- **WHEN** the selected CLI is unavailable or cannot apply a requested launch setting
-- **THEN** Factory reports the launch failure with the role and requested selection and retains available diagnostics
-- **AND** dispatch starts neither a native Codex subagent nor a substitute runtime or model
-
 ### Requirement: Check the settings of an already-open Coordinator chat
 
 An interactive Coordinator SHALL be able to start or resume a run in an
@@ -245,7 +202,7 @@ settings, caller overrides or automatic approval bypasses.
 
 - **WHEN** a Verifier investigates the candidate
 - **THEN** it may use available tools for independent diagnostics while its instructions require preserving the candidate, acceptance criteria, shared run state and evidence
-- **AND** the existing review context remains available to Verifier and Observer
+- **AND** the existing review context remains available to the Verifier
 - **AND** diagnostics do not replace captured checks or grant permission to repair the candidate
 
 #### Scenario: A runtime refuses access
@@ -579,11 +536,11 @@ attempt. Reports SHALL remain claims, separate from captured checks.
 - **WHEN** the expected worker finishes successfully and leaves a report for its reserved invocation
 - **THEN** Factory registers the bytes once at their assigned path without Coordinator transcription or file import
 - **AND** registration checks the originating context, available producer identity and observations
-- **AND** recording a Builder return does not integrate work, and an advisory Observer return grants no delivery approval
+- **AND** recording a Builder return does not integrate work
 
 #### Scenario: Protect against stale and ambiguous returns
 
-- **WHEN** launch or execution fails, the report is missing, a Verifier or Observer report is invalid, the return is ambiguous, or the invocation context is stale
+- **WHEN** launch or execution fails, the report is missing, a Verifier report is invalid, the return is ambiguous, or the invocation context is stale
 - **THEN** available report bytes and diagnostics remain inspectable against the original invocation and Factory records the failure where ownership permits
 - **AND** the result cannot grant approval or attach a report to another invocation
 - **AND** stdout, a chat verdict and manually supplied bytes cannot substitute for the invocation's report file
@@ -614,7 +571,7 @@ attempt. Reports SHALL remain claims, separate from captured checks.
 
 ### Requirement: Launch a worker role
 
-`dispatch` SHALL launch only Builder, Verifier and the in-run advisory Observer.
+`dispatch` SHALL launch only Builder and Verifier.
 It SHALL accept a role, a brief and the settings of this turn. It SHALL supply
 the pinned role instructions, agreement with its amendments, current assignment
 and applicable review and check references. It SHALL record the available
@@ -625,7 +582,7 @@ Each conversation SHALL have at most one unresolved turn.
 
 - **WHEN** the Coordinator omits the role during building or verifying
 - **THEN** Factory selects Builder or Verifier respectively
-- **AND** an explicit Builder or Verifier role requests a fresh conversation, and an explicit Observer role starts a fresh advisory investigation
+- **AND** an explicit Builder or Verifier role requests a fresh conversation
 
 #### Scenario: Request a review while a check fails
 
@@ -718,3 +675,46 @@ files SHALL refuse to change a run other than by cancelling it.
 
 - **WHEN** a copy of the Factory outside Git runs a delivery command
 - **THEN** it can continue only a run that started with the same Factory files
+
+### Requirement: Apply role settings before opening a session
+
+The Factory SHALL open fresh sessions in the selected runtime with the
+requested model and effort. The settings SHALL be available before opening
+a Designer or Coordinator chat. For manual launch, identify the role and
+settings in the opening instructions. An automated Coordinator launch SHALL
+apply the caller’s settings and carry the caller’s overrides into the run.
+
+#### Scenario: Open a Coordinator after design acceptance
+
+- **WHEN** the user opens a fresh Coordinator from an accepted design handoff with an explicit Coordinator selection
+- **THEN** the choice is applied at peer-chat launch or provided to the user for manual selection before the chat starts
+
+#### Scenario: The evaluation driver launches a Coordinator
+
+- **WHEN** an evaluation driver supplies a Coordinator runtime, model and effort and explicit worker selections for an automated run
+- **THEN** the driver opens the Coordinator in the requested runtime and applies the requested model and effort through its launch controls
+- **AND** the Coordinator saves the caller's choices when starting the run and dispatch uses those saved choices for workers unless the Coordinator names others
+
+#### Scenario: Start a Designer directly
+
+- **WHEN** the operator opens a Designer directly with an explicit role selection
+- **THEN** the launch uses that choice, with manual selection instructions where the chat requires them
+
+#### Scenario: A Codex Coordinator launches the shipped Claude Verifier
+
+- **WHEN** the Codex Coordinator dispatches a Verifier saved with Claude Code
+- **THEN** Factory starts the installed Claude Code CLI with the Verifier's saved settings and pinned opening
+- **AND** the invocation captures a worker conversation identity distinct from the Coordinator
+
+#### Scenario: Dispatch a worker with the saved runtime
+
+- **WHEN** dispatch selects a worker with Codex or Claude Code settings
+- **THEN** the Factory starts the corresponding installed CLI with that worker's requested model and effort and a pinned opening for the exact invocation
+- **AND** it preserves available identity and terminal outcome without holding the Coordinator write lock for the lifetime of the worker
+- **AND** it registers a validated return under the checkout lock for the originating run and attempt
+
+#### Scenario: Reject a launch that contradicts the saved role
+
+- **WHEN** the selected CLI is unavailable or cannot apply a requested launch setting
+- **THEN** Factory reports the launch failure with the role and requested selection and retains available diagnostics
+- **AND** dispatch starts neither a native Codex subagent nor a substitute runtime or model

@@ -149,6 +149,12 @@ insufficient evidence.
 - **THEN** its outcome cannot establish success or failure of the improvement
 - **AND** a later walkthrough using the fix can be checked for a working entry-point link and a repeated request for directions without automatically changing policy or starting another delivery
 
+#### Scenario: The Coordinator reports a landing
+
+- **WHEN** the Coordinator that owns a handoff reports its landing with a commit
+- **THEN** the Factory saves the commit and whether local `main` contains it, without judging checks, patches or run phase
+- **AND** the suggestion counts as landed only if `main` contains the commit, and the Coordinator can report again later
+
 ### Requirement: Disclose the Factory review in an actionable suggestion
 
 An actionable Observer notice SHALL use the Factory's Verifier selection.
