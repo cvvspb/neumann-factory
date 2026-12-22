@@ -128,6 +128,8 @@ def _validate_state(root, directory, state):
     integration = state["integration"]
     valid(isinstance(integration, dict) and type(integration.get("number")) is int
           and isinstance(integration.get("commit"), str), "integration")
+    valid(integration["number"] >= (1 if candidate else 0), f"integration: impossible number {integration['number']}")
+    valid(not candidate or integration["commit"] == candidate["commit"], "integration: commit differs from the candidate")
     assignments = state.get("assignments")
     valid(isinstance(assignments, list) and assignments
           and all(isinstance(item, dict) and all(type(item.get(key)) is int for key in ("id", "attempt"))
@@ -319,8 +321,9 @@ class Run:
             run_id=state["run_id"], project_id=state["project_id"], checkout_root=state["checkout_root"],
             created_at=state["created_at"], framework_revision=state["framework_revision"],
             starting_commit=state["starting_commit"], role_settings=state["role_settings"])
-        self.evidence = Evidence.load(directory, evidence, self.facts)
-        self.sessions = Sessions.load(directory, sessions, self.facts)
+        integration = state["integration"]["number"]
+        self.evidence = Evidence.load(directory, evidence, self.facts, integration)
+        self.sessions = Sessions.load(directory, sessions, self.facts, integration)
         self._saved_blocker_count = 0
 
     @classmethod

@@ -76,8 +76,8 @@ class Evidence:
         self._checks = record["checks"]
 
     @classmethod
-    def load(cls, directory, record, facts):
-        """Validate a saved section, or start an empty one from None."""
+    def load(cls, directory, record, facts, integration):
+        """Validate a saved section, or start an empty one from None. No check can follow the last `integration`."""
         if record is None:
             record = {"checks": []}
         require_record(isinstance(record, dict), directory, "evidence")
@@ -89,6 +89,8 @@ class Evidence:
             require_record(_valid_check_status(check), directory, f"checks: invalid saved status for {check['id']}")
             require_record(_valid_check_observation(check.get("before")), directory,
                            f"checks: invalid saved before observation for {check['id']}")
+            require_record(check["integration"] <= integration, directory,
+                           f"integration: number {integration} is lower than that of check {check['id']}")
         return cls(directory, record, facts)
 
     def to_record(self):
@@ -155,7 +157,7 @@ class Evidence:
             unsuccessful=tuple(
                 {**{key: item.get(key) for key in ("id", "check_id", "outcome", "timeout_seconds")},
                  "output_paths": item.get("output_paths", []), "problem": item.get("error") or item.get("ineligible_reason")}
-                for item in self._checks if item["outcome"] != "passed" or "ineligible_reason" in item),
+                for item in self._checks if "ineligible_reason" in item or _find_capture_problems(item)),
             altered_outputs=tuple("Check output altered or missing: " + output["path"] for check in latest.values()
                                   for output in check["outputs"] if not intact(self._directory, output)),
             altered_report=(("Verifier report altered or missing: " + review["report"]["path"],) if report_altered else ()),
@@ -182,7 +184,9 @@ class Evidence:
         """Say why a current result cannot support completion, or return None."""
         if check["outcome"] != "passed" or "ineligible_reason" in check:
             return "Required evidence is failed, unfinished or ineligible: " + check["id"]
-        if not _all_outputs_recorded(check) or not all(intact(self._directory, item) for item in check["outputs"]):
+        if problems := _find_capture_problems(check):
+            return f"The record of check {check['id']} contradicts its pass. " + " ".join(problems)
+        if not all(intact(self._directory, item) for item in check["outputs"]):
             return "Check output hash mismatch: " + check["id"]
         return None
 
@@ -220,8 +224,14 @@ class Evidence:
         return rows + ["- " + name + ": missing" for name in required if name not in latest]
 
 
-def _all_outputs_recorded(record):
-    return len(record["outputs"]) == len(OUTPUT_NAMES)
+def _find_capture_problems(check):
+    """Say what in a check's own record keeps it from showing a pass on an unchanged clean checkout."""
+    return [reason for holds, reason in (
+        (check["outcome"] == "passed", f"The check outcome is {check['outcome']}."),
+        (len(check["outputs"]) == len(OUTPUT_NAMES), "The check output was not captured in full."),
+        (not check["before"]["status"], "The checkout had uncommitted changes before the check."),
+        (check.get("after") == check["before"], "The checkout after the check is missing or differs from the one before."),
+    ) if not holds]
 
 
 def _describe_result(check, eligible):
@@ -283,14 +293,7 @@ def _record_result(root, run, record, definition, verify_checkout):
         record["after"] = read_candidate(root)
         verify_checkout(record["after"])
         require_check_directory(root, definition)
-        reasons = [reason for holds, reason in (
-            (record["outcome"] == "passed", f"The check outcome is {record['outcome']}."),
-            (_all_outputs_recorded(record), "The check output was not captured in full."),
-            (not record["before"]["status"], "The checkout had uncommitted changes before the check."),
-            (not record["after"]["status"], "The checkout had uncommitted changes after the check."),
-            (record["before"] == record["after"], "The checkout changed while the check ran."),
-        ) if not holds]
-        if reasons:
-            record["ineligible_reason"] = " ".join(reasons)
+        if problems := _find_capture_problems(record):
+            record["ineligible_reason"] = " ".join(problems)
     except (OSError, ValueError, KeyError, TypeError, Refused) as error:
         record["ineligible_reason"] = str(error)

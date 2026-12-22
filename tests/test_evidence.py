@@ -139,6 +139,43 @@ class SavedEvidenceTests(unittest.TestCase):
                 self.load(checks=[self.check | {"integration": integration}])
         self.assertTrue(self.load(checks=[running]).captured.unfinished)
 
+    def test_a_pass_counts_only_if_its_own_record_shows_an_unchanged_clean_checkout(self):
+        pin = self.check["before"]
+        dirty = pin | {"status": " M code.py\n", "dirty_fingerprint": "1" * 64}
+        changed = "The checkout after the check is missing or differs"
+        for label, fields, problem in (
+            ("no after", {"after": None}, changed),
+            ("dirty after", {"after": dirty}, changed),
+            ("another commit after", {"after": pin | {"commit": "c" * 40}}, changed),
+            ("dirty before", {"before": dirty}, "uncommitted changes before the check"),
+            ("dirty throughout", {"before": dirty, "after": dirty}, "uncommitted changes before the check"),
+            ("missing output", {"outputs": self.check["outputs"][:1]}, "not captured in full"),
+        ):
+            for saved in ({}, {"ineligible_reason": "The checkout changed."}):
+                with self.subTest(label, saved=saved):
+                    run = self.load(checks=[self.check | fields | saved])
+                    self.assertIn("ineligible: unit" if saved else problem, run.completion.problem)
+                    self.assertEqual(run.captured.outstanding, ("unit",))
+                    self.assertEqual([item["id"] for item in run.captured.unsuccessful], ["unit"])
+        del self.check["after"]
+        self.assertIn(changed, self.problem())
+
+    def test_an_integration_that_contradicts_the_rest_of_the_record_is_refused(self):
+        pinned = self.saved["run"]
+        building = pinned | {"phase": "building", "candidate": None}
+        for state, fields, records, problem in (
+            (pinned, {"number": 0}, {}, "impossible number 0"),
+            (pinned, {"commit": "c" * 40}, {}, "commit differs from the candidate"),
+            (building, {"number": -1}, {"checks": [], "reviews": []}, "impossible number -1"),
+            (building, {"number": 0}, {"reviews": []}, "number 0 is lower than that of check unit"),
+            (building, {"number": 0}, {"checks": []}, "number 0 is lower than that of invocation " + self.review["id"]),
+            (pinned, {}, {"checks": [self.check | {"integration": 2}]}, "number 1 is lower than that of check unit"),
+        ):
+            with self.subTest(problem):
+                self.saved["run"] = state | {"integration": pinned["integration"] | fields}
+                with self.assertRaisesRegex(Refused, rf"\(integration: {problem}\)"):
+                    self.load(**records)
+
     def test_the_summary_keeps_every_check_run_that_did_not_count(self):
         paths = {"output_paths": ["checks/unit/stdout"]}
         slow = self.check | paths | {"id": "slow", "outcome": "timeout", "exit_status": -9, "integration": 0,
@@ -231,6 +268,24 @@ class EvidenceTests(FactoryCase):
         self.assertEqual([check["integration"] for check in state["checks"]], [1, 2])
         self.assertEqual((state["checks"][0], state["invocations"]), (first["checks"][0], first["invocations"]))
         self.assertEqual((self.counting_checks(), self.counting_review()), ([False, True], None))
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+
+    def test_a_lowered_number_cannot_bring_back_results_from_before_a_repair(self):
+        self.start()
+        self.report()
+        self.call("repair")
+        (self.root / "code.py").write_text("print('unchecked')\n")
+        commit(self.root)
+        saved, record = self.state(), self.directory / "run.json"
+        damaged = run_record(saved | {"integration": saved["integration"] | {"number": 0}})
+        record.write_text(damaged)
+        for command in ("integrate", "dispatch", "repair", "resume", "complete"):
+            with self.subTest(command=command):
+                self.assertIn("(integration: number 0 is lower than that of check", self.call(command, expected=2).stderr)
+                self.assertEqual(record.read_text(), damaged)
+        record.write_text(run_record(saved))
+        self.assertEqual([check["check_id"] for check in self.call("integrate")["checks"]], ["unit"])
+        self.assertEqual(self.state()["integration"]["number"], 2)
         self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
 
     def test_initial_integration_reobserves_checkout_and_inputs_after_preparation(self):

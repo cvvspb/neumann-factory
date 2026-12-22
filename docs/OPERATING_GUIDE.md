@@ -1031,9 +1031,10 @@ within the accepted agreement. The new assignment starts at attempt one.
 Each successful repair uses one of the run's ten repairs, preserves history
 and withdraws previous verification. Retrying a check, inspecting a run,
 taking over or submitting a refused request leaves the count unchanged.
-A moved candidate, a missing guide or check directory and altered check output
-stop integration, a Verifier review and completion. `repair` and Builder
-dispatch go ahead and list them under `known_problems`. An altered agreement or
+A moved candidate and a missing guide or check directory stop integration, a
+Verifier review and completion. Altered check output stops a Verifier review and
+completion until `integrate` runs that check again. `repair` and Builder dispatch
+go ahead and list all of these under `known_problems`. An altered agreement or
 a changed project identity stops both. Have the Builder restore unavailable guides
 and directories before reintegrating. A missing or unsafe directory cannot redirect
 a check to the project root.
