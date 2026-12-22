@@ -263,7 +263,10 @@ def _read_claude(selection, session, resumed, exit_status, events, stderr):
     own = [event for event in events if event.get("session_id") == session]
     openings = [event for event in own if event.get("type") == "system" and event.get("subtype") == "init"]
     results = [event for event in events if event.get("type") == "result"]
-    result = results[0] if len(results) == 1 and results[0] is events[-1] else {}
+    # Claude Code can still print status events after the result that ends the turn.
+    statuses = [event for event in own if event.get("type") == "system" and event not in openings]
+    last = next((event for event in reversed(events) if event not in statuses), None)
+    result = results[0] if len(results) == 1 and results[0] is last else {}
     started, ended = bool(openings), result.get("session_id") == session
     missing = f"No conversation found with session ID: {session}"
     refused = (ended and len(events) == 1 and result.get("subtype") == "error_during_execution"

@@ -139,6 +139,26 @@ class ReadTurnTests(unittest.TestCase):
             failed = self.read(CLAUDE, [opening, {"type": "result", "session_id": SESSION, **ending}])
             self.assertEqual((failed.continuable, failed.runtime_success), (True, False))
 
+    def test_only_status_events_of_the_session_may_follow_a_claude_result(self):
+        opening = {"type": "system", "subtype": "init", "session_id": SESSION}
+        result = {"type": "result", "subtype": "success", "is_error": False, "session_id": SESSION}
+        status = {"type": "system", "subtype": "task_summary", "detail": None, "session_id": SESSION}
+        unknown = {"type": "system", "subtype": "not_yet_known", "session_id": SESSION}
+        for late in ([status], [status, unknown]):
+            with self.subTest(accepted=late):
+                ended = self.read(CLAUDE, [opening, result, *late])
+                self.assertEqual((ended.session_id, ended.continuable, ended.runtime_success), (SESSION, True, True))
+                failed = self.read(CLAUDE, [opening, result | {"is_error": True}, *late])
+                self.assertEqual((failed.continuable, failed.runtime_success), (True, False))
+        self.assertFalse(self.read(CLAUDE, [opening, status]).continuable)
+        message = {"type": "assistant", "session_id": SESSION, "message": {"content": []}}
+        for late in (result, opening, message, message | {"type": "user"}, status | {"session_id": OTHER},
+                     {"type": "system", "subtype": "task_summary"}):
+            for events in ([late], [status, late], [late, status]):
+                with self.subTest(refused=events):
+                    refused = self.read(CLAUDE, [opening, result, *events])
+                    self.assertFalse(refused.continuable or refused.runtime_success)
+
     def test_damaged_or_foreign_output_proves_nothing(self):
         claude = lines({"type": "system", "subtype": "init", "session_id": SESSION},
                        {"type": "result", "session_id": SESSION}).encode()
