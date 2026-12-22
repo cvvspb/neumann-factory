@@ -26,7 +26,9 @@ class RunLifecycleTests(FactoryCase):
         self.assertNotIn("change_id", state)
         self.assertEqual(list(self.runs.glob("*/")), [])
 
-        self.create_run()
+        started = self.create_run()
+        self.assertEqual(self.call("resume"), {key: value for key, value in started.items()
+                                               if key != "accepted_input_fingerprint"})
         self.call("cancel")
         self.start()
         self.invoke("resume", "--takeover", cwd=nested)

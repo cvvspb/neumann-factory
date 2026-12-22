@@ -92,10 +92,17 @@ class Sessions:
             "mismatches": find_setting_mismatches(selection, observed)})
 
     def require_current_coordinator(self):
-        """Compare native threads first, falling back to independently known sessions."""
+        problem = self.coordinator_problem()
+        require(not problem, f"{problem} Inspect with resume, then explicitly take over with resume --takeover.")
+
+    def coordinator_problem(self):
+        """Say if another Coordinator owns the run.
+
+        Compare native threads first, falling back to independently known sessions.
+        """
         chat = current_chat()
         if chat.runtime is None or not self._coordinators:
-            return
+            return None
 
         def relation(item):
             saved_session = session_identity(item["session_id"])
@@ -110,9 +117,9 @@ class Sessions:
 
         current = relation(self._coordinators[-1])
         displaced = any(relation(item) is True for item in self._coordinators[:-1])
-        require(current is not False and not (current is None and displaced),
-                f"Active run {self._facts.run_id} records a different Coordinator. "
-                "Inspect with resume, then explicitly take over with resume --takeover.")
+        if current is False or (current is None and displaced):
+            return f"Active run {self._facts.run_id} records a different Coordinator."
+        return None
 
     def begin_dispatch(self, role, progress, evidence, checkout, *, fresh, problems, fallback=None):
         """Reserve the role's slot and create its capture directory.
@@ -355,20 +362,19 @@ class Dispatch:
             f"Current execution brief: {run / current['path']}\n"
             f"Current invocation ID: {dispatch_id}\n"
             f"Assigned report path: {report}\n"
-            "Write your single JSON report at that exact path before ending this turn. "
+            f"Write your {'' if role_name == 'builder' else 'single JSON '}report at that exact path "
+            "before ending this turn. "
             "The report is a claim. Keep your final chat response to a short status. "
             "Leave the Factory run state untouched.\n"
             "Read the original agreement and reconcile its authoritative references before acting. "
             "Follow the current assignment and any focused task within that agreement.\n"
         ).encode()
         if role_name == "verifier":
-            checks = {name: evidence.latest_checks.get(name) for name in facts.required_check_ids}
-            results = {name: item and {"id": item["id"], "outcome": item["outcome"],
-                                       "outputs": [str(run / path) for path in item["output_paths"]]}
-                       for name, item in checks.items()}
+            results = {name: {**item, "output_paths": [str(run / path) for path in item["output_paths"]]}
+                       for name, item in evidence.current_checks.items()}
             context += (
                 f"Assignment {current['id']}, attempt {current['attempt']}\n"
-                f"Latest result of each required check: {json.dumps(results)}\n"
+                f"Current result of each required check: {json.dumps(results)}\n"
             ).encode()
             context += (b"Follow the recheck scenario procedure.\n" if self._invocation["resume_session"]
                         else b"Follow the initial independent review procedure.\n")

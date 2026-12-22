@@ -168,6 +168,50 @@ class EvidenceTests(FactoryCase):
         failure.touch()
         return failure
 
+    @staticmethod
+    def opening_results(prompt):
+        return json.loads(next(line.partition(": ")[2] for line in prompt.splitlines()
+                               if line.startswith("Current result of each required check: ")))
+
+    def test_altered_output_of_a_failed_check_blocks_review_until_it_runs_again(self):
+        failure = self.start_toggleable_evidence_check()
+        self.call("integrate", expected=1)
+        failed = next(item for item in self.state()["checks"] if item["check_id"] == "unit")
+        output = self.directory / failed["outputs"][0]["path"]
+        output.write_text("All tests passed.")
+        problem = "Check output altered or missing: " + failed["outputs"][0]["path"]
+        self.assertIn(problem, self.call("resume")["mismatches"])
+        self.assertIn(problem, self.dispatch(expected=2).stderr)
+        self.fixture_executable("codex")
+        built = json.loads(self.dispatch("--role", "builder", expected=0, env=self.worker_env()).stdout)
+        self.assertEqual(built["known_problems"], [problem])
+        failure.unlink()
+        self.assertEqual([item["check_id"] for item in self.call("integrate")["checks"]], ["unit"])
+        self.assertEqual(self.call("resume")["mismatches"], [])
+        self.report()
+        self.call("complete")
+
+    def test_a_check_missing_after_a_repair_is_not_shown_with_its_earlier_pass(self):
+        # "second" sorts first and leaves an untracked file, so "unit" cannot run after the repair.
+        self.config_path.write_text(json.dumps(self.config | {"checks": self.config["checks"] + [
+            {"id": "second", "argv": [sys.executable, "-c", "from pathlib import Path\n"
+             "run, = Path('.agent/runs').glob('*/run.json')\n"
+             "if run.with_name('leave-file').exists(): Path('leftover').touch()"]}]}))
+        commit(self.root)
+        self.start()
+        self.call("repair")
+        (self.directory / "leave-file").touch()
+        self.call("integrate", expected=1)
+        (self.root / "leftover").unlink()
+        self.assertEqual(self.call("resume")["outstanding_checks"], ["second", "unit"])
+        self.fixture_executable("claude")
+        reviewed = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
+        results = self.opening_results((Path(reviewed["capture_directory"]) / "prompt.md").read_text())
+        self.assertEqual((results["second"]["outcome"], results["second"]["eligible"]), ("passed", False))
+        self.assertIn("working-tree contents changed", results["second"]["ineligible_reason"])
+        self.assertEqual(results["unit"], {"outcome": "missing", "eligible": False, "output_paths": []})
+        self.assertEqual(set(reviewed["launch_context"]["review_context"]["checks"]), {"second"})
+
     def test_a_verifier_can_review_failing_checks_without_unlocking_completion(self):
         failure = self.start_toggleable_evidence_check()
         self.call("integrate", expected=1)
@@ -175,10 +219,11 @@ class EvidenceTests(FactoryCase):
         reviewed = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
         self.assertEqual(reviewed["worker_role"], "verifier")
         prompt = (Path(reviewed["capture_directory"]) / "prompt.md").read_text()
-        latest = json.loads(next(line.partition(": ")[2] for line in prompt.splitlines()
-                                 if line.startswith("Latest result of each required check: ")))
-        self.assertEqual({name: item["outcome"] for name, item in latest.items()},
-                         {"second": "passed", "unit": "failed"})
+        results = self.opening_results(prompt)
+        self.assertEqual({name: (item["outcome"], item["eligible"]) for name, item in results.items()},
+                         {"second": ("passed", True), "unit": ("failed", False)})
+        self.assertEqual(results["unit"]["ineligible_reason"], "The check outcome is failed.")
+        self.assertEqual(reviewed["run"]["outstanding_checks"], ["unit"])
         self.assertIn("failed, unfinished or ineligible", self.call("complete", expected=2).stderr)
         self.assertEqual(self.call("resume")["outstanding_checks"], ["unit"])
         failure.unlink()

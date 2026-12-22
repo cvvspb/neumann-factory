@@ -31,6 +31,8 @@ class DispatchTests(FactoryCase):
         self.create_run(*self.start_settings({"builder": settings}))
         self.fixture_executable("claude")
         first = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
+        self.assertEqual(first["run"], self.call("resume"))
+        self.assertNotIn("JSON", (Path(first["capture_directory"]) / "prompt.md").read_text().split("Factory role: ")[1])
         self.call("integrate")
         self.call("repair")
         fallback = json.loads(self.dispatch(expected=0, env=self.worker_env(FACTORY_FIXTURE_UNAVAILABLE="1")).stdout)

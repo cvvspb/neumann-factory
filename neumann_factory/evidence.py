@@ -25,7 +25,7 @@ class EvidenceSummary:
     """What other modules and outside readers can know about the evidence."""
     unfinished: tuple       # running checks with their process details
     outstanding: tuple      # required check IDs that cannot support completion
-    latest_checks: dict     # execution ID, outcome and output paths by check ID
+    current_checks: dict    # current result of each required check, or that it is missing
     review_context: dict    # what a review of the current candidate covers
     review_report: str | None
     last_review_path: str | None
@@ -185,14 +185,14 @@ class Evidence:
         return ReturnOutcome(report_id=identity)
 
     def altered_outputs(self) -> list[str]:
-        """Name every altered output of a check that could still count."""
-        return [problem for check in self._checks if check["eligible"] for problem in self._output_problems(check)]
+        """Name every altered output among the current results, passed or not."""
+        return [problem for check in self._current_checks().values() for problem in self._output_problems(check)]
 
     def withdraw_altered_checks(self) -> list[str]:
-        """Stop counting checks with altered outputs, so that integration runs them again."""
+        """Withdraw current results with altered outputs, so that integration runs the checks again."""
         withdrawn = []
-        for check in self._checks:
-            problems = self._output_problems(check) if check["eligible"] else []
+        for check in self._current_checks().values():
+            problems = self._output_problems(check)
             if problems:
                 check.update(eligible=False, invalidated_reason=" ".join(problems))
                 self._review["report"] = None
@@ -218,7 +218,7 @@ class Evidence:
         return {item["id"]: (item["invocation_id"], item["kind"]) for item in self._reports}
 
     def summary(self, progress) -> EvidenceSummary:
-        latest = self._latest_checks()
+        latest = self._current_checks()
         reviews = [item for item in self._reports if item["kind"] == "verifier"]
         report = self._current_report()
         relied_on = [output for name in self._facts.required_check_ids if name in latest
@@ -229,15 +229,23 @@ class Evidence:
             unfinished=tuple({key: item.get(key) for key in ("id", "check_id", "pid", "started_at", "output_paths")}
                              for item in self._checks if item["outcome"] == "running"),
             outstanding=tuple(self._outstanding(progress)),
-            latest_checks={name: {"id": item["id"], "outcome": item["outcome"],
-                                  "output_paths": item.get("output_paths", [])}
-                           for name, item in latest.items()},
+            current_checks={name: self._describe_result(latest.get(name)) for name in self._facts.required_check_ids},
             review_context=self._review_context(progress),
             review_report=self._review["report"],
             last_review_path=reviews[-1]["path"] if reviews else None,
             reports=tuple({key: item[key] for key in ("id", "kind", "path", "sha256", "invocation_id")}
                           for item in self._reports),
             relied_on=tuple(relied_on), lines=tuple(self._describe()))
+
+    @staticmethod
+    def _describe_result(check):
+        if check is None:
+            return {"outcome": "missing", "eligible": False, "output_paths": []}
+        described = {key: check[key] for key in ("id", "outcome", "eligible")}
+        described["output_paths"] = check.get("output_paths", [])
+        if check.get("ineligible_reason"):
+            described["ineligible_reason"] = check["ineligible_reason"]
+        return described
 
     def _output_problems(self, check):
         return ["Check output altered or missing: " + output["path"]
@@ -247,14 +255,16 @@ class Evidence:
         return next((effective_check(check) for check in self._facts.config["checks"]
                      if check["id"] == check_id), None)
 
-    def _latest_checks(self):
-        return {check["check_id"]: check for check in self._checks}
+    def _current_checks(self):
+        """Return the latest result of each check, leaving out results that a repair or alteration withdrew."""
+        latest = {check["check_id"]: check for check in self._checks}
+        return {name: check for name, check in latest.items() if "invalidated_reason" not in check}
 
     def _review_context(self, progress):
         """Identify the integration and check results that a review covers."""
         return {"candidate": progress.candidate, "integration": progress.integration,
                 "accepted_input_fingerprint": progress.accepted_input_fingerprint,
-                "checks": {name: check["id"] for name, check in self._latest_checks().items()}}
+                "checks": {name: check["id"] for name, check in self._current_checks().items()}}
 
     def _current_report(self):
         return next((item for item in self._reports if item["id"] == self._review["report"]), None)
@@ -292,7 +302,7 @@ class Evidence:
 
     def _outstanding(self, progress):
         """List configured checks whose latest result cannot support completion."""
-        latest = self._latest_checks()
+        latest = self._current_checks()
         outstanding = []
         for check_id in sorted(self._facts.required_check_ids):
             try:
@@ -318,7 +328,7 @@ class Evidence:
         _validate_verifier_report(report)
         require(report["verdict"] == "pass", "Verifier is " + report["verdict"] + ", not pass.")
         require(not any(o["blocking"] for o in report["omissions"]), "Verifier lists an acceptance-blocking omission.")
-        latest = self._latest_checks()
+        latest = self._current_checks()
         missing = [name for name in self._facts.required_check_ids if name not in latest]
         require(not missing, "Missing required checks: " + ", ".join(missing))
         for name in self._facts.required_check_ids:
@@ -332,7 +342,7 @@ class Evidence:
                         f'candidate={check["before"]["commit"]}; outputs=' +
                         ", ".join(check.get("output_paths", []))
                         + (f'; process group={check["pid"]}' if check.get("pid") else ""))
-        latest = self._latest_checks()
+        latest = self._current_checks()
         rows += ["- " + name + ": missing" for name in self._facts.required_check_ids if name not in latest]
         rows += ["", "## Reports / claims", ""]
         rows += [f'- {r["kind"]}: {r["path"]} (sha256 {r["sha256"]})' for r in self._reports]
@@ -375,12 +385,17 @@ def _record_result(root, run, record, definition, read_checked_inputs):
         record["after"] = read_candidate(root)
         _, fingerprint = read_checked_inputs(record["after"])
         require_check_directory(root, definition)
-        record["eligible"] = (record["outcome"] == "passed" and _all_outputs_recorded(record)
-                              and not record["before"]["status"] and not record["after"]["status"]
-                              and record["before"] == record["after"]
-                              and fingerprint == record["accepted_input_fingerprint"])
-        if not record["eligible"]:
-            record["ineligible_reason"] = "Failed/incomplete check, dirty or changed candidate, or changed inputs. Inspect before/after and output records. Unignored byproducts must be deliberately ignored and committed before rechecking."
+        reasons = [reason for holds, reason in (
+            (record["outcome"] == "passed", f"The check outcome is {record['outcome']}."),
+            (_all_outputs_recorded(record), "The check output was not captured in full."),
+            (not record["before"]["status"], "The checkout had uncommitted changes before the check."),
+            (not record["after"]["status"], "The checkout had uncommitted changes after the check."),
+            (record["before"] == record["after"], "The checkout changed while the check ran."),
+            (fingerprint == record["accepted_input_fingerprint"], "The accepted inputs changed."),
+        ) if not holds]
+        record["eligible"] = not reasons
+        if reasons:
+            record["ineligible_reason"] = " ".join(reasons)
     except (OSError, ValueError, KeyError, TypeError, Refused) as error:
         record.update(eligible=False, ineligible_reason=str(error))
 

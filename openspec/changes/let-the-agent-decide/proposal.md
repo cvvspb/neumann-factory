@@ -10,9 +10,9 @@ first of several changes agreed with the user. It covers the core delivery loop.
 ## What Changes
 
 - **BREAKING** Remove `next_action` from the run record, command results,
-  handoff and invocation status. Every command still returns the phase,
-  mismatches, constraints and unresolved invocations. It now also returns
-  `outstanding_checks` and `repairs`.
+  handoff and invocation status. Every command returns the phase, mismatches,
+  constraints, unresolved invocations, `outstanding_checks` and `repairs`.
+  `dispatch` returns them under `run`.
 - Keep the stop at ten repairs. Only the user can allow more in the same run.
   `repair --approval TEXT` quotes their words and allows ten more.
 - Let `repair` run without an earlier verification or failure, and accept any

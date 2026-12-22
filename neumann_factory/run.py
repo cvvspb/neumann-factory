@@ -224,6 +224,7 @@ def _dispatch_once(project, requested_role, brief, *, fallback=None):
                 require(current.directory == run, "The originating run is no longer active.")
                 with current.observe_updates() as receipt:
                     summary.update(current.settle(dispatch.id))
+                    summary["run"] = current.refresh_handoff()
                 summary.update(receipt)
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
             summary.update(return_problem=str(error), recoverable_capture=True)
@@ -360,9 +361,8 @@ class Run:
                  "run_repairs": 0, "history": []}
         instance = cls(root, framework, run, state)
         instance.sessions.take_over(instance.progress)
-        instance._save("start", "Saved the original assignment as the accepted agreement.")
-        result = {"run_id": run_id, "phase": state["phase"], "handoff": str(run / "handoff.md"),
-                  "accepted_input_fingerprint": fingerprint, "original_assignment": original["path"]}
+        status = instance._save("start", "Saved the original assignment as the accepted agreement.")
+        result = {**status, "accepted_input_fingerprint": fingerprint}
         result.update(observe_run(instance, "run_started"))
         return result
 
@@ -537,7 +537,7 @@ class Run:
         _, problems = self._read_protected_inputs()
         exhausted = self._repair_limit_problem()
         if approval is None:
-            require(not exhausted, exhausted)
+            require(not exhausted, f"{exhausted} Quote their words with repair --approval.")
         else:
             require(approval.strip(), "Quote the user's words allowing more repairs.")
             require(exhausted, "This run still has repairs left. Approval applies once they are used.")
@@ -587,8 +587,7 @@ class Run:
     def _repair_limit_problem(self):
         repairs = self._repairs()
         if repairs["used"] >= repairs["allowed"]:
-            return (f"The run has used all {repairs['allowed']} repairs. Only the user can allow more. "
-                    "Quote their words with repair --approval.")
+            return f"The run has used all {repairs['allowed']} repairs. Only the user can allow more."
         return None
 
     def _verify_completion(self):
@@ -613,7 +612,9 @@ class Run:
         candidate = read_candidate(self.root)
         status = self._status(candidate, self._find_mismatches(candidate))
         atomic(local(self.directory, "handoff.md"), self._render_handoff(status))
-        return status
+        # Ownership depends on who is asking, so it stays out of the shared handoff.
+        problem = None if status["phase"] in TERMINAL else self.sessions.coordinator_problem()
+        return {**status, "constraints": [*status["constraints"], *([problem] if problem else [])]}
 
     def _status(self, candidate, problems):
         """Use the same observations in the handoff and the command response."""
@@ -634,13 +635,13 @@ class Run:
         """Read inputs that verification can rely on."""
         entries, fingerprint, changed, drift = self._inspect_inputs(checkout)
         problems = changed + drift
-        require(not problems, "; ".join(problems) + " Inspect with resume.")
+        require(not problems, "; ".join(problems))
         return entries, fingerprint
 
     def _read_protected_inputs(self, checkout=None):
         """Read inputs for work that can go ahead despite drift, and return that drift."""
         _, fingerprint, changed, drift = self._inspect_inputs(checkout)
-        require(not changed, "; ".join(changed) + " Inspect with resume.")
+        require(not changed, "; ".join(changed))
         return fingerprint, drift
 
     def _inspect_inputs(self, checkout):
@@ -671,7 +672,7 @@ class Run:
             changed.append("Required checks differ from the saved definitions.")
         changed_roles = {item[0] for item in set(manifest).symmetric_difference(saved)}
         if config != state["config"] or "configuration" in changed_roles:
-            changed.append("Project configuration changed. Restore it or start a new run.")
+            changed.append("Project configuration changed.")
         if "framework" in changed_roles:
             changed.append("Pinned Factory inputs changed.")
         drift = []
@@ -752,7 +753,7 @@ class Run:
         try:
             assignment_text = _read_saved_assignment(run, assignment).decode()
         except (OSError, Refused):
-            assignment_text = "Saved assignment unavailable. Restore the original assignment before dispatch."
+            assignment_text = "Saved assignment altered or missing."
         original = state["assignments"][0]
         rows = ["# Generated handoff — edits are overwritten", "", "run.json is authoritative operational state.", "",
                 "Run: " + state["run_id"] + " · project: " + state["project_id"],
@@ -799,7 +800,7 @@ class Run:
             return []
         constraints = list(mismatches)
         if captured.unfinished:
-            constraints.append(UNFINISHED_CHECKS)
+            constraints.append("Unfinished checks: " + ", ".join(item["id"] for item in captured.unfinished))
         if limit := self._repair_limit_problem():
             constraints.append(limit)
         if state["phase"] == "verifying":
@@ -810,10 +811,6 @@ class Run:
             problem = self.sessions.problem(worker, self.progress)
             if problem:
                 constraints.append(problem)
-        try:
-            self.sessions.require_current_coordinator()
-        except Refused as error:
-            constraints.append(str(error))
         return constraints
 
     @contextmanager

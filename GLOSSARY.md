@@ -72,7 +72,7 @@ A brief for the work within a **Run**. The original assignment is the saved agre
 The current account of a **Run** for a returning **Coordinator**. It identifies the observed checkout, any pinned **Candidate**, completed work, outstanding checks and delivery constraints.
 
 **Repair cycle**:
-A further attempt within a **Run** to correct a failed or inconclusive result.
+A further attempt within a **Run**, whether or not an earlier one failed.
 A new run allows ten repair cycles across all assignments, and more only when
 the user approves them. Starting a revised **Assignment** at attempt one uses
 one repair.

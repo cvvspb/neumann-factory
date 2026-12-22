@@ -920,7 +920,7 @@ output was altered. The altered result never counts. Running another check withd
 previous review approval.
 
 Use `dispatch` for the Verifier. It can start while a check fails and sees the
-latest results. Use `complete` once every check has passed and the review of
+current results. Use `complete` once every check has passed and the review of
 those results is a pass. Completion checks the registered report
 at its original path together with its recorded hash and evidence.
 

@@ -81,7 +81,7 @@ class CoordinatorTests(FactoryCase):
                     self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
                     resumed = self.call("resume")
                     self.assertEqual(resumed["run_id"], self.run_id)
-                    self.assertTrue(any("resume --takeover" in item for item in resumed["constraints"]))
+                    self.assertTrue(any("different Coordinator" in item for item in resumed["constraints"]))
                     self.assertEqual(state_file.read_bytes(), before)
                     self.call("resume", "--takeover")
                     session = self.state()["coordinators"][-1]
@@ -101,7 +101,8 @@ class CoordinatorTests(FactoryCase):
         (self.root / "code.py").write_text("# uncommitted repair\n")
         with patch.dict(os.environ, {"CODEX_THREAD_ID": str(uuid.uuid4())}):
             resumed = self.call("resume")
-            self.assertTrue(any("resume --takeover" in item for item in resumed["constraints"]))
+            self.assertTrue(any("different Coordinator" in item for item in resumed["constraints"]))
+            self.assertNotIn("different Coordinator", Path(resumed["handoff"]).read_text())
             self.assertTrue(resumed["mismatches"])
             self.assertIn("different Coordinator", self.call("repair", expected=2).stderr)
             self.call("resume", "--takeover")

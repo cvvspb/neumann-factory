@@ -338,6 +338,8 @@ class RepairTests(FactoryCase):
         self.assertIn("Repairs used: 10/10", handoff.read_text())
         self.assignment.write_text("Another revised assignment for the same requirement.")
         limit = "Only the user can allow more."
+        self.assertIn("repair --approval", self.call("repair", expected=2).stderr)
+        self.assertNotIn("--approval", str(self.call("resume")["constraints"]))
         for command in (("repair",), revise):
             self.assertIn(limit, self.call(*command, expected=2).stderr)
             self.assertEqual(self.state(), final_attempt)
