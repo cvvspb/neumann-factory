@@ -185,6 +185,13 @@ class ReviewTests(ObserverCase):
         self.assertIn("Happened again: OBS-1 (2 runs): Unit check runs out of time\n"
                       "  What happened: missing from the answer\n  Suggestion: Split the unit check.", printed)
 
+    def test_an_unknown_id_on_its_own_becomes_a_new_issue(self):
+        printed = self.review("run", {"id": "OBS-404"})
+        self.assertIn("New issue OBS-1 (1 run): missing from the answer", printed)
+        self.assertIn("called it OBS-404, which is not on the list", printed)
+        self.assertIn("New issue OBS-2", observer.review(self.project, "run"))
+        self.assertIn("OBS-2 (open, 1 run): missing from the answer", observer.issues(self.project))
+
     def test_the_usable_parts_of_an_answer_count(self):
         long = "word " * 2000
         printed = self.review("run", {"id": "OBS-9", "title": "Partial", "what_happened": long}, "nonsense", {"id": None},
@@ -264,10 +271,13 @@ class DecisionTests(ObserverCase):
         self.assertIn("OBS-1 (approved): Unit check runs out of time\nSuggestion: Split the unit check.", full)
         self.assertIn("approved: Go on OBS-1", full)
         # Forgetting the run that raised the issue keeps what the user approved.
+        self.answer({**again, "title": "Another title"})
+        observer.review(self.project, "run-2")
         for run_id in ("run-1", "run-2"):
             self.answer()
             observer.review(self.project, run_id)
-        self.assertIn("Suggestion: Split the unit check.", observer.issues(self.project, "OBS-1"))
+            self.assertIn("OBS-1 (approved): Unit check runs out of time\nSuggestion: Split the unit check.",
+                          observer.issues(self.project, "OBS-1"))
 
     def test_a_dismissed_issue_collects_runs_without_being_raised(self):
         self.review("run-1", TIMEOUT)

@@ -213,7 +213,7 @@ def _record(data, run_id, returned, known, revisions):
     for item in returned["issues"]:
         parts = {part: _text(item.get(part)) for part in ("what_happened", *WORDING)} if isinstance(item, dict) else {}
         issue = named(item) if parts else None
-        if not issue and not any(parts.values()):
+        if not any(parts.values()) and not (parts and item.get("id")):
             rows.append(f"The answer has an issue without content: {json.dumps(item)}")
             continue
         if issue and any(seen["run"] == run_id for seen in issue["occurrences"]):
@@ -269,13 +269,14 @@ def _fix(issue):
 
 
 def _wording(issue):
-    """Return the first title and the latest suggestion and check that the entries still give.
+    """Return the title that the user last decided on, or else the first, and the latest suggestion and check.
 
     Only a decision or an occurrence of an open issue carries a suggestion and a check.
     """
     entries = sorted(issue["occurrences"] + issue["decisions"], key=lambda item: item["at"])
     given = {part: [item[part] for item in entries if item.get(part)] or [None] for part in WORDING}
-    return {"title": given["title"][0], "suggestion": given["suggestion"][-1], "check": given["check"][-1]}
+    decided = [item["title"] for item in issue["decisions"] if item["title"]]
+    return {"title": (decided[-1:] or given["title"])[0], "suggestion": given["suggestion"][-1], "check": given["check"][-1]}
 
 
 def _runs_with(fix, revisions):
