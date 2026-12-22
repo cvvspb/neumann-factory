@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from commands import write_command, write_python_command
 from evaluation import delivery, grading, pilot, runner_resources as resources
 from neumann_factory.project import PACKAGE_SOURCES
 
@@ -357,8 +358,7 @@ class DeliveryTests(unittest.TestCase):
     def test_bundled_driver_starts_solve_budget_after_delivering_brief(self):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        codex = bin_dir / "codex"
-        codex.write_text(f"#!{sys.executable}\n" + """\
+        write_python_command(bin_dir / "codex", """\
 import os
 from pathlib import Path
 import sys
@@ -378,10 +378,7 @@ else:
     final = Path(sys.argv[sys.argv.index("--output-last-message") + 1])
     final.write_text('{"completion_claim": true}')
 """)
-        docker = bin_dir / "docker"
-        docker.write_text("#!/bin/sh\nexit 0\n")
-        for executable in (codex, docker):
-            executable.chmod(0o700)
+        write_command(bin_dir / "docker", "#!/bin/sh\nexit 0\n")
         brief = self.root / "brief.md"
         brief.write_text("fixture accepted brief\n")
         check = self.root / "public.json"
@@ -459,8 +456,7 @@ else:
             "verifier": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"},
             "architect": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"},
         }}))
-        codex = self.root / "codex"
-        codex.write_text(f"#!{sys.executable}\n" + dedent("""\
+        write_python_command(self.root / "codex", dedent("""\
             import json
             import os
             from pathlib import Path
@@ -519,7 +515,6 @@ else:
                     print(json.dumps({"type": "thread.started", "thread_id": "fixture"}), flush=True)
                 Path(option("--output-last-message")).write_text('{"completion_claim": true}')
             """))
-        codex.chmod(0o700)
         env = dict(os.environ, PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}")
         env.update({resources.BATCH_ENV: "b" * 32, resources.PUBLIC_CHECK_ENV: str(check)})
         env.update(CODEX_SESSION_ID="00000000-0000-4000-8000-000000000003",
@@ -594,8 +589,7 @@ else:
         settings = {"runtime": "codex-cli fixture", "model": "fixture-model", "effort": "xhigh"}
         overrides = self.root / "caller.json"
         overrides.write_text('{"roles": {"builder": {"effort": "xhigh"}}}')
-        codex = self.root / "codex"
-        codex.write_text(f"#!{sys.executable}\n" + dedent("""\
+        write_python_command(self.root / "codex", dedent("""\
             import json
             import os
             from pathlib import Path
@@ -666,7 +660,6 @@ else:
             ))
             result.write_text('{"completion_claim": true}')
             """))
-        codex.chmod(0o700)
 
         def prepare(_case, workspace, _folder):
             shutil.copytree(self.repo, workspace)

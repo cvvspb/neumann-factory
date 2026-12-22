@@ -29,7 +29,6 @@ class FactoryRevisionTests(FactoryCase):
         self.assertIn("neumann_factory/role.py", self.call("roles", expected=2).stderr)
         self.assertIn("neumann_factory/role.py", self.call("resume")["mismatches"][0])
         self.assertIn("neumann_factory/role.py", self.call("integrate", expected=2).stderr)
-        self.assertIn("neumann_factory/role.py", self.call("integrate", expected=2).stderr)
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
             self.fixture_executable("claude")
             dispatch = self.dispatch(expected=2)

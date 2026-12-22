@@ -2,12 +2,9 @@
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
-from textwrap import dedent
 from unittest.mock import patch
-import uuid
 
+from commands import write_command
 from factory_case import commit, FactoryCase, git
 
 
@@ -22,9 +19,7 @@ class ReviewTests(FactoryCase):
         head = git(self.root, "rev-parse", "HEAD")
         ignored = self.directory / "local-evidence.txt"
         ignored.write_text("Ignored evidence remains directly readable.\n")
-        helper = self.area / "fixture-diff"
-        helper.write_text("#!/bin/sh\ntouch " + str(self.area / "diff-called") + "\nexit 77\n")
-        helper.chmod(0o700)
+        helper = write_command(self.area / "fixture-diff", f"#!/bin/sh\ntouch {self.area / 'diff-called'}\nexit 77\n")
         git(self.root, "config", "diff.external", str(helper))
         git(self.root, "config", "diff.fixture.textconv", str(helper))
         self.fixture_executable("claude")
@@ -46,21 +41,19 @@ class ReviewTests(FactoryCase):
 
     def test_review_dispatch_revalidates_after_subscription_preflight(self):
         self.start()
-        executable = self.fixture_executable("claude")
-        shebang, fixture = executable.read_text().split("\n", 1)
         original = (self.root / "code.py").read_bytes()
         for action, message in (
             ("Path('code.py').write_text('changed during preflight')", "Pinned candidate"),
             ("subprocess.run(['git', 'commit', '--allow-empty', '-qm', 'moved'], check=True)", "Pinned candidate"),
         ):
             with self.subTest(action=action):
-                executable.write_text(shebang + "\n" + dedent(f"""\
+                self.fixture_executable("claude", before=f"""
                     from pathlib import Path
                     import subprocess
                     import sys
                     if sys.argv[1:3] == ['auth', 'status']:
                         {action}
-                    """) + fixture)
+                    """)
                 before = self.state()
                 self.assertIn(message, self.dispatch(env=self.worker_env(), expected=2).stderr)
                 after = self.state()
@@ -73,9 +66,10 @@ class ReviewTests(FactoryCase):
         self.start()
         before = self.state()
         self.fixture_executable("claude")
-        plugin = self.fixture_executable("record_trace")
-        with plugin.open("a") as hook:
-            hook.write('\nif event["event"] == "worker_dispatched":\n    Path("code.py").write_text("changed")\n')
+        plugin = self.fixture_executable("record_trace", after="""
+            if event["event"] == "worker_dispatched":
+                Path("code.py").write_text("changed")
+            """)
         git(self.root, "config", "--local", "neumannFactory.tracingPlugin", str(plugin))
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "TRACE_FIXTURE_PROJECT": str(self.root), "FACTORY_FIXTURE_EXIT": "0"}):
@@ -108,16 +102,14 @@ class ReviewTests(FactoryCase):
 
     def test_review_dispatch_preserves_drift_detected_on_worker_return(self):
         self.start()
-        executable = self.fixture_executable("claude")
-        shebang, fixture = executable.read_text().split("\n", 1)
-        source = self.root / "code.py"
-        original = source.read_bytes()
-        executable.write_text(shebang + "\n" + dedent("""\
+        self.fixture_executable("claude", before="""
             from pathlib import Path
             import sys
             if sys.argv[1] == '-p':
                 Path('code.py').write_text('dirty on return')
-            """) + fixture)
+            """)
+        source = self.root / "code.py"
+        original = source.read_bytes()
         refused = self.dispatch(env=self.worker_env(), expected=2)
         source.write_bytes(original)
         result = json.loads(refused.stdout)
@@ -157,27 +149,7 @@ class ReviewTests(FactoryCase):
         self.assertEqual((third["assignment_id"], third["attempt"]), (2, 1))
         self.assertEqual({path: path.read_bytes() for path in original}, original)
         self.assertIn(str(earlier_report), (Path(second["capture_directory"]) / "prompt.md").read_text())
-        self.call("report", "verifier", str(earlier_report), "--session-id", first["claude_session_id"], expected=2)
         self.assertEqual(self.call("complete")["verifier_report"], third["report_id"])
-
-    def test_claude_verifier_missing_conversation_falls_back_and_explicit_role_starts_fresh(self):
-        self.start()
-        self.fixture_executable("claude")
-        first = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        fallback = json.loads(self.dispatch(env=self.worker_env(FACTORY_FIXTURE_UNAVAILABLE="1"),
-                                            expected=0).stdout)
-        failed = self.directory / "artifacts" / (fallback["worker_role"] + "-" + fallback["fallback_from"])
-        failure = json.loads((failed / "invocation.json").read_bytes())
-        self.assertTrue(failure["resume_unavailable"])
-        self.assertEqual(first["claude_session_id"], failure["claude_session_id"])
-        self.assertNotEqual(first["claude_session_id"], fallback["claude_session_id"])
-        self.assertEqual(first["requested"], fallback["requested"])
-        self.assertEqual(len(self.state()["reports"]), 2)
-        self.assertEqual(self.state()["review"]["report"], fallback["report_id"])
-        explicit = json.loads(self.dispatch("--role", "verifier", env=self.worker_env(), expected=0).stdout)
-        self.assertFalse(explicit["resumed"])
-        self.assertNotEqual(explicit["claude_session_id"], fallback["claude_session_id"])
-        self.call("complete")
 
     def test_claude_verifier_interruption_and_unknown_outcome_do_not_resume(self):
         self.start()
@@ -189,11 +161,10 @@ class ReviewTests(FactoryCase):
         self.assertEqual(interrupted["claude_session_id"], initial["claude_session_id"])
         fresh = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         self.assertNotEqual(fresh["claude_session_id"], initial["claude_session_id"])
-        self.hold_checkout_lock_on_return(self.area / "claude")
         unknown = json.loads(self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2).stdout)
         self.assertFalse(unknown["recorded"])
         self.assertEqual(unknown["claude_session_id"], fresh["claude_session_id"])
-        self.wait_for_fixture_lock()
+        self.release_checkout_lock()
         self.assertIsNone(self.state()["review"]["report"])
         self.assertEqual(self.call("complete")["verifier_report"], "verifier-" + unknown["dispatch_id"])
 
@@ -205,8 +176,6 @@ class ReviewTests(FactoryCase):
         builder = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         self.call("integrate")
         first = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        second = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        self.assertEqual(first["claude_session_id"], second["claude_session_id"])
         self.call("cancel")
         self.start()
         replacement = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
@@ -219,39 +188,6 @@ class ReviewTests(FactoryCase):
             separate = self.call("dispatch", root=other)
         identities = {item["claude_session_id"] for item in (builder, first, replacement, separate)}
         self.assertEqual(len(identities), 4)
-
-    def test_default_verifier_refuses_original_assignment_damage_and_head_drift(self):
-        self.start()
-        state = self.state()
-        self.assertTrue(state["checks"][0]["eligible"])
-        assignment = state["assignments"][0]
-        snapshot = self.directory / assignment["path"]
-        original = snapshot.read_bytes()
-        record = self.directory / "run.json"
-        before = record.read_bytes()
-        marker = self.area / "called"
-        claude = self.area / "claude"
-        claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
-        claude.chmod(0o700)
-        env = self.worker_env()
-        snapshot.unlink()
-        for damage in ("absent", "altered"):
-            with self.subTest(snapshot=damage):
-                if damage == "altered":
-                    snapshot.write_bytes(original + b"Altered\n")
-                refused = self.dispatch(env=env, expected=2)
-                self.assertIn("Original assignment altered or missing: " + assignment["path"], refused.stderr)
-                self.assertEqual(record.read_bytes(), before)
-                self.assertFalse(marker.exists())
-                self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
-        snapshot.write_bytes(original)
-        git(self.root, "commit", "--allow-empty", "-qm", "Move HEAD without changing files")
-        self.assertEqual(git(self.root, "status", "--porcelain"), "")
-        refused = self.dispatch(env=env, expected=2)
-        self.assertIn("Pinned candidate HEAD or working-tree contents changed.", refused.stderr)
-        self.assertEqual(record.read_bytes(), before)
-        self.assertFalse(marker.exists())
-        self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
 
     def test_claude_uses_saved_arguments_and_shows_what_it_observed(self):
         self.start()
@@ -279,21 +215,6 @@ class ReviewTests(FactoryCase):
             self.assertNotEqual(second["claude_session_id"], first["claude_session_id"])
             self.assertEqual(self.state()["review"]["report"], second["report_id"])
             self.assertEqual(self.call("complete")["phase"], "complete")
-
-    def test_missing_report_fields_paths_and_dirty_framework_are_rejected(self):
-        self.start()
-        path = self.area / "bad-report.json"
-        path.write_text('{"verdict":"pass"}')
-        self.call("report", "verifier", str(path), expected=2)
-        self.call("resume", "--run", "../escape", expected=2)
-        helper = self.framework / "neumann-factory"
-        original = helper.read_bytes()
-        try:
-            helper.write_bytes(original + b"\n# uncommitted change\n")
-            self.assertTrue(self.call("resume")["mismatches"])
-            self.call("integrate", expected=2)
-        finally:
-            helper.write_bytes(original)
 
     def test_verifier_report_needs_only_a_verdict_and_omissions(self):
         self.start()

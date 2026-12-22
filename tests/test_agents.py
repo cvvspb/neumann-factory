@@ -250,6 +250,7 @@ class ChatTests(unittest.TestCase):
             ({}, (None, None, None)),
             ({"CODEX_SESSION_ID": SESSION, "CODEX_THREAD_ID": OTHER}, ("codex", SESSION, OTHER)),
             ({"CODEX_THREAD_ID": OTHER}, ("codex", None, OTHER)),
+            ({"CODEX_SESSION_ID": SESSION, "CODEX_THREAD_ID": "../not-id"}, ("codex", SESSION, None)),
             ({"CLAUDE_CODE_SESSION_ID": SESSION.upper()}, ("claude-code", SESSION, None)),
             ({"CLAUDE_CODE_SESSION_ID": SESSION, "CODEX_THREAD_ID": OTHER}, (None, None, None)),
             ({"CLAUDE_CODE_SESSION_ID": "not a session"}, (None, None, None)),

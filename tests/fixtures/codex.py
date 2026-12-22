@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import uuid
@@ -46,4 +47,12 @@ if marker := os.environ.get("FACTORY_FIXTURE_PAUSE"):
     while marker.exists() and time.monotonic() < deadline:
         time.sleep(.02)
 print(json.dumps({"type": "turn.completed"}), flush=True)
+if os.environ.get("FACTORY_HOLD_LOCK"):
+    # Keep the checkout lock held until the test releases it, so that the launcher cannot record this return.
+    code = ("import fcntl, os, sys, time; lock = open('.agent/runs/.coordinator.lock', 'a'); "
+            "fcntl.flock(lock, fcntl.LOCK_EX); print('locked', flush=True); deadline = time.monotonic() + 15\n"
+            "while not os.path.exists(sys.argv[1]) and time.monotonic() < deadline: time.sleep(.01)")
+    locker = subprocess.Popen([sys.executable, "-c", code, str(Path(__file__).with_name("release-lock"))],
+                              stdout=subprocess.PIPE)
+    assert locker.stdout.readline() == b"locked\n"
 sys.exit(int(os.environ.get("FACTORY_FIXTURE_EXIT", 0)))

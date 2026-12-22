@@ -1,19 +1,19 @@
 """Stand-ins for the Codex and Claude Code CLIs that record how they were called."""
 import json
 import os
-import sys
 from unittest.mock import patch
+
+from commands import write_python_command
 
 CHAT = "00000000-0000-0000-0000-000000000002"
 SIGNED_IN = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}
-STAND_IN = """#!{python}
-import json, os, pathlib, sys, time
+STAND_IN = """import json, os, pathlib, sys, time
 here = pathlib.Path(__file__).parent
 if sys.argv[1:3] == ["auth", "status"]:
     print((here / "account").read_text())
     sys.exit(0)
-call = {{"argv": [pathlib.Path(sys.argv[0]).name, *sys.argv[1:]], "cwd": os.getcwd(), "env": dict(os.environ),
-        "files": os.listdir(), "prompt": sys.stdin.read() if {{"exec", "-p"}} & set(sys.argv) else ""}}
+call = {"argv": [pathlib.Path(sys.argv[0]).stem, *sys.argv[1:]], "cwd": os.getcwd(), "env": dict(os.environ),
+        "files": os.listdir(), "prompt": sys.stdin.read() if {"exec", "-p"} & set(sys.argv) else ""}
 (here / "call").write_text(json.dumps(call))
 print((here / "stdout").read_text(), end="", flush=True)
 time.sleep(float((here / "delay").read_text()))
@@ -33,9 +33,7 @@ class StandInAgents:
         self.folder = folder
         folder.mkdir()
         for name in ("codex", "claude"):
-            script = folder / name
-            script.write_text(STAND_IN.format(python=sys.executable))
-            script.chmod(0o755)
+            write_python_command(folder / name, STAND_IN)
         self.answer()
         self.sign_in(SIGNED_IN)
 

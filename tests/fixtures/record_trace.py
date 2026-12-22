@@ -15,7 +15,6 @@ with log.open("a") as out:
 if event["event"] == os.environ.get("TRACE_FIXTURE_FAIL"):
     sys.exit(23)
 if event["event"] == os.environ.get("TRACE_FIXTURE_TIMEOUT"):
-    marker = Path(__file__).with_name("escaped-callback")
-    subprocess.Popen([sys.executable, "-c",
-                      "import time, pathlib, sys; time.sleep(4); pathlib.Path(sys.argv[1]).touch()", str(marker)])
-    time.sleep(15)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    Path(__file__).with_name("callback-child").write_text(str(child.pid))
+    time.sleep(30)

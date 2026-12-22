@@ -1,0 +1,4 @@
+#!/bin/sh
+# Run the script saved beside this command's name with the interpreter that its first line names.
+read -r first < "$0.script"
+exec ${first#??} "$0.script" "$@"

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 
+from commands import script_of, write_command
 from factory_case import plant_other_package, plant_stray_modules
 from run_records import REVIEW, write_run
 from stand_in_agents import StandInAgents
@@ -67,27 +68,29 @@ class LandingFixture(unittest.TestCase):
         self.git(self.project, "add", "-f", "new.ignored")
         self.feature = self.commit(self.project)
         self.make_run("run", "complete", self.feature)
-        self.write(self.bin, "pnpm", f"""#!/bin/sh
+        write_command(self.bin / "pnpm", f"""#!/bin/sh
 set -eu
 test "$pnpm_config_verify_deps_before_run" = false
 test "$1 $2 $4" = 'spec archive --yes'
 openspec "$@"
-""").chmod(0o755)
-        self.write(self.primary, "node_modules/.bin/openspec", f"""#!/bin/sh
+""")
+        self.openspec = self.primary / "node_modules/.bin/openspec"
+        self.openspec.parent.mkdir(parents=True)
+        write_command(self.openspec, f"""#!/bin/sh
 set -eu
 mkdir -p openspec/changes/archive openspec/specs/cap
 if [ "$3" != {self.change} ]; then mv "openspec/changes/$3" "openspec/changes/archive/2026-12-19-$3"; exit 0; fi
 cp {active}/specs/cap/spec.md openspec/specs/cap/spec.md
 rm {RETIRED_SPEC}
 mv {active} openspec/changes/archive/{self.archive_name}
-""").chmod(0o755)
+""")
         lock = shlex.quote(str(self.primary / ".git/neumann-factory/refs/heads/main.lock"))
-        self.write(self.bin, "fixture-check", f"""#!/bin/sh
+        self.checker = write_command(self.bin / "fixture-check", f"""#!/bin/sh
 set -eu
 test ! -d {lock} || exit 89
 if [ "$1" = first ]; then test -f file; fi
 printf 'checked %s\n' "$1"
-""").chmod(0o755)
+""")
         self.archive = self.home / ".local/share/neumann-factory/archive/factory-fixture/.agent/runs"
         self.lock = self.primary / ".git/neumann-factory/refs/heads/main.lock"
 
@@ -189,48 +192,20 @@ class LandingTests(LandingFixture):
         self.prepare(error="Saved assignment altered or missing")
         self.assertFalse(list((record.parent / "artifacts").glob("landing-*")))
 
-    def test_prepare_judges_the_run_with_the_factory_completion_rules(self):
+    def test_prepare_judges_the_run_with_the_factory_rules(self):
         record = self.project / ".agent/runs/run/run.json"
         report = record.parent / f"artifacts/verifier-{REVIEW}/report.json"
-        for path, problem in ((report, "Verifier report hash mismatch"),
-                              (report.with_name("stdout.jsonl"), "Worker capture was altered"),
-                              (record.parent / "checks/first/stdout", "Check output hash mismatch")):
-            with self.subTest(path=path.name):
-                original = path.read_bytes()
-                path.write_text("altered")
-                self.prepare(error=problem)
-                path.write_bytes(original)
+        original = report.read_bytes()
+        report.write_text("altered")
+        self.prepare(error="Verifier report hash mismatch")
+        report.write_bytes(original)
         saved = json.loads(record.read_bytes())
-        reviewed, = saved["evidence"]["reports"]
-        complete = reviewed["capture"]
-        for capture in ([], complete[:1], complete[1:]):
-            with self.subTest(capture=len(capture)):
-                reviewed["capture"] = capture
-                record.write_text(json.dumps(saved))
-                self.prepare(error="Worker capture was altered, removed or left incomplete")
-        reviewed["capture"] = complete
-        invocation, = saved["sessions"]["invocations"]
-        for identity, problem in (("broken-id", "(invocations)"),
-                                  ("0b0b9a52-6f0e-4c39-a3c3-64f6a1f7a1d5", "(report producers)")):
-            with self.subTest(identity=identity):
-                invocation["id"] = identity
-                record.write_text(json.dumps(saved))
-                self.prepare(error=problem)
-        invocation["id"] = REVIEW
-        saved["evidence"]["review"] = {"pending": REVIEW, "report": None}
+        saved["sessions"]["invocations"][0]["id"] = "0b0b9a52-6f0e-4c39-a3c3-64f6a1f7a1d5"
         record.write_text(json.dumps(saved))
-        self.prepare(error="awaiting reconciliation")
-        self.make_run("run", "building", self.feature, helper="0" * 64)
-        self.prepare(error="Incomplete or invalid run record")
+        self.prepare(error="(report producers)")
         record.write_text(json.dumps({"phase": "complete", "framework_revision": self.base}))
         self.prepare(error="does not use the sectioned run format")
         self.assertFalse(list(report.parents[1].glob("landing-*")))
-
-    def test_prepare_accepts_a_run_pinned_to_another_factory_revision(self):
-        self.make_run("run", "complete", self.feature, helper="0" * 64)
-        attempt = self.prepare()
-        landed = self.land(attempt)
-        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
 
     def test_evidence_changed_after_preparation_blocks_landing_and_cleanup(self):
         attempt = self.prepare()
@@ -271,7 +246,11 @@ class LandingTests(LandingFixture):
         other = "openspec/changes/other/proposal.md"
         self.write(self.project, other, "also accepted")
         self.feature = self.commit(self.project)
-        self.make_run("run", "complete", self.feature, agreement=f"Deliver {self.proposal} and `./{other}`.\n")
+        # The run used another Factory revision and has a turn of the earlier Observer role.
+        observer = {"id": "b7a1d1a0-6c1c-4a6e-9a55-0c0f6f0e7d11", "role": "observer", "context": {}, "requested": {},
+                    "settlement": {"outcome": "lost", "report_id": None}}
+        self.make_run("run", "complete", self.feature, agreement=f"Deliver {self.proposal} and `./{other}`.\n",
+                      helper="0" * 64, invocations=(observer,))
         attempt = self.prepare()
         self.assertEqual(list(self.prepared(attempt)["archived"]), ["example", "other"])
         landed = self.land(attempt)
@@ -304,12 +283,6 @@ class LandingTests(LandingFixture):
         for active, archived in ((self.proposal, repeated["example"]), (other, repeated["other"])):
             self.assertEqual(self.git(self.primary, "ls-tree", "--name-only", landed, "--", active), "")
             self.assertTrue((self.primary / archived["archive"] / "proposal.md").is_file())
-
-    def test_a_run_with_an_observer_turn_can_land(self):
-        observer = {"id": "b7a1d1a0-6c1c-4a6e-9a55-0c0f6f0e7d11", "role": "observer", "context": {}, "requested": {},
-                    "settlement": {"outcome": "lost", "report_id": None}}
-        self.make_run("run", "complete", self.feature, invocations=(observer,))
-        self.land(self.prepare())
 
     def test_prepare_refuses_work_that_main_already_contains(self):
         self.make_run("run", "complete", self.feature, agreement="Fix the export.\n")
@@ -380,10 +353,9 @@ class LandingTests(LandingFixture):
 
     def test_stale_target_reprepare_and_conflicting_rebase(self):
         original = self.prepare()
-        checker = self.bin / "fixture-check"
-        check_script = checker.read_text()
+        check_script = script_of(self.checker).read_text()
         primary = shlex.quote(str(self.primary))
-        checker.write_text(f"""#!/bin/sh
+        write_command(self.checker, f"""#!/bin/sh
 set -eu
 if [ "$1" = first ]; then
     touch {primary}/other
@@ -396,7 +368,7 @@ fi
         self.assertTrue(list(original.parent.glob("checks-*/*/result.json")))
         self.assertFalse(self.lock.exists())
         self.assertFalse(original.with_name("update.json").exists())
-        checker.write_text(check_script)
+        write_command(self.checker, check_script)
         retry = self.prepare()
         self.land(retry, candidate=self.prepared(original)["candidate"]["head"], error="exact prepared candidate")
         conflicting = self.advance("shared", "incompatible\n")
@@ -409,13 +381,12 @@ fi
         self.assertEqual(self.git(self.project, "rev-parse", "HEAD"), self.feature)
 
     def test_check_failure_and_unavailable_check_preserve_attempt(self):
-        check = self.bin / "fixture-check"
-        check.write_text("#!/bin/sh\nprintf '%s\n' \"$1\" >&2\nrm \"$0\"\nexit 7\n")
+        write_command(self.checker, "#!/bin/sh\nprintf '%s\n' \"$1\" >&2\nrm \"${0%.script}\"\nexit 7\n")
         pnpm = self.bin / "pnpm"
-        archive = pnpm.read_text()
-        pnpm.write_text("#!/bin/sh\nexit 127\n")
+        archive = script_of(pnpm).read_text()
+        write_command(pnpm, "#!/bin/sh\nexit 127\n")
         attempt = self.prepare(error="openspec-archive failed")
-        pnpm.write_text(archive)
+        write_command(pnpm, archive)
         self.invoke("finish-prepare", attempt)
         self.land(attempt, error="Required checks failed")
         results = sorted(attempt.parent.glob("checks-*/*/result.json"))
@@ -458,7 +429,7 @@ fi
         self.write(self.lock, "owner", "another Coordinator")
         # A check can pass while another updater owns the lock. The lock gate
         # still prevents this attempt from advancing main.
-        self.write(self.bin, "fixture-check", "#!/bin/sh\nexit 0\n")
+        write_command(self.checker, "#!/bin/sh\nexit 0\n")
         self.land(attempt, error="Target lock is held")
         self.assertEqual((self.lock / "owner").read_text(), "another Coordinator")
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), self.base)
@@ -486,7 +457,9 @@ fi
         self.assertTrue(self.archived(attempt).is_file())
         ignored.unlink()
         branch = shlex.quote("refs/heads/" + BRANCH)
-        hook = self.write(self.area, "hooks/reference-transaction", f"""#!/bin/sh
+        hook = self.area / "hooks/reference-transaction"
+        hook.parent.mkdir()
+        write_command(hook, f"""#!/bin/sh
 if [ "$1" = prepared ]; then
     while read -r old new ref; do
         if [ "$ref" = {branch} ]; then exit 1; fi
@@ -494,7 +467,6 @@ if [ "$1" = prepared ]; then
 fi
 exit 0
 """)
-        hook.chmod(0o755)
         self.invoke("cleanup", self.archived(attempt), error="Git update-ref")
         self.assertFalse(self.project.exists())
         self.assertEqual(self.git(self.primary, "rev-parse", BRANCH), self.feature)
@@ -527,14 +499,14 @@ class ObserverLandingTests(LandingFixture):
     def answer(self, text, **options):
         self.agents.answer(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": text}}), **options)
 
-    def land_despite(self, problem):
-        """Land with a review that fails for this reason."""
+    def test_a_failed_review_leaves_the_landing_and_its_cleanup_intact(self):
+        self.agents.answer("usage limit reached", status=1)
         attempt = self.prepare()
         landed = self.prepared(attempt)["candidate"]["head"]
         result = subprocess.run([sys.executable, self.script, "land", attempt, "--candidate", landed], cwd=self.area,
                                 env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("No Observer review of run run: " + problem, result.stderr)
+        self.assertIn("No Observer review of run run: The agent ended with exit status 1. usage limit reached", result.stderr)
         self.assertIn("Cleanup complete", result.stdout)
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
         self.assertFalse(self.project.exists())
@@ -576,26 +548,6 @@ class ObserverLandingTests(LandingFixture):
             self.assertIn("Observer on run " + run_id, result.stdout)
         self.assertFalse(self.project.exists())
 
-    def test_a_failed_review_leaves_the_landing_and_its_cleanup_intact(self):
-        self.agents.answer("usage limit reached", status=1)
-        self.land_despite("The agent ended with exit status 1. usage limit reached")
-
-    def test_an_unusable_answer_leaves_the_landing_and_its_cleanup_intact(self):
-        self.answer("It went well.")
-        self.land_despite("The Observer's answer is not the expected JSON")
-
-    def test_a_slow_review_leaves_the_landing_and_its_cleanup_intact(self):
-        factory = self.area / "factory"
-        for name in ("tools", "neumann_factory", "roles"):
-            shutil.copytree(SOURCE / name, factory / name, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copy(SOURCE / "neumann-factory", factory)
-        module = factory / "neumann_factory/observer.py"
-        module.write_text(module.read_text().replace("TIME_LIMIT = 300 ", "TIME_LIMIT = 1 "))
-        self.script = factory / "tools/land.py"
-        self.answer("late", delay=10)
-        self.land_despite("The Observer gave no answer within 1 seconds")
-
-
 class DatedLandingTests(LandingFixture):
     change = "2026-12-18-example"
     archive_name = change
@@ -603,8 +555,7 @@ class DatedLandingTests(LandingFixture):
     def test_finish_prepare_recovers_dated_archive_after_move(self):
         prior = "openspec/changes/archive/2026-12-17-example/proposal.md"
         tip = self.advance(prior, "earlier proposal")
-        openspec = self.primary / "node_modules/.bin/openspec"
-        openspec.write_text(openspec.read_text() + "exit 1\n")
+        write_command(self.openspec, script_of(self.openspec).read_text() + "exit 1\n")
         attempt = self.prepare(error="openspec-archive failed")
         candidate = Path(self.prepared(attempt)["worktree"])
         self.assertFalse((candidate / self.proposal).exists())

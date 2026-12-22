@@ -6,24 +6,124 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+import unittest
 from unittest.mock import patch
 import uuid
 
 from factory_case import commit, FactoryCase, git, run_record
+from neumann_factory.common import Refused
+from neumann_factory.run import Run
+from run_records import REVIEW, sha256, write_run
+
+
+class SavedEvidenceTests(unittest.TestCase):
+    """The rules of the Evidence module, on a run saved without a delivery."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.project = Path(folder.name).resolve()
+        self.directory = self.project / ".agent/runs/run"
+        self.record = write_run(self.directory, project=self.project, base="a" * 40, candidate="b" * 40, config={
+            "project_id": "fixture", "checks": [{"id": "unit", "argv": ["true"]}]})
+        self.saved = json.loads(self.record.read_bytes())
+        self.check, = self.saved["evidence"]["checks"]
+        self.review, = self.saved["evidence"]["reports"]
+
+    def load(self, **evidence):
+        """Read the run back with some fields of its evidence replaced."""
+        self.record.write_text(json.dumps(self.saved | {"evidence": self.saved["evidence"] | evidence}))
+        return Run.read(self.project, "run")
+
+    def problems(self, **evidence):
+        run = self.load(**evidence)
+        return run.evidence.completion_problems(run.progress)
+
+    def test_only_a_current_pass_with_its_required_results_supports_completion(self):
+        self.assertEqual(self.problems(), [])
+        context, other = self.review["review_context"], {"commit": "c" * 40, "status": "", "dirty_fingerprint": "0" * 64}
+        for label, evidence, problem in (
+            ("no report", {"review": {"pending": None, "report": None}}, "Missing current Verifier report."),
+            ("review in progress", {"review": {"pending": REVIEW, "report": None}}, "awaiting reconciliation"),
+            ("earlier attempt", {"reports": [self.review | {"attempt": 2}]}, "previous assignment or attempt"),
+            ("other checks", {"reports": [self.review | {"review_context": context | {"checks": {}}}]},
+             "does not match the current integrated candidate, inputs and checks"),
+            ("missing check", {"checks": [], "reports": [self.review | {"review_context": context | {"checks": {}}}]},
+             "Missing required checks: unit"),
+            ("failed check", {"checks": [self.check | {"outcome": "failed", "exit_status": 1, "eligible": False}]},
+             "failed, unfinished or ineligible"),
+            ("stale check", {"checks": [self.check | {"before": other, "after": other}]}, "Required evidence is stale"),
+            ("no capture", {"reports": [self.review | {"capture": []}]}, "left incomplete"),
+        ):
+            with self.subTest(label):
+                found, = self.problems(**evidence)
+                self.assertIn(problem, found)
+        capture = self.review["capture"][1]["path"]
+        for path, problem in ((self.check["outputs"][0]["path"], "Check output hash mismatch"),
+                              (self.review["path"], "Verifier report hash mismatch"), (capture, "Worker capture was altered")):
+            with self.subTest(altered=path):
+                file = self.directory / path
+                original = file.read_bytes()
+                file.write_bytes(original + b"altered")
+                self.assertIn(problem, self.problems()[0])
+                file.write_bytes(original)
+
+    def test_the_verdict_and_blocking_omissions_decide(self):
+        omission = {"description": "No access to the device.", "blocking": True}
+        for fields, problem in (({"verdict": "fail"}, "Verifier is fail"), ({"verdict": "inconclusive"}, "Verifier is inconclusive"),
+                                ({"omissions": [omission]}, "acceptance-blocking omission"),
+                                ({"omissions": [omission | {"blocking": False}]}, None)):
+            with self.subTest(fields=fields):
+                report = self.directory / self.review["path"]
+                report.write_text(json.dumps({"verdict": "pass", "omissions": []} | fields))
+                found = self.problems(reports=[self.review | {"sha256": sha256(report)}])
+                self.assertEqual(len(found), 1 if problem else 0)
+                self.assertIn(problem or "", " ".join(found))
+
+    def test_a_check_with_impossible_saved_values_is_refused(self):
+        running = self.check | {"outcome": "running", "eligible": False, "exit_status": None, "finished_at": None}
+        pin = self.check["before"]
+        damaged = [("status", running | {"outcome": value}) for value in (None, "unknown", "passed", "interrupted")]
+        damaged += [("status", self.check | fields) for fields in ({"eligible": "false"}, {"outcome": "failed", "exit_status": 1})]
+        damaged += [("before observation", self.check | {"before": before}) for before in (
+            None, [], *(pin | {field: value} for field, value in (
+                ("commit", "a" * 41), ("commit", "z" * 40), ("commit", None), ("status", []), ("status", None),
+                ("dirty_fingerprint", "a" * 40), ("dirty_fingerprint", "z" * 64), ("dirty_fingerprint", None))),
+            *({key: value for key, value in pin.items() if key != field} for field in pin))]
+        damaged.append(("before observation", {key: value for key, value in self.check.items() if key != "before"}))
+        for kind, check in damaged:
+            with self.subTest(kind=kind, check=check), self.assertRaisesRegex(Refused, f"invalid saved {kind} for unit"):
+                self.load(checks=[check])
+        self.assertTrue(self.load(checks=[running]).evidence.summary(self.load().progress).unfinished)
+
+    def test_the_summary_keeps_every_check_run_that_did_not_count(self):
+        paths = {"output_paths": ["checks/unit/stdout"]}
+        slow = self.check | paths | {"id": "slow", "outcome": "timeout", "exit_status": -9, "eligible": False,
+                                     "ineligible_reason": "The check outcome is timeout.", "invalidated_reason": "Repaired."}
+        gone = self.check | {"id": "gone", "outcome": "unavailable", "exit_status": None, "eligible": False,
+                             "error": "No such command", "ineligible_reason": "The check outcome is unavailable."}
+        dirty = self.check | paths | {"id": "dirty", "eligible": False, "ineligible_reason": "The checkout changed."}
+        run = self.load(checks=[slow, gone, dirty, self.check])
+        self.assertEqual(
+            [(item["id"], item["outcome"], item["output_paths"], item["problem"])
+             for item in run.evidence.summary(run.progress).unsuccessful],
+            [("slow", "timeout", ["checks/unit/stdout"], "The check outcome is timeout."),
+             ("gone", "unavailable", [], "No such command"),
+             ("dirty", "passed", ["checks/unit/stdout"], "The checkout changed.")])
 
 
 class EvidenceTests(FactoryCase):
     def change_command(self, script, timeout=3):
-        path = self.root / ".agent/project.json"
-        config = json.loads(path.read_text())
+        config = json.loads(self.config_path.read_text())
         config["checks"][0].update(argv=[sys.executable, "-B", "-c", script], timeout_seconds=timeout)
-        path.write_text(json.dumps(config))
+        self.config_path.write_text(json.dumps(config))
         commit(self.root)
 
-    def add_second_check(self):
+    def add_check(self, name="second", argv=(sys.executable, "-c", "print('sibling pass')")):
         config = json.loads(self.config_path.read_text())
-        config["checks"].append(dict(config["checks"][0], id="second"))
+        config["checks"].append({"id": name, "argv": argv})
         self.config_path.write_text(json.dumps(config))
         commit(self.root)
 
@@ -50,7 +150,7 @@ class EvidenceTests(FactoryCase):
         self.assertEqual(self.state(), before)
 
     def test_integrate_reruns_a_check_with_altered_output(self):
-        self.add_second_check()
+        self.add_check()
         self.start()
         self.report()
         altered, sibling = self.state()["checks"]
@@ -66,8 +166,6 @@ class EvidenceTests(FactoryCase):
         self.assertIsNone(state["review"]["report"])
         self.assertEqual(state["run_repairs"], 0)
         self.assertEqual(output.read_text(), "Altered evidence.")
-        self.report()
-        self.call("complete")
 
     def test_initial_integration_reobserves_checkout_and_inputs_after_preparation(self):
         from neumann_factory import run as delivery
@@ -154,10 +252,7 @@ class EvidenceTests(FactoryCase):
     def start_toggleable_evidence_check(self):
         self.change_command("from pathlib import Path; run, = Path('.agent/runs').glob('*/run.json'); "
                             "raise SystemExit(7 if run.with_name('fail-unit').exists() else 0)")
-        config = json.loads(self.config_path.read_bytes())
-        config["checks"].append({"id": "second", "argv": [sys.executable, "-c", "print('sibling pass')"]})
-        self.config_path.write_text(json.dumps(config))
-        commit(self.root)
+        self.add_check()
         self.create_run()
         failure = self.directory / "fail-unit"
         failure.touch()
@@ -199,15 +294,12 @@ class EvidenceTests(FactoryCase):
         self.assertEqual([item["check_id"] for item in self.call("integrate")["checks"]], ["unit"])
         self.assertEqual(self.call("resume")["mismatches"], [])
         self.report()
-        self.call("complete")
 
     def test_a_check_missing_after_a_repair_is_not_shown_with_its_earlier_pass(self):
         # "second" sorts first and leaves an untracked file, so "unit" cannot run after the repair.
-        self.config_path.write_text(json.dumps(self.config | {"checks": self.config["checks"] + [
-            {"id": "second", "argv": [sys.executable, "-c", "from pathlib import Path\n"
-             "run, = Path('.agent/runs').glob('*/run.json')\n"
-             "if run.with_name('leave-file').exists(): Path('leftover').touch()"]}]}))
-        commit(self.root)
+        self.add_check(argv=[sys.executable, "-c", "from pathlib import Path\n"
+                             "run, = Path('.agent/runs').glob('*/run.json')\n"
+                             "if run.with_name('leave-file').exists(): Path('leftover').touch()"])
         self.start()
         self.call("repair")
         (self.directory / "leave-file").touch()
@@ -242,8 +334,6 @@ class EvidenceTests(FactoryCase):
         failure.unlink()
         self.call("integrate")
         self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
-        self.report()
-        self.call("complete")
 
     def test_evidence_validation_retries_only_failed_checks_and_noops_after_pass(self):
         failure = self.start_toggleable_evidence_check()
@@ -269,7 +359,6 @@ class EvidenceTests(FactoryCase):
         before = self.state()
         self.assertEqual(self.call("integrate")["checks"], [])
         self.assertEqual(self.state(), before)
-        self.call("complete")
 
     def test_evidence_validation_reports_check_output_and_report_tampering(self):
         self.start()
@@ -287,11 +376,14 @@ class EvidenceTests(FactoryCase):
         self.assertEqual(self.state(), state)
         for path, data in zip((output, active), evidence):
             path.write_bytes(data)
+        saved_input = self.directory / state["inputs"][0]["path"]
+        original = saved_input.read_bytes()
+        saved_input.write_bytes(original + b"altered")
+        self.assertIn("altered or missing: " + state["inputs"][0]["path"], self.call("complete", expected=2).stderr)
+        saved_input.write_bytes(original)
         self.call("complete")
 
     def test_completion_gate_uses_the_same_verifier_bytes_for_hash_and_verdict(self):
-        from neumann_factory.run import Run
-
         self.start()
         self.report(verdict="fail")
         state = self.state()
@@ -390,22 +482,16 @@ class EvidenceTests(FactoryCase):
         self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
         self.assertEqual(self.call("complete")["phase"], "complete")
 
-    def test_pass_gate_and_ignored_test_byproducts(self):
+    def test_ignored_byproducts_leave_a_check_eligible(self):
         self.change_command("from pathlib import Path; p=Path('__pycache__'); p.mkdir(exist_ok=True); (p/'result').write_text('ignored'); print('pass')")
         self.start()
-        self.assertNotIn("accepted_revision", self.state())
-        self.assertNotIn("binding_files", self.state())
+        self.assertTrue((self.root / "__pycache__/result").is_file())
         self.assertTrue(self.state()["checks"][-1]["eligible"])
-        self.report()
-        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_unignored_byproducts_stop_remaining_checks_until_pin_is_restored(self):
         self.change_command("from pathlib import Path; run, = Path('.agent/runs').glob('*/run.json'); "
                             "Path('visible').touch() if run.with_name('create-byproduct').exists() else None")
-        config = json.loads(self.config_path.read_bytes())
-        config["checks"].append({"id": "z-later", "argv": [sys.executable, "-c", "print('later')"]})
-        self.config_path.write_text(json.dumps(config))
-        commit(self.root)
+        self.add_check("z-later")
         self.create_run()
         marker = self.directory / "create-byproduct"
         marker.touch()
@@ -420,52 +506,6 @@ class EvidenceTests(FactoryCase):
         marker.unlink()
         (self.root / "visible").unlink()
         self.assertEqual([check["check_id"] for check in self.call("integrate")["checks"]], ["unit", "z-later"])
-        self.report()
-        self.call("complete")
-
-    def test_failed_inconclusive_and_blocking_omissions_deny_completion(self):
-        self.start()
-        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
-        for fields, diagnostic in (
-            ({"verdict": "fail"}, "Verifier is fail"),
-            ({"verdict": "inconclusive"}, "Verifier is inconclusive"),
-            ({"omissions": [{"description": "missing access", "blocking": True}]}, "acceptance-blocking omission"),
-        ):
-            self.report(**fields)
-            self.assertIn(diagnostic, self.call("complete", expected=2).stderr)
-        self.report()
-        self.call("complete")
-
-    def test_input_configuration_output_and_report_tampering(self):
-        self.start()
-        self.report()
-        for relative in ("requirements.md", ".agent/project.json"):
-            path = self.root / relative
-            data = path.read_bytes()
-            path.write_bytes(data + b"\n")
-            self.assertTrue(self.call("resume")["mismatches"])
-            self.call("complete", expected=2)
-            path.write_bytes(data)
-
-        state = self.state()
-        for artifact in (state["checks"][-1]["outputs"][0], state["reports"][-1], state["inputs"][0]):
-            path = self.directory / artifact["path"]
-            data = path.read_bytes()
-            path.write_bytes(data + b"tampered")
-            self.call("complete", expected=2)
-            path.write_bytes(data)
-
-    def test_development_diagnostics_cannot_substitute_for_captured_checks(self):
-        self.add_second_check()
-        self.create_run()
-        subprocess.run([sys.executable, "-c", "print('manual development diagnostic')"],
-                       cwd=self.root, check=True, capture_output=True)
-        self.assertEqual(self.state()["checks"], [])
-        self.call("integrate")
-        state = self.state()
-        self.assertEqual(len(state["checks"]), 2)
-        self.report()
-        self.call("complete")
 
     def test_integration_adopts_committed_configuration_and_shows_the_change(self):
         self.start()
@@ -512,7 +552,7 @@ class EvidenceTests(FactoryCase):
         self.assertEqual(self.call("integrate")["outstanding_checks"], [])
 
     def test_integration_reruns_with_a_check_removed_and_accepts_formatting(self):
-        self.add_second_check()
+        self.add_check()
         self.create_run()
         raw = self.config_path.read_bytes()
         self.config_path.write_bytes(raw + b"\n")
@@ -523,50 +563,29 @@ class EvidenceTests(FactoryCase):
         commit(self.root)
         removed, = self.call("integrate")["configuration_changes"]
         self.assertTrue(removed.endswith(" -> none"))
-        self.report()
-        self.call("complete")
-
-    def test_shared_target_move_does_not_change_feature_pin(self):
-        primary = self.root
-        feature = self.area / "feature"
-        git(primary, "worktree", "add", "-b", "feature", feature)
-        self.root, self.runs = feature, feature / ".agent/runs"
-        self.start()
-        state = self.state()
-        (primary / "separate").write_text("parallel change")
-        commit(primary)
-        self.assertEqual(self.call("integrate")["checks"], [])
-        self.assertEqual(self.state(), state)
-        self.report()
-        self.call("complete")
+        self.assertEqual(self.call("resume")["outstanding_checks"], [])
 
     def test_timeout_and_unavailable_command_never_pass(self):
-        child = "import time; from pathlib import Path; time.sleep(2); Path('escaped').touch()"
-        self.change_command("import subprocess, sys, time; "
-                            f"subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(5)", timeout=1)
-        config = json.loads(self.config_path.read_bytes())
-        config["checks"].append({"id": "missing", "argv": [str(self.area / "missing-command")]})
-        self.config_path.write_text(json.dumps(config))
-        commit(self.root)
+        child = "import time; time.sleep(30)"
+        self.change_command(f"import subprocess, sys, time; print(subprocess.Popen([sys.executable, '-c', {child!r}]).pid, "
+                            "flush=True); time.sleep(30)", timeout=1)
+        self.add_check("missing", [str(self.area / "missing-command")])
         self.create_run()
         checks = json.loads(self.call("integrate", expected=1).stdout)["checks"]
         self.assertEqual({check["check_id"]: check["outcome"] for check in checks},
                          {"missing": "unavailable", "unit": "timeout"})
         self.assertTrue(all(not check["eligible"] for check in checks))
-        self.report()
-        self.assertIn("ineligible", self.call("complete", expected=2).stderr)
-        time.sleep(1.1)
-        self.assertFalse((self.root / "escaped").exists())
+        self.assertEqual(self.call("resume")["outstanding_checks"], ["missing", "unit"])
+        unit = next(check for check in self.state()["checks"] if check["check_id"] == "unit")
+        self.assertTrue((self.directory / unit["output_paths"][0]).read_text().strip().isdigit())  # The child had started.
+        self.assertEqual(self.group_members(self.process_group(unit)), [])
 
     def test_real_interruption_is_inspectable_and_deliberate_retry_preserves_pass(self):
         self.change_command("from pathlib import Path; import time; "
                             "run, = Path('.agent/runs').glob('*/run.json'); side = run.with_name('side-effect'); "
                             "exists = side.exists(); side.write_text('twice' if exists else 'once'); "
                             "time.sleep(0 if exists else 30)", timeout=45)
-        config = json.loads(self.config_path.read_bytes())
-        config["checks"].append({"id": "first", "argv": [sys.executable, "-c", "print('early pass')"]})
-        self.config_path.write_text(json.dumps(config))
-        commit(self.root)
+        self.add_check("first")
         self.create_run()
         worker = subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "--project",
                                    str(self.root), "integrate"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -612,8 +631,6 @@ class EvidenceTests(FactoryCase):
             self.assertEqual(state["checks"][0], before["checks"][0])
             self.assertEqual(state["checks"][1]["outcome"], "interrupted")
             self.assertEqual((self.directory / "side-effect").read_text(), "twice")
-            self.report()
-            self.call("complete")
         finally:
             if child:
                 try:

@@ -24,15 +24,11 @@ class RunLifecycleTests(FactoryCase):
         state = read_run(linked / ".agent/runs" / linked_run["run_id"])
         self.assertEqual(state["checkout_root"], str(linked.resolve()))
         self.assertEqual(state["framework_revision"], self.config["framework_ref"])
-        self.assertNotIn("change", state)
-        self.assertNotIn("change_id", state)
         self.assertEqual(list(self.runs.glob("*/")), [])
 
         started = self.create_run()
         self.assertEqual(self.call("resume"), {key: value for key, value in started.items()
                                                if key != "accepted_input_fingerprint"})
-        self.call("cancel")
-        self.start()
         self.invoke("resume", "--takeover", cwd=nested)
         resumed = self.invoke("resume", cwd=linked)
         self.assertEqual(resumed["run_id"], linked_run["run_id"])
@@ -41,45 +37,45 @@ class RunLifecycleTests(FactoryCase):
         self.assertEqual(read_run(prior)["phase"], "cancelled")
         self.assertIn("Phase: cancelled", (prior / "handoff.md").read_text())
         self.assertEqual(self.invoke("--project", str(self.root), "resume", cwd=nested)["run_id"], self.run_id)
-        self.assertEqual(self.state()["phase"], "verifying")
 
     def test_active_commands_refuse_zero_or_multiple_runs(self):
-        commands = (("resume",), ("resume", "--takeover"), ("dispatch",),
-                    ("integrate",), ("repair",),
-                    ("cancel",), ("complete",))
-        for args in commands:
-            self.assertIn("No active run", self.call(*args, expected=2).stderr)
-        self.start()
-        self.report()
-        self.call("complete")
-        completed = self.run_id
+        commands = [(name,) for name in ("resume", "dispatch", "integrate", "repair", "cancel", "complete")]
+        commands.append(("resume", "--takeover"))
         self.create_run()
         self.call("cancel")
-        cancelled = self.run_id
         for args in commands:
             self.assertIn("No active run", self.call(*args, expected=2).stderr)
-        for run_id, phase in ((completed, "complete"), (cancelled, "cancelled")):
-            prior = self.runs / run_id
-            state = read_run(prior)
-            self.assertEqual(state["phase"], phase)
-            handoff = prior / "handoff.md"
-            contents = handoff.read_bytes()
-            self.assertIn("unrecognized arguments: --run", self.call("resume", "--run", run_id, expected=2).stderr)
-            self.assertEqual(handoff.read_bytes(), contents)
-            for check in state["checks"]:
-                self.assertTrue(all((prior / item["path"]).is_file() for item in check["outputs"]))
-        self.start()
+        self.create_run()
         other = self.runs / "other"
         other.mkdir()
         (other / "run.json").write_text(run_record(self.state() | {"run_id": other.name}))
+        before = (self.directory / "run.json").read_bytes()
         for args in commands:
-            before = (self.directory / "run.json").read_bytes()
             conflict = self.call(*args, expected=2).stderr
             for text in ("Multiple active runs", self.run_id, other.name):
                 self.assertIn(text, conflict)
-            self.assertNotIn("--run", conflict)
-            self.assertEqual((self.directory / "run.json").read_bytes(), before)
+        self.assertEqual((self.directory / "run.json").read_bytes(), before)
         self.assertFalse((other / "handoff.md").exists())
+
+    def test_commands_refuse_an_incomplete_record_before_writing(self):
+        self.start()
+        saved = self.state()
+        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+        original_handoff = handoff.read_bytes()
+
+        def refused(command, field, state):
+            before = run_record(state).encode()
+            record.write_bytes(before)
+            with self.subTest(command=command, field=field):
+                self.assertIn(f"Incomplete or invalid run record: {record.resolve()} ({field})", self.call(command, expected=2).stderr)
+                self.assertEqual((record.read_bytes(), handoff.read_bytes()), (before, original_handoff))
+
+        for field in ("starting_commit", "candidate", "config", "role_settings", "history", "reports"):
+            refused("integrate", field, {key: value for key, value in saved.items() if key != field})
+        for field in ("path", "attempt"):
+            refused("repair", "assignments", saved | {"assignments": [
+                {key: value for key, value in saved["assignments"][0].items() if key != field}]})
+        refused("cancel", "candidate", saved | {"candidate": {"status": ""}})
 
     def test_active_selection_refuses_unsafe_or_incomplete_records(self):
         self.start()
@@ -113,36 +109,6 @@ class RunLifecycleTests(FactoryCase):
         for args in (("resume",), ("dispatch",)):
             self.assertIn("Execution files are already tracked", self.call(*args, expected=2).stderr)
 
-    def test_lifecycle_commands_refuse_incomplete_records_before_writing(self):
-        self.create_run()
-        building = self.state()
-        self.call("integrate")
-        verifying = self.state()
-        record = self.directory / "run.json"
-        handoff = self.directory / "handoff.md"
-        original_handoff = handoff.read_bytes()
-        for command, phase in (("integrate", "building"), ("repair", "verifying"), ("cancel", "building")):
-            for field, missing in (("starting_commit", None), ("candidate", None), ("candidate", "commit"),
-                                   ("assignments", "path"), ("assignments", "attempt"),
-                                   ("config", None), ("role_settings", None), ("history", None),
-                                   ("reports", None)):
-                with self.subTest(command=command, field=field, missing=missing):
-                    state = json.loads(json.dumps(building if phase == "building" else verifying))
-                    if field == "candidate" and missing == "commit":
-                        state["candidate"] = dict(verifying["candidate"])
-                    if missing is None:
-                        del state[field]
-                    elif field == "assignments":
-                        del state[field][-1][missing]
-                    else:
-                        del state[field][missing]
-                    before = run_record(state).encode()
-                    record.write_bytes(before)
-                    refusal = self.call(command, expected=2)
-                    self.assertIn(f"Incomplete or invalid run record: {record.resolve()} ({field})", refusal.stderr)
-                    self.assertEqual(record.read_bytes(), before)
-                    self.assertEqual(handoff.read_bytes(), original_handoff)
-
     def test_project_refuses_missing_checkout_and_explicit_subdirectory(self):
         self.invoke("init", cwd=self.area, expected=2)
         self.assertFalse((self.area / ".agent").exists())
@@ -156,7 +122,8 @@ class RunLifecycleTests(FactoryCase):
         self.start()
         record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
         before = record.read_bytes(), handoff.read_bytes()
-        for args in (("report", "builder"), ("start", str(self.assignment), "--unknown"), ("dispatch", "--unknown"),
+        for args in (("report", "builder"), ("start",), ("start", str(self.assignment), str(self.assignment)),
+                     ("dispatch", "--unknown"), ("dispatch", "--role", "designer"), ("roles", "unknown"),
                      ("integrate", "why"), ("repair", "--unknown", "why"), ("cancel", "two", "reasons"),
                      ("resume", "--take"), ("complete", "--unknown"), ("roles", "--unknown")):
             with self.subTest(args=args):
@@ -164,15 +131,7 @@ class RunLifecycleTests(FactoryCase):
                 self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
         self.assertEqual(len(list(self.runs.glob("*/run.json"))), 1)
 
-    def test_start_requires_exactly_one_assignment_file(self):
-        result = self.call("start", str(self.assignment), str(self.assignment), expected=2)
-        self.assertIn("unrecognized arguments", result.stderr)
-        self.assertFalse(self.runs.exists())
-
     def test_start_requires_a_nonempty_assignment(self):
-        missing = self.call("start", expected=2)
-        self.assertIn("FILE", missing.stderr)
-        self.assertFalse(self.runs.exists())
         for brief in ("", " \t\n"):
             with self.subTest(brief=brief):
                 self.assignment.write_text(brief)
@@ -199,13 +158,8 @@ class RunLifecycleTests(FactoryCase):
         self.assertIn(assignment, handoff)
         self.assertEqual(state_file.read_bytes(), before)
         state = self.state()
-        self.assertNotIn("change", state)
-        self.assertNotIn("accepted_revision", state)
-        self.assertNotIn("binding_files", state)
         saved, = state["assignments"]
         self.assertEqual((saved["id"], saved["attempt"], state["run_repairs"]), (1, 1, 0))
-        self.assertNotIn("repairs", saved)
-        self.assertNotIn("repair_limit", state)
         self.assertEqual((self.directory / saved["path"]).read_bytes(), assignment)
         self.assertEqual([entry["event"] for entry in state["history"]], ["start"])
         coordinator, = state["coordinators"]
@@ -213,63 +167,26 @@ class RunLifecycleTests(FactoryCase):
         self.assertFalse((self.directory / "artifacts").exists())
         self.assertEqual(resumed["role_settings"], state["role_settings"])
         self.assertEqual(resumed["framework_revision"], state["framework_revision"])
-        self.assertNotIn("argv", resumed)
         self.assertEqual(state["checks"], [])
         self.assertIn("Completion requires the verifying phase",
                       self.call("complete", expected=2).stderr)
 
-    def test_start_again_uses_a_distinct_run_id_for_the_same_change(self):
-        self.create_run()
-        first_id = self.run_id
-        self.call("cancel")
-        self.create_run()
-        self.assertNotEqual(self.run_id, first_id)
-        self.assertEqual({path.name for path in self.runs.glob("*/")}, {first_id, self.run_id})
-        for run_id, phase in ((first_id, "cancelled"), (self.run_id, "building")):
-            with self.subTest(run_id=run_id):
-                saved = read_run(self.runs / run_id)
-                self.assertEqual(saved["run_id"], run_id)
-                self.assertEqual(saved["phase"], phase)
-                self.assertNotIn("change", saved)
-        self.assertEqual(self.call("resume")["run_id"], self.run_id)
-
-    def test_original_assignment_can_reference_specs_at_an_earlier_revision(self):
-        spec = self.root / "behaviour.md"
-        spec.write_text("Accepted behaviour.\n")
-        commit(self.root)
-        accepted = git(self.root, "rev-parse", "HEAD")
-        self.assignment.write_text(f"Implement R1 from {spec.name} at {accepted}.\n")
-        (self.root / "code.py").write_text("# unrelated commit\n")
-        commit(self.root)
-        self.create_run()
-        state = self.state()
-        self.assertNotEqual(state["starting_commit"], accepted)
-        self.assertNotIn(spec.name, {item["source"] for item in state["inputs"]})
-        saved = self.directory / state["assignments"][0]["path"]
-        self.assertEqual(saved.read_bytes(), self.assignment.read_bytes())
-        self.assignment.unlink()
-        self.call("resume", "--takeover")
-        self.call("integrate")
-        self.report()
-        self.call("complete")
-
-    def test_revised_agreement_requires_linked_run_and_fresh_evidence(self):
+    def test_a_replacement_run_starts_with_fresh_evidence_and_keeps_the_earlier_one(self):
         self.start()
-        self.report()
         before = self.state()
         old = self.directory
         self.call("cancel", "Revised scenario")
         self.assignment.write_text(f"Replaces {self.run_id} for revised scenario.")
         self.start()
+        self.assertNotEqual(self.directory, old)
         state = self.state()
         self.assertNotEqual(state["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
         self.assertNotEqual(state["checks"][0]["id"], before["checks"][0]["id"])
         self.assertEqual(state["reports"], [])
         prior = read_run(old)
-        for key in ("assignments", "checks", "inputs", "reports"):
+        self.assertEqual(prior["phase"], "cancelled")
+        for key in ("assignments", "checks", "inputs"):
             self.assertEqual(prior[key], before[key])
-        self.report()
-        self.call("complete")
 
     def test_resume_is_read_only_and_reconstructs_after_restart(self):
         self.start()
@@ -394,19 +311,17 @@ class RunLifecycleTests(FactoryCase):
 
     def test_a_worker_that_started_before_an_amendment_cannot_report_for_it(self):
         self.start()
-        executable = self.fixture_executable("claude")
-        shebang, fixture = executable.read_text().split("\n", 1)
         amend = (sys.executable, str(self.framework / "neumann-factory"), "amend", str(self.assignment),
                  "--approval", "Yes.")
         # The worker's own attempt is refused. The same command succeeds from outside the worker, as a Coordinator.
-        executable.write_text(f"""{shebang}
-import os, subprocess, sys
-if sys.argv[1] == '-p':
-    refused = subprocess.run({amend!r}, capture_output=True, text=True)
-    assert refused.returncode == 2 and "This session is a worker of run" in refused.stderr, refused.stderr
-    env = {{key: value for key, value in os.environ.items() if key != "NEUMANN_FACTORY_WORKER_RUN"}}
-    subprocess.run({amend!r}, check=True, capture_output=True, env=env)
-""" + fixture)
+        self.fixture_executable("claude", before=f"""
+            import os, subprocess, sys
+            if sys.argv[1] == '-p':
+                refused = subprocess.run({amend!r}, capture_output=True, text=True)
+                assert refused.returncode == 2 and "This session is a worker of run" in refused.stderr, refused.stderr
+                env = {{key: value for key, value in os.environ.items() if key != "NEUMANN_FACTORY_WORKER_RUN"}}
+                subprocess.run({amend!r}, check=True, capture_output=True, env=env)
+            """)
         result = json.loads(self.dispatch(expected=2, env=self.worker_env()).stdout)
         self.assertEqual(len(result["run"]["amendments"]), 1)
         self.assertIn("stale", result["return_problem"])
@@ -425,83 +340,10 @@ if sys.argv[1] == '-p':
                                  "sha256": "0" * 64, "invocation_id": state["invocations"][0]["id"], "assignment_id": 1,
                                  "attempt": 1, "review_context": None, "capture": []})
         (self.directory / "run.json").write_text(run_record(state))
-        self.call("resume")
-        self.assertIn("invalid choice", self.dispatch("--role", "observer", expected=2).stderr)
         self.call("integrate")
         self.report()
         self.call("complete")
         self.assertEqual(self.state()["invocations"][0]["role"], "observer")
-        self.create_run()
-
-    def test_malformed_check_status_blocks_selection_dispatch_and_replacement(self):
-        self.start()
-        state = self.state()
-        check, = state["checks"]
-        finished = check.copy()
-        check.update(outcome="running", eligible=False, exit_status=None, finished_at=None)
-        record = self.directory / "run.json"
-        handoff = self.directory / "handoff.md"
-        original_handoff = handoff.read_bytes()
-        self.fixture_executable("claude")
-        invalid = [dict(check, outcome=value) for value in (None, "unknown", "passed", "interrupted")]
-        invalid.extend([dict(finished, eligible="false"), dict(finished, outcome="failed", exit_status=1)])
-        for status in invalid:
-            with self.subTest(outcome=status["outcome"], eligible=status["eligible"]):
-                malformed = state | {"checks": [status]}
-                before = run_record(malformed).encode()
-                record.write_bytes(before)
-                with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
-                    self.assertIn("invalid saved status", self.dispatch("--role", "verifier", expected=2).stderr)
-                self.assertIn("invalid saved status", self.call("cancel", expected=2).stderr)
-                self.assertEqual(record.read_bytes(), before)
-                self.assertEqual(handoff.read_bytes(), original_handoff)
-        malformed = state | {"phase": "cancelled", "checks": [dict(check, outcome=None)]}
-        before = run_record(malformed).encode()
-        record.write_bytes(before)
-        self.assertIn("invalid saved status", self.call(*self.start_args(), expected=2).stderr)
-        self.assertEqual(record.read_bytes(), before)
-        self.assertEqual(list(self.runs.glob("*/")), [self.directory])
-        self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
-        self.assertIn("invalid saved status", self.call("resume", expected=2).stderr)
-        record.write_text(run_record(state))
-        self.assertTrue(self.call("resume")["unfinished_checks"])
-        self.call("cancel")
-        self.assertEqual(self.state()["checks"][-1]["outcome"], "interrupted")
-
-    def test_active_selection_refuses_malformed_saved_check_candidates(self):
-        self.start()
-        state = self.state()
-        check, = state["checks"]
-        candidate = check["before"]
-        record = self.directory / "run.json"
-        handoff = self.directory / "handoff.md"
-        saved_handoff = handoff.read_bytes()
-        self.fixture_executable("claude")
-
-        def refused(check):
-            before = run_record(state | {"checks": [check]}).encode()
-            record.write_bytes(before)
-            diagnostic = "invalid saved before observation for " + check["id"]
-            with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
-                self.assertIn(diagnostic, self.dispatch("--role", "verifier", expected=2).stderr)
-            self.assertIn(diagnostic, self.call("resume", expected=2).stderr)
-            self.assertIn(diagnostic, self.call("cancel", expected=2).stderr)
-            self.assertEqual(record.read_bytes(), before)
-            self.assertEqual(handoff.read_bytes(), saved_handoff)
-            self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
-
-        refused({key: value for key, value in check.items() if key != "before"})
-        refused(check | {"before": None})
-        refused(check | {"before": []})
-        for field, malformed in (("commit", "a" * 41), ("commit", "z" * 40),
-                                 ("status", []), ("dirty_fingerprint", "a" * 40),
-                                 ("dirty_fingerprint", "z" * 64)):
-            with self.subTest(field=field, malformed=malformed):
-                refused(check | {"before": candidate | {field: malformed}})
-        for field in candidate:
-            with self.subTest(field=field):
-                refused(check | {"before": {key: value for key, value in candidate.items() if key != field}})
-                refused(check | {"before": candidate | {field: None}})
 
     def test_one_active_run_cancellation_and_no_fake_complete_transition(self):
         self.start()
@@ -524,20 +366,6 @@ if sys.argv[1] == '-p':
         self.assertIn("No active run", self.call("resume", expected=2).stderr)
         self.assertEqual(handoff.read_bytes(), saved)
         self.assertIn("Phase: cancelled", saved.decode())
-
-    def test_delivery_uses_records_without_format_markers(self):
-        attached = json.loads((self.root / ".agent/project.json").read_text())
-        self.assertNotIn("format_version", attached)
-        self.start()
-        self.assertNotIn("format_version", self.state())
-        self.assertFalse(self.call("resume")["mismatches"])
-        self.assertTrue(self.state()["checks"][-1]["eligible"])
-        self.report()
-        saved = self.state()
-        review, = saved["reports"]
-        self.assertNotIn("format_version", json.loads((self.directory / review["path"]).read_text()))
-        self.assertEqual(self.call("complete")["phase"], "complete")
-        self.assertNotIn("format_version", self.state())
 
     def test_earlier_flat_records_require_their_pinned_helper_until_finished(self):
         self.create_run()

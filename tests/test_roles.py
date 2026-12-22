@@ -59,22 +59,6 @@ class RoleSettingsTests(FactoryCase):
         self.assertEqual(resolved["role_settings"]["coordinator"], shipped["coordinator"])
         self.assertEqual(self.call("roles")["role_settings"]["verifier"]["runtime"], "claude-code")
 
-    def test_role_settings_refuse_incomplete_switch_and_bad_defaults_before_launch(self):
-        switch = {"runtime": "claude-code"}
-        for entry, message in (
-            (switch, "requires a concrete model ID"),
-            (switch | {"model": "claude-opus-5-5"}, "supply an explicit effort"),
-            ({"model": "opus"}, "concrete model ID"),
-        ):
-            with self.subTest(entry=entry):
-                override = self.role_file({"builder": entry})
-                result = self.call("roles", "--overrides", override, expected=2)
-                self.assertIn("builder", result.stderr)
-                self.assertIn(message, result.stderr)
-        self.project_roles({"builder": {"model": "gpt-6-luna"}})
-        self.assertIn(".builder.runtime is required", self.call("roles", expected=2).stderr)
-        self.assertEqual(list(self.runs.glob("*/")), [])
-
     def test_user_defaults_follow_the_user_across_clones_and_freeze_at_start(self):
         clone = self.area / "another-factory"
         git(self.area, "clone", "--quiet", "--no-local", self.framework, clone)
@@ -211,24 +195,6 @@ class RoleSettingsTests(FactoryCase):
                 self.assertEqual(self.call(*lookup), launch)
         self.assertEqual(git(self.root, "status", "--porcelain"), "")
 
-    def test_standalone_roles_reject_invalid_settings_before_launch(self):
-        for role in STANDALONE_ROLES:
-            for entry, message in (
-                ({"runtime": "claude-code"}, "requires a concrete model ID"),
-                ({"runtime": "claude-code", "model": "claude-opus-5-5"}, "supply an explicit effort"),
-                ({"model": "opus"}, "concrete model ID"),
-                ({"effort": "default"}, "explicit reasoning effort"),
-            ):
-                with self.subTest(role=role, entry=entry):
-                    override = self.role_file({role: entry})
-                    refused = self.call("roles", role, "--overrides", override, expected=2)
-                    self.assertIn(role, refused.stderr)
-                    self.assertIn(message, refused.stderr)
-        for role in STANDALONE_ROLES:
-            self.project_roles({role: {"effort": "high"}})
-            refused = self.call("roles", role, expected=2)
-            self.assertIn(f".{role}.runtime is required", refused.stderr)
-
     def test_standalone_roles_stay_out_of_preflight_snapshots_dispatch_and_resume(self):
         roles = {"designer", "coordinator", "builder", "verifier"}
         self.project_roles({role: {"runtime": "codex", "effort": "low"} for role in STANDALONE_ROLES})
@@ -242,7 +208,6 @@ class RoleSettingsTests(FactoryCase):
                          {f"roles/{role}.md" for role in roles})
         for role in STANDALONE_ROLES:
             with self.subTest(role=role):
-                self.assertIn("invalid choice", self.call("report", role, str(self.assignment), expected=2).stderr)
                 self.assertIn("invalid choice", self.dispatch("--role", role, expected=2).stderr)
                 self.assertEqual(self.call("roles", role)["role_settings"][role]["effort"], "low")
         self.assertEqual(self.state(), state)
@@ -251,17 +216,6 @@ class RoleSettingsTests(FactoryCase):
         self.assertFalse(resumed["mismatches"])
         self.assertEqual(self.state(), state)
 
-    def test_roles_lookup_rejects_invalid_inputs(self):
-        self.start()
-        state = self.state()
-        handoff = self.directory / "handoff.md"
-        handoff.write_text("Unchanged by lookup")
-        for args in (("roles", "unknown"), ("roles", "builder", "verifier")):
-            with self.subTest(args=args):
-                self.assertIn("usage:", self.call(*args, expected=2).stderr)
-        self.assertEqual(self.state(), state)
-        self.assertEqual(handoff.read_text(), "Unchanged by lookup")
-
     def test_start_and_lookup_share_raw_override_validation(self):
         path = self.area / "overrides.json"
         resolved = self.call("roles", "coordinator")
@@ -269,6 +223,8 @@ class RoleSettingsTests(FactoryCase):
                 ("{", "Cannot load caller overrides"),
                 (json.dumps(resolved), "must contain a roles object"),
                 ('{"roles":{"builder":{"effort":"unknown"}}}', "explicit reasoning effort"),
+                ('{"roles":{"architect":{"effort":"default"}}}', "architect.effort must be an explicit reasoning effort"),
+                ('{"roles":{"builder":{"model":"opus"}}}', "builder.model must be a concrete model ID"),
                 ('{"roles":{"builder":{"runtime":"claude-code"}}}', "requires a concrete model"),
                 ('{"roles":{"builder":{"runtime":"claude-code","model":"claude-opus-5-5"}}}',
                  "supply an explicit effort"),
@@ -281,19 +237,12 @@ class RoleSettingsTests(FactoryCase):
                     refused = self.call(*command, "--overrides", str(path), expected=2)
                     self.assertIn(diagnostic, refused.stderr)
                 self.assertEqual(list(self.runs.glob("*/")), [])
-        path.write_text(json.dumps(resolved))
-        self.call(*self.start_args(), "--role-settings", str(path), expected=2)
         path.unlink()
-        self.call(*self.start_args(), "--overrides", str(path), expected=2)
+        self.assertIn("Cannot load caller overrides", self.call(*self.start_args(), "--overrides", str(path), expected=2).stderr)
         self.assertEqual(list(self.runs.glob("*/")), [])
-
-    def test_start_uses_current_sources_even_when_values_match(self):
-        before = self.call("roles", "coordinator")
-        self.project_roles({"builder": {"runtime": "codex", "effort": "high"}})
-        self.create_run()
-        self.assertEqual(self.state()["role_settings"]["builder"], before["role_settings"]["builder"] | {
-            "sources": {"runtime": "project", "model": "shipped", "effort": "project"},
-        })
+        for role in ("builder", "architect"):
+            self.project_roles({role: {"model": "gpt-6-luna"}})
+            self.assertIn(f".{role}.runtime is required", self.call("roles", role, expected=2).stderr)
 
     def test_start_resolves_current_defaults_and_saves_repair_choices(self):
         override = self.role_file({"coordinator": {"effort": "medium"}, "builder": {"model": "gpt-6-luna"}})

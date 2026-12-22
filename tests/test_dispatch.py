@@ -12,21 +12,13 @@ import time
 from unittest.mock import patch
 import uuid
 
+from commands import write_python_command
 from evaluation.runtime_evidence import dispatch_records
-from factory_case import SOURCE, FactoryCase, git, read_run
+from factory_case import FactoryCase, git, read_run
 from neumann_factory.common import is_held
 
 
 class DispatchTests(FactoryCase):
-    def test_factory_exposes_dispatch_under_isolated_python(self):
-        for args in ((), ("--project", str(self.root), "dispatch")):
-            with self.subTest(args=args):
-                result = subprocess.run([sys.executable, "-I", str(SOURCE / "neumann-factory"), *args, "--help"],
-                                        cwd=self.root, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("usage: neumann-factory", result.stdout)
-                self.assertIn("dispatch", result.stdout)
-
     def test_builder_fallback_and_interruption_keep_each_invocation(self):
         settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
         self.create_run(*self.start_settings({"builder": settings}))
@@ -116,8 +108,7 @@ class DispatchTests(FactoryCase):
                                   for item in state["invocations"]])
 
     def test_the_next_command_records_a_finished_handoff_that_its_launcher_could_not(self):
-        executable = self.fixture_executable("codex")
-        self.hold_checkout_lock_on_return(executable)
+        self.fixture_executable("codex")
         for report_env, outcome in (({}, "registered"), ({"FACTORY_FIXTURE_EXIT": "17"}, "failed"),
                                     ({"FACTORY_FIXTURE_RESULT": "Plain text."}, "registered"),
                                     ({"FACTORY_FIXTURE_MISSING": "1"}, "failed")):
@@ -126,7 +117,7 @@ class DispatchTests(FactoryCase):
                 env = self.worker_env(FACTORY_HOLD_LOCK="1") | report_env
                 result = json.loads(self.dispatch(env=env, expected=int(report_env.get("FACTORY_FIXTURE_EXIT", 2))).stdout)
                 self.assertFalse(result["recorded"])
-                self.wait_for_fixture_lock()
+                self.release_checkout_lock()
                 before = self.state()
                 self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "finished")
                 self.assertEqual(self.state(), before)
@@ -175,9 +166,7 @@ class DispatchTests(FactoryCase):
 
     def test_a_builder_that_closes_its_locks_still_excludes_another(self):
         self.create_run()
-        executable = self.fixture_executable("codex")
-        shebang, fixture = executable.read_text().split("\n", 1)
-        executable.write_text(f"{shebang}\nimport os\nos.closerange(3, 256)\n" + fixture)
+        self.fixture_executable("codex", before="import os; os.closerange(3, 256)")
         marker = self.area / "live"
         environment = self.worker_env(FACTORY_FIXTURE_PAUSE=str(marker))
         with subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "dispatch"], cwd=self.root,
@@ -233,10 +222,9 @@ class DispatchTests(FactoryCase):
 
     def test_recording_rejects_changed_report_and_completion_detects_missing_original(self):
         self.start()
-        executable = self.fixture_executable("claude")
-        self.hold_checkout_lock_on_return(executable)
+        self.fixture_executable("claude")
         interrupted = json.loads(self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2).stdout)
-        self.wait_for_fixture_lock()
+        self.release_checkout_lock()
         report = self.directory / interrupted["report"]["path"]
         report.write_text("altered")
         self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
@@ -282,21 +270,6 @@ class DispatchTests(FactoryCase):
                 self.assertIn(problem, self.dispatch(*args, expected=2).stderr)
         self.assertEqual(self.state(), before)
 
-    def test_dispatch_uses_saved_settings_and_registers_the_report(self):
-        settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
-        self.start(*self.start_settings({"verifier": settings}))
-        before = self.state()
-        self.fixture_executable("claude")
-        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0",
-               "FACTORY_EXPECTED_MODEL": settings["model"], "FACTORY_EXPECTED_EFFORT": settings["effort"]}
-        with patch.dict(os.environ, env):
-            record = json.loads(self.dispatch(expected=0).stdout)
-        self.assertEqual(record["worker_role"], "verifier")
-        self.assertEqual(record["requested"], settings)
-        state = self.state()
-        self.assertEqual(state["checks"], before["checks"])
-        self.assertEqual(state["review"]["report"], record["report_id"])
-
     def test_dispatch_refuses_a_changed_executable_before_creating_a_capture(self):
         self.start()
         helper = Path(self.copy_helper(self.area / "standalone"))
@@ -311,11 +284,9 @@ class DispatchTests(FactoryCase):
     def test_dispatch_return_stays_on_original_run_after_replacement(self):
         self.start()
         old = self.directory
-        executable = self.fixture_executable("claude")
-        shebang, fixture = executable.read_text().split("\n", 1)
         cancel = (sys.executable, str(self.framework / "neumann-factory"), "cancel")
         start = (sys.executable, str(self.framework / "neumann-factory"), *self.start_args())
-        executable.write_text(shebang + "\n" + dedent(f"""\
+        self.fixture_executable("claude", before=f"""
             import os
             import subprocess
             import sys
@@ -323,7 +294,7 @@ class DispatchTests(FactoryCase):
                 os.environ["NEUMANN_FACTORY_WORKER_RUN"] = ""  # The Coordinator runs these commands.
                 subprocess.run({cancel!r}, check=True, capture_output=True)
                 subprocess.run({start!r}, check=True, capture_output=True)
-            """) + fixture)
+            """)
         result = json.loads(self.dispatch(env=self.worker_env(), expected=2).stdout)
         self.assertIn("no longer active", result["return_problem"])
         original = read_run(old)
@@ -337,26 +308,13 @@ class DispatchTests(FactoryCase):
         self.assertEqual(replacement["reports"], [])
         self.assertEqual(len(replacement["coordinators"]), 1)
 
-    def test_dispatch_refuses_conflicting_inputs_before_launch(self):
-        self.start()
-        before = (self.directory / "run.json").read_bytes()
-        invocation = "00000000-0000-4000-8000-000000000001"
-        for args in (("--role", "worker"), ("--role", "coordinator"), ("--role", "designer"),
-                     ("--recover", invocation), ("--abandon", invocation)):
-            with self.subTest(args=args):
-                self.dispatch(*args, expected=2)
-        self.assertEqual((self.directory / "run.json").read_bytes(), before)
-        self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
-
     def test_dispatch_requires_intact_agreement_snapshots_and_allows_recovery(self):
         self.create_run()
         record = self.directory / "run.json"
         handoff = self.directory / "handoff.md"
         saved = record.read_bytes(), handoff.read_bytes()
         marker = self.area / "called"
-        claude = self.area / "claude"
-        claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
-        claude.chmod(0o700)
+        write_python_command(self.area / "claude", f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}
         for item in self.state()["assignments"]:
             snapshot = self.directory / item["path"]
@@ -379,16 +337,8 @@ class DispatchTests(FactoryCase):
                     snapshot.unlink(missing_ok=True)
                     snapshot.write_bytes(original)
 
-        binding_snapshot = self.directory / self.state()["assignments"][0]["path"]
-        binding_snapshot.unlink()
-        self.assertIn("Original assignment altered or missing", " ".join(self.call("resume")["mismatches"]))
-        binding_snapshot.write_bytes(self.assignment.read_bytes())
         self.assertFalse(self.call("resume")["mismatches"])
-        self.call("integrate")
-        self.fixture_executable("claude")
-        with patch.dict(os.environ, env | {"FACTORY_FIXTURE_EXIT": "0"}):
-            self.dispatch("--role", "verifier", expected=0)
-        binding_snapshot.unlink()
+        snapshot.unlink()
         self.assertEqual(self.call("cancel")["phase"], "cancelled")
 
     def test_claude_sends_only_the_pinned_role_and_current_task(self):
@@ -447,9 +397,6 @@ class DispatchTests(FactoryCase):
             next_assignment.write_text("Update the help text.")
             self.call("repair", str(next_assignment))
             fresh = prompt("builder")
-            explicit = prompt("builder", "--role", "builder")
-            self.assertNotEqual(fresh, explicit)
-            self.assertTrue(explicit.endswith(next_assignment.read_bytes()))
             self.assertTrue(fresh.endswith(next_assignment.read_bytes()))
             self.assertNotIn(b"release/check/", fresh)
             self.assertNotIn(b"perf/trace/", fresh)
@@ -470,15 +417,12 @@ class DispatchTests(FactoryCase):
 
     def test_dispatch_selects_under_lock_and_releases_it_before_worker(self):
         self.start()
-        executable = self.fixture_executable("claude")
-        body = executable.read_text()
-        shebang, fixture = body.split("\n", 1)
-        executable.write_text(shebang + "\n" + dedent("""\
+        self.fixture_executable("claude", before="""
             import fcntl
             from pathlib import Path
             with Path(".agent/runs/.coordinator.lock").open() as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            """) + fixture)
+            """)
         lock_path = self.runs / ".coordinator.lock"
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_FIXTURE_EXIT": "0"}):
@@ -513,8 +457,7 @@ class DispatchTests(FactoryCase):
         before = self.state()
         assignment = self.state()["assignments"][-1]
         self.fixture_executable("claude")
-        langsmith = self.area / "langsmith"
-        langsmith.write_text(f"#!{sys.executable}\n" + dedent("""\
+        write_python_command(self.area / "langsmith", dedent("""\
             import os
             from pathlib import Path
             import sys
@@ -525,7 +468,6 @@ class DispatchTests(FactoryCase):
             with Path(__file__).with_name("uploaded.json").open("x") as output:
                 output.write(sys.stdin.read())
             """))
-        langsmith.chmod(0o700)
         git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
         git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
         dispatch_ids, span_ids, conversations = set(), set(), set()

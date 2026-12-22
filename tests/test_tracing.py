@@ -12,7 +12,9 @@ import time
 from unittest.mock import Mock, patch
 import uuid
 
+from commands import write_python_command
 from factory_case import SOURCE, commit, FactoryCase, git, run_record
+from neumann_factory import tracing
 
 
 class TracingTests(FactoryCase):
@@ -282,8 +284,7 @@ class TracingTests(FactoryCase):
             make(original, record, parent, project, url)
 
     def test_factory_trace_exists_before_dispatch_and_links_without_changing_worker_thread(self):
-        cli = self.area / "langsmith"
-        cli.write_text(f"#!{sys.executable}\n" + dedent("""\
+        write_python_command(self.area / "langsmith", dedent("""\
             import json
             import os
             from pathlib import Path
@@ -298,7 +299,6 @@ class TracingTests(FactoryCase):
                 with Path(__file__).with_name("requests.jsonl").open("a") as log:
                     print(json.dumps({"args": args, "body": json.load(sys.stdin)}), file=log)
             """))
-        cli.chmod(0o700)
         for key, value in (("langsmithRunTracing", "true"), ("langsmithEuProject", "fixture-project"),
                            ("langsmithProfile", "fixture-eu")):
             git(self.root, "config", "--local", "neumannFactory." + key, value)
@@ -443,7 +443,9 @@ class TracingTests(FactoryCase):
             self.assertIn("missing-plugin", missing.stderr)
             self.assertEqual(json.loads(missing.stdout)["exit_status"], 17)
             git(self.root, "config", "--local", key, str(recorder))
-            with patch.dict(os.environ, {"TRACE_FIXTURE_TIMEOUT": "worker_outcome"}):
+            call = tracing.tracing_call
+            with patch.dict(os.environ, {"TRACE_FIXTURE_TIMEOUT": "worker_outcome"}), patch.object(
+                    tracing, "tracing_call", lambda *args, **options: call(*args[:3], 1, **options)):
                 timeout = self.dispatch(expected=17)
             self.assertIn("timed out", timeout.stderr)
             self.assertEqual(json.loads(timeout.stdout)["exit_status"], 17)
@@ -457,8 +459,11 @@ class TracingTests(FactoryCase):
             self.assertTrue(self.state()["checks"][-1]["eligible"])
             with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "run_completed"}):
                 self.assertEqual(self.call("complete")["phase"], "complete")
-        time.sleep(1)
-        self.assertFalse((self.area / "escaped-callback").exists())
+        child = int((self.area / "callback-child").read_text())
+        deadline = time.monotonic() + 5
+        while subprocess.run(["ps", "-p", str(child)], capture_output=True).returncode == 0:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
 
     def test_off_suppresses_old_receipt_hooks(self):
         self.start()
@@ -466,9 +471,7 @@ class TracingTests(FactoryCase):
         receipt = self.directory / "langsmith-run.json"
         receipt.write_text("old receipt")
         self.fixture_executable("claude")
-        spy = self.area / "langsmith"
-        spy.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath(__file__).with_name('sent').touch()\n")
-        spy.chmod(0o700)
+        write_python_command(self.area / "langsmith", "from pathlib import Path\nPath(__file__).with_name('sent').touch()\n")
         for key, value in (("langsmithRunTracing", "true"), ("langsmithEuProject", "saved"),
                            ("langsmithProfile", "saved"), ("langsmithNativePlugin", "/missing/native"),
                            ("langsmithCodexNesting", "true"), ("tracingPlugin", "off")):
@@ -503,9 +506,7 @@ class TracingTests(FactoryCase):
     def test_malformed_native_preparation_keeps_original_worker_arguments(self):
         self.start()
         self.fixture_executable("claude")
-        broken = self.area / "broken"
-        (broken / "tracing").mkdir(parents=True)
-        helper = self.copy_helper(broken)
+        plugin = self.area / "langsmith.py"
         git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "langsmith")
         settings = {"argv": [], "remove_env": [], "worker_env": {}, "plugin_env": {}, "capture": {}, "identity": {}}
         malformed = [
@@ -515,11 +516,11 @@ class TracingTests(FactoryCase):
         ]
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "CLAUDE_CODE_SAFE_MODE": "1", "FACTORY_EXPECTED_SAFE_MODE": "1",
-                                     "FACTORY_FIXTURE_EXIT": "17"}):
+                                     "FACTORY_FIXTURE_EXIT": "17"}), patch.object(tracing, "LANGSMITH_PLUGIN", plugin):
             for reply in malformed:
                 with self.subTest(reply=reply):
-                    (broken / "tracing/langsmith.py").write_text(f"print({json.dumps(reply)!r})\n")
-                    result = self.dispatch(expected=17, helper=helper)
+                    plugin.write_text(f"print({json.dumps(reply)!r})\n")
+                    result = self.dispatch(expected=17)
                     self.assertIn("LangSmith tracing unavailable", result.stderr)
                     self.assertEqual(json.loads(result.stdout)["exit_status"], 17)
 
@@ -535,9 +536,7 @@ class TracingTests(FactoryCase):
         for key, value in (("langsmithEuProject", "fixture"), ("langsmithProfile", "eu"),
                            ("langsmithNativePlugin", "native")):
             git(self.root, "config", "--local", "neumannFactory." + key, value)
-        eu = self.area / "langsmith"
-        eu.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.read()\n")
-        eu.chmod(0o700)
+        write_python_command(self.area / "langsmith", "import sys\nsys.stdin.read()\n")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
                                      "FACTORY_NATIVE_PLUGIN": plugin, "FACTORY_FIXTURE_EXIT": "17",
                                      "CLAUDE_CODE_SAFE_MODE": "1", "LANGSMITH_API_KEY": "unused"}):
@@ -569,8 +568,7 @@ class TracingTests(FactoryCase):
         for key, value in (("langsmithEuProject", "fixture"), ("langsmithProfile", "eu"),
                            ("langsmithNativePlugin", "native"), ("langsmithCodexNesting", "true")):
             git(self.root, "config", "--local", "neumannFactory." + key, value)
-        cli = self.area / "langsmith"
-        cli.write_text(f"#!{sys.executable}\n" + dedent("""\
+        write_python_command(self.area / "langsmith", dedent("""\
             import os
             from pathlib import Path
             import sys
@@ -589,14 +587,13 @@ class TracingTests(FactoryCase):
                 (area / "lookup-timeout").touch()
             sys.exit(23)
             """))
-        cli.chmod(0o700)
         env = {"PATH": str(self.area), "FACTORY_FIXTURE_EXIT": "17", "CODEX_HOME": str(home),
                "CODEX_THREAD_ID": chat, "FACTORY_NATIVE_PLUGIN": str(native.parents[1].resolve()),
                "CLAUDE_CODE_SAFE_MODE": "1"}
         state = self.state()
         with patch.dict(os.environ, env):
             with patch.dict(os.environ, {"FIXTURE_PUBLISH_EXIT": "23"}):
-                failure = self.dispatch(expected=17)
+                failure = self.dispatch(expected=17, cwd=self.root)  # The bundled plugin writes to the real stderr.
             failed = json.loads(failure.stdout)
             self.assertIn("EU LangSmith submission failed", failure.stderr)
             self.assertEqual(failed["langsmith"]["status"], "failed")
