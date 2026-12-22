@@ -121,7 +121,7 @@ def _validate_state(root, directory, state):
                   and all(isinstance(item.get(key), str) and item[key] for key in ("path", "sha256"))
                   for item in assignments), "assignments")
     selections = state.get("role_settings")
-    valid(isinstance(selections, dict) and set(selections) == set(role.RUN_ROLES)
+    valid(isinstance(selections, dict) and selections.keys() >= set(role.RUN_ROLES)
           and all(isinstance(item, dict) and all(isinstance(item.get(field), str) for field in role.ROLE_FIELDS)
                   and isinstance(item.get("sources"), dict)
                   and all(isinstance(item["sources"].get(field), str) for field in role.ROLE_FIELDS)

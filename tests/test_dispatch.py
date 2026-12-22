@@ -77,7 +77,7 @@ class DispatchTests(FactoryCase):
             with self.subTest(runtime=runtime):
                 self.fixture_executable(executable)
                 settings = {"runtime": runtime, "model": model, "effort": "high"}
-                self.create_run(*self.start_settings({role: settings for role in ("builder", "verifier", "observer")}))
+                self.create_run(*self.start_settings({role: settings for role in ("builder", "verifier")}))
                 builder = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
                 self.call("integrate")
                 first = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
@@ -100,8 +100,6 @@ class DispatchTests(FactoryCase):
                 first_check, latest = (check["id"] for check in self.state()["checks"])
                 self.assertIn(latest, opening)
                 self.assertNotIn(first_check, opening)
-                observer = json.loads(self.dispatch("--role", "observer", env=self.worker_env(), expected=0).stdout)
-                self.assertNotEqual(observer["session_id"], fallback["session_id"])
                 state = self.state()
                 self.assertEqual(state["review"]["report"], fallback["report_id"])
                 for report in state["reports"]:
@@ -400,7 +398,7 @@ class DispatchTests(FactoryCase):
             b"Verifier: release/check/SKILL.md is mandatory for release sign-off.\r\n"
         )
         roles = {role: {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
-                 for role in ("builder", "designer", "observer", "coordinator")}
+                 for role in ("builder", "designer", "coordinator")}
         started = self.create_run(*self.start_settings(roles))
         handoff = Path(started["handoff"]).read_text()
         self.assertIn("Phase: building", handoff)
@@ -445,14 +443,6 @@ class DispatchTests(FactoryCase):
             self.assertNotIn(b"perf/trace/", scoped)
             self.assertNotIn(b"release/check/", scoped)
             self.assertNotIn(b"retain the frame budget", scoped)
-            for role in ("observer",):
-                with self.subTest(role=role):
-                    task = self.area / "task.md"
-                    task.write_text("Inspect the changed interface.")
-                    supplied = prompt(role, "--role", role, "--brief", str(task))
-                    self.assertTrue(supplied.endswith(task.read_bytes()))
-                    self.assertNotIn(b"release/check/", supplied)
-                    self.assertNotIn(b"perf/trace/", supplied)
             next_assignment = self.area / "new-assignment.md"
             next_assignment.write_text("Update the help text.")
             self.call("repair", str(next_assignment))

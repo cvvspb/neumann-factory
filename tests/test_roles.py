@@ -15,7 +15,7 @@ class RoleSettingsTests(FactoryCase):
         source = self.call("roles", "designer")
         self.assertEqual(source["argv"], ["--model", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"'])
         shipped = source["role_settings"]
-        for role in ("designer", "coordinator", "builder", "observer"):
+        for role in ("designer", "coordinator", "builder"):
             self.assertEqual(shipped[role], {
                 "runtime": "codex", "model": "gpt-6.2-sol", "effort": "high",
                 "sources": dict.fromkeys(("runtime", "model", "effort"), "shipped"),
@@ -230,7 +230,7 @@ class RoleSettingsTests(FactoryCase):
             self.assertIn(f".{role}.runtime is required", refused.stderr)
 
     def test_standalone_roles_stay_out_of_preflight_snapshots_dispatch_and_resume(self):
-        roles = {"designer", "coordinator", "builder", "verifier", "observer"}
+        roles = {"designer", "coordinator", "builder", "verifier"}
         self.project_roles({role: {"runtime": "codex", "effort": "low"} for role in STANDALONE_ROLES})
         selection = self.call("roles", "coordinator")
         self.assertEqual(set(selection["role_settings"]), roles)

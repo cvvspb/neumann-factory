@@ -99,7 +99,7 @@ class WorkerRelay:
         script = self.directory / "codex"
         script.write_text(f"#!{sys.executable}\n" + CLIENT)
         script.chmod(0o755)
-        self.selections = {name: selections[name] for name in ("builder", "verifier", "observer")}
+        self.selections = {name: selections[name] for name in ("builder", "verifier")}
         self.stop = threading.Event()
         self.sessions = set()
 

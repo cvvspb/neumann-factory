@@ -52,10 +52,6 @@ The **Role** responsible for implementing one **Assignment** and reporting the c
 **Verifier**:
 The **Role** that assesses the **Candidate** in a fresh session against the **Accepted change** and **Captured checks**. It forms its assessment without inheriting the **Builder**’s conversation.
 
-**Advisory observer**:
-The on-demand **Role** that investigates a specific discrepancy, such as repeated repairs or conflicting evidence. Its recommendation goes to the **Coordinator**, who decides how to proceed.
-_Avoid_: monitor.
-
 ### How delivery is bounded
 
 **Background delivery**:

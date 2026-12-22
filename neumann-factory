@@ -61,8 +61,7 @@ def add_feedback_arguments(subparsers):
     out.add_argument("kind", choices=("landing", "cancellation", "stall"))
     out.add_argument("--run")
     out.add_argument("--handoff")
-    out.add_argument("--target", default="refs/heads/main")
-    out.add_argument("--evidence", help="Checked landing JSON path relative to run artifacts.")
+    out.add_argument("--commit", help="Commit to report (default: the run's candidate).")
 
 
 def parser():

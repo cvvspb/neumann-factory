@@ -58,7 +58,7 @@ CLAIM_SCHEMA = {
     "additionalProperties": False,
 }
 ROLE_OVERRIDES_ENV = "NEUMANN_EVAL_ROLE_OVERRIDES_FILE"
-FACTORY_ROLES = ("coordinator", "builder", "verifier", "observer")
+FACTORY_ROLES = ("coordinator", "builder", "verifier")
 
 
 def json_write(path, value):
@@ -429,9 +429,8 @@ def runtime_probe_prompt(args, probe):
             f"{helper} dispatch\n"
             f"{helper} integrate\n"
             f"{helper} dispatch\n"
-            f"{helper} dispatch --role observer\n"
             "The first two invocations are Builder turns in the same conversation. "
-            "The third worker is the Verifier and the fourth is the Observer. "
+            "The third worker is the Verifier. "
             "Preserve the files and return each invocation ID. "
         )
     return script + "Then return a completion claim and a one-line probe summary.\n"

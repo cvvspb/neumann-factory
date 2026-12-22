@@ -10,7 +10,7 @@ import uuid
 from .agents import NotStarted, Turn, ask, current_chat, detached_environment, launch_args, open_chat
 from .common import FACTORY_ROOT, FEEDBACK_CHAT_ENV, Refused, checkout, digest, git, local, require
 from . import feedback as fb
-from .project import effective_check, read_project_configuration, resolve_commit, select_framework_revision
+from .project import read_project_configuration, resolve_commit, select_framework_revision
 from .role import ROLE_DEFAULTS, resolve_for_project
 
 CHAT = FEEDBACK_CHAT_ENV
@@ -448,13 +448,14 @@ def reconcile(root, inbox):
         status = receipt["status"]
         identifier = proposal["id"]
         if status in {"owned", "stall", "cancellation", "landing"}:
-            fields = {"delivery": "landed" if status == "landing" else status,
+            landed = status == "landing" and receipt.get("on_main")
+            fields = {"delivery": "landed" if landed else status,
                       "coordinator": receipt["owner"], "factory_run": receipt.get("run"),
                       "coordinator_request": receipt.get("request")}
-            if status == "landing":
+            if landed:
                 fields.update(landed_revision=receipt["commit"], landed_at=receipt["at"])
             inbox.update_delivery(identifier, {"dispatching", "starting", "uncertain", "launched", "owned",
-                                               "stall", "cancellation", "manual"}, **fields)
+                                               "stall", "cancellation", "landing", "manual"}, **fields)
         if status == "landing":
             inbox.record("handoff:" + proposal["handoff"], kind="factory_landing",
                          commit=receipt["commit"], run=receipt["run"], due=True)
@@ -489,7 +490,7 @@ def request_decision(root, token, message):
     return {"handoff": token, "request": receipt["request"]}
 
 
-def record_outcome(root, run, kind, *, landing=None):
+def record_outcome(root, run, kind, *, commit=None):
     if not fb.enabled(root):
         return
     run_id = run.facts.run_id
@@ -497,117 +498,22 @@ def record_outcome(root, run, kind, *, landing=None):
     if kind == "stall":
         identifier += ":" + run.updated_at
     fb.Inbox(root).record(identifier, kind=kind, run=run_id, revision=run.facts.framework_revision,
-                          commit=landing["integrated"] if landing else (run.progress.candidate or {}).get("commit"),
-                          landing=landing, due=True)
+                          commit=commit or (run.progress.candidate or {}).get("commit"), due=True)
     return True
 
 
-def patch_identity(root, start, finish):
-    changes = git(root, "diff", "--no-ext-diff", "--binary", start, finish).stdout
-    return git(root, "patch-id", "--stable", stdin=changes).stdout.split()[:1]
-
-
-def supervisor_evidence(run, path, attempt):
-    update = fb.read(local(path.parent, "update.json"))
-    require(update and update["before"]["head"] == attempt["tip"]
-            and update["after"]["head"] == update["landing"] == attempt["candidate"]["head"],
-            "Landing supervisor has no confirmed target update.")
-    directory = local(path.parent, update["checks"])
-    request = fb.read(local(directory, "request.json"))
-    require(request and request["candidate"] == update["landing"] and request["feature"] == attempt["feature"]
-            and request["expected_tip"] == attempt["tip"], "Supervisor check batch differs from its landing.")
-    return {"target": "refs/heads/main", "verified": attempt["feature"], "expected_tip": attempt["tip"],
-            "checked": request["candidate"], "integrated": update["landing"], "replayed": attempt["replayed"],
-            "captures": [str(file.relative_to(run / "artifacts")) for file in sorted(directory.glob("*/result.json"))]}
-
-
-def checked_results(run, evidence):
-    captures = evidence.get("captures")
-    require(isinstance(captures, list) and captures, "Landing requires captured candidate check results.")
-    checks = {item["id"]: effective_check(item) for item in run.progress.config["checks"]}
-    covered, receipts = set(), {}
-    for relative in captures:
-        file = local(run.directory / "artifacts", relative)
-        raw = file.read_bytes()
-        capture = json.loads(raw)
-        check = checks.get(capture["id"])
-        require(capture["outcome"] == "passed" and capture["exit_status"] == 0
-                and capture.get("started_at") and capture.get("finished_at"), "Landing check did not pass.")
-        for field in ("before", "after"):
-            candidate = capture[field]
-            require(candidate["head"] == evidence["checked"] and candidate["status"] == ""
-                    and not candidate.get("hidden_index_entries") and not candidate.get("operations"),
-                    "Landing check did not run on the exact clean candidate.")
-        outputs = {}
-        for name in ("stdout", "stderr"):
-            output = local(file.parent, name)
-            require(output.is_file(), "Landing check output is missing.")
-            outputs[name] = digest(output.read_bytes())
-        receipts[relative] = {"capture_sha256": digest(raw), "output_sha256": outputs}
-        if check and all(capture[key] == check[key] for key in ("argv", "cwd", "timeout_seconds")):
-            covered.add(capture["id"])
-    require(covered == set(run.progress.required_check_ids), "Landing lacks captured configured checks.")
-    return receipts
-
-
-def checked_landing(root, run, args):
-    """Check the Coordinator's exact integration receipt against Git and the saved run."""
-    target = args.target
-    require(target.startswith("refs/heads/") and git(root, "check-ref-format", target, ok=False).returncode == 0,
-            "Landing target must be a local branch ref.")
-    tip = resolve_commit(root, target)
-    verified = run.progress.candidate["commit"]
-    record = {"target": target, "verified": verified, "checked": verified,
-              "expected_tip": run.facts.starting_commit, "integrated": verified}
-    if args.evidence:
-        path = local(run.directory / "artifacts", args.evidence)
-        require(path.is_file(), "Landing evidence must be in the run's artifacts directory.")
-        raw = path.read_bytes()
-        evidence = json.loads(raw)
-        if path.name == "attempt.json":
-            evidence = supervisor_evidence(run.directory, path, evidence)
-        require(all(field in evidence for field in record)
-                and evidence["target"] == target and evidence["verified"] == verified
-                and evidence["checked"] == evidence["integrated"],
-                "Landing evidence must name the verified source, exact checked landing and passing required checks.")
-        record = {**{key: evidence[key] for key in record}, "artifact": args.evidence,
-                  "artifact_sha256": digest(raw),
-                  "check_captures": checked_results(run, evidence)}
-        replayed = evidence.get("replayed", record["checked"])
-        base = git(root, "merge-base", record["expected_tip"], verified).stdout.decode().strip()
-        require(resolve_commit(root, replayed) == replayed
-                and fb.descends(root, record["expected_tip"], replayed)
-                and fb.descends(root, replayed, record["integrated"]), "Invalid recorded replay.")
-        source_patch = patch_identity(root, base, verified)
-        require(source_patch and source_patch == patch_identity(root, record["expected_tip"], replayed),
-                "Landing does not preserve the verified feature patch. Use fresh verification for changed work.")
-        record["replayed"] = replayed
-    checked, expected = record["integrated"], record["expected_tip"]
-    require(resolve_commit(root, checked) == checked and resolve_commit(root, expected) == expected
-            and checked != expected and fb.descends(root, expected, checked) and fb.descends(root, checked, tip)
-            and not git(root, "rev-list", "--merges", expected + ".." + checked).stdout,
-            "Landing evidence must identify a checked linear update reachable on the target.")
-    return record
-
-
 def outcome(root, args):
+    """Record what the Coordinator reports, with the commit and whether local main contains it."""
     from .run import Run
 
     run = Run.read(root, args.run) if args.run else Run.open(root)
     run.sessions.require_current_coordinator()
-    kind, progress, run_id = args.kind, run.progress, run.facts.run_id
-    commit = (progress.candidate or {}).get("commit")
-    landing = None
-    if kind == "landing":
-        require(progress.phase == "complete" and commit, "Landing requires a completed verified run.")
-        problems = run.evidence.completion_problems(progress)
-        require(not problems, "; ".join(problems))
-        landing = checked_landing(root, run, args)
-        commit = landing["integrated"]
-    elif kind == "cancellation":
-        require(progress.phase == "cancelled", "Record cancellation through the Coordinator first.")
-    else:
-        require(progress.phase in {"building", "verifying", "complete"}, "The run cannot report a stall.")
+    kind, run_id = args.kind, run.facts.run_id
+    commit = args.commit or (run.progress.candidate or {}).get("commit")
+    if commit:
+        commit = resolve_commit(root, commit)
+    result = {"outcome": kind, "commit": commit,
+              "on_main": bool(commit) and fb.descends(root, commit, "refs/heads/main")}
     if args.handoff:
         file = fb.handoff_file(FACTORY_ROOT, args.handoff)
         require(fb.storage(root, "feedback-handoffs") == file.parent,
@@ -617,17 +523,11 @@ def outcome(root, args):
             receipt = fb.read(file)
             require(receipt and owner and receipt.get("owner") == owner and receipt.get("run", run_id) == run_id,
                     "Outcome must come from the owning Coordinator and run.")
-            require(receipt["status"] in {"owned", "stall", kind}, "Handoff outcome is already final.")
-            if kind == "landing":
-                require(landing["target"] == "refs/heads/main", "Factory feedback must land on local main.")
-                require(fb.descends(root, receipt["base"], commit) and commit != receipt["base"],
-                        "Candidate must introduce the approved change after the recorded target base.")
-            if receipt["status"] != kind:
-                receipt.update(status=kind, commit=commit, run=run_id, at=fb.now(), landing=landing)
-                if kind in {"landing", "cancellation"}:
-                    receipt.pop("request", None)
-                fb.save(file, receipt)
-    if record_outcome(root, run, kind, landing=landing):
+            receipt.update(status=kind, commit=commit, on_main=result["on_main"], run=run_id, at=fb.now())
+            if kind != "stall":
+                receipt.pop("request", None)
+            fb.save(file, receipt)
+    if record_outcome(root, run, kind, commit=commit):
         worker_root = root
         if kind == "landing":
             try:
@@ -635,7 +535,7 @@ def outcome(root, args):
             except (OSError, Refused):
                 pass
         spawn(worker_root, "review")
-    return {"outcome": kind, "commit": commit, "landing": landing}
+    return result
 
 
 def hook_cli():

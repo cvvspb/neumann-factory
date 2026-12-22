@@ -82,7 +82,7 @@ refuses while one that matters still runs. Look at what they left behind before
 you build on it.
 
 Use [worker dispatch](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime)
-for Builder, Verifier and advisory Observer. Run
+for Builder and Verifier. Run
 `python3 "$FACTORY/neumann-factory" dispatch` in the feature worktree.
 From elsewhere, put `--project "$PROJECT"` before `dispatch`. Factory applies
 the runtime, model and effort, builds the pinned opening and registers
@@ -95,8 +95,7 @@ Default dispatch selects Builder in building or Verifier in verifying. You can
 request a review while a check fails, but completion needs every check to pass.
 It continues a usable conversation. Use `--brief FILE` for focused repair
 feedback or a review brief. Explicit `--role builder` and `--role verifier`
-start fresh conversations. Use `--role observer` for a fresh advisory
-investigation. The saved settings are the default. Choose others for one turn
+start fresh conversations. The saved settings are the default. Choose others for one turn
 with `--model`, `--effort` or `--runtime`, for example when a model is
 unavailable or the task needs a stronger one. Another runtime also needs a model
 and an effort. The Factory shows any difference between what you requested and
@@ -159,8 +158,8 @@ Each successful command uses one of the run's ten repairs. Stop earlier when
 progress stalls. Once they are used, bring the user the evidence and ask how to
 proceed. If they allow more in this run, quote their words with
 `repair --approval TEXT`. It allows ten more. Never use it on your own judgement.
-Invoke the advisory Observer when evidence conflicts, a failure repeats or
-progress is inconsistent. Its advice grants no authority and resets no budget.
+When evidence conflicts, a failure repeats or progress is inconsistent, look
+into the saved evidence before you spend another repair.
 
 If the candidate moved or a guide or check directory is missing, integration,
 a Verifier review and completion stop. Restore the pinned state, or return to

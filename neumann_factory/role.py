@@ -6,9 +6,8 @@ import re
 from .agents import RUNTIMES, launch_args
 from .common import Refused, digest, local, require
 
-RUN_ROLES = ("designer", "coordinator", "builder", "verifier", "observer")
-REPORT_ROLES = ("builder", "verifier", "observer")
-REVIEW_ROLES = {"verifier", "observer"}
+RUN_ROLES = ("designer", "coordinator", "builder", "verifier")
+REPORT_ROLES = ("builder", "verifier")
 ROLE_DEFAULTS = {
     role: {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
     for role in ("designer", "coordinator", "builder", "observer", "explorer", "architect")

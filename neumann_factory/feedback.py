@@ -339,7 +339,7 @@ verified delivery. Seek a new user decision for any material scope change. Use t
 normal checked linear landing procedure. Pass "--feedback-handoff {token}" to
 "tools/land.py land" to record the outcome before automatic cleanup. For a
 manual landing, record the outcome from the feature worktree before cleanup:
-"feedback outcome landing --run RUN_ID --handoff {token} --evidence FILE".
+"feedback outcome landing --run RUN_ID --handoff {token} --commit COMMIT".
 Record a stall or cancellation with the same run and handoff if delivery stops.
 If a new user decision or approval blocks work, record a project-neutral question
 with "feedback request {token} --message QUESTION" and stop the affected work.
@@ -348,9 +348,9 @@ No remote publication or deployment is authorized.
 
 
 def clean_text(value, *, optional=False):
-    require(isinstance(value, str) and len(value) <= 180 and (value.strip() or optional)
+    require(isinstance(value, str) and (value.strip() or optional)
             and not any(ord(char) < 32 or ord(char) == 127 for char in value),
-            "Observer returned invalid or excessive text.")
+            "Expected one line of printable text.")
     return value.strip()
 
 

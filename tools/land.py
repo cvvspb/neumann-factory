@@ -468,7 +468,6 @@ def prepare(args):
                    "feature": feature, "runs": runs, "project_id": project_id,
                    "changes": changes, "archived": {}, "archive": str(archive), "records": records, "evidence": evidence}
         attempt["tip"] = target(attempt, expected=False)["head"]
-        attempt["base"] = git(primary, "merge-base", attempt["tip"], feature).strip()
         attempt["unseen"] = unseen_commits(primary, attempt)
         require(not git(primary, "rev-list", "-1", "--merges", f"{attempt['tip']}..{feature}"),
                 "The verified feature introduces merge commits.")
@@ -572,9 +571,8 @@ def record_feedback(path, attempt, handoff):
             require(setting.returncode in {0, 1} and not setting.stderr, "Cannot read Observer feedback opt-in.")
             if setting.stdout != b"true\n":
                 return
-        evidence = path.relative_to(project / RUNS / run_id / "artifacts")
         argv = [sys.executable, str(safe(primary, "neumann-factory")), "--project", str(project),
-                "feedback", "outcome", "landing", "--run", run_id, "--evidence", str(evidence)]
+                "feedback", "outcome", "landing", "--run", run_id, "--commit", attempt["candidate"]["head"]]
         if handoff:
             argv += ["--handoff", handoff]
         result = subprocess.run(argv, cwd=project, env=CHECK_ENV, capture_output=True, text=True, timeout=15)

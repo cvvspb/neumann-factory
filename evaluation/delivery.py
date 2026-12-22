@@ -44,7 +44,7 @@ REGISTRY = Path(__file__).resolve().with_name("cases")
 DEFAULT_CONFIG = Path(__file__).resolve().with_name("config.json")
 FACTORY_DEFINITIONS = ("neumann-factory", "AGENTS.md", "workflows/change.md") + tuple(
     "roles/" + role + ".md"
-    for role in ("designer", "coordinator", "builder", "verifier", "observer")
+    for role in ("designer", "coordinator", "builder", "verifier")
 )
 
 

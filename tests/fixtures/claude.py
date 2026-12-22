@@ -80,7 +80,7 @@ else:
     assert os.environ.get("TRACE_TO_LANGSMITH") == "false"
 
 review_path = capture / "review.diff"
-if dispatch["worker_role"] in {"verifier", "observer"}:
+if dispatch["worker_role"] == "verifier":
     assert review_path.is_file() and str(review_path.resolve()).encode() in prompt
 else:
     assert not review_path.exists()
@@ -115,10 +115,6 @@ activity("user", {"type": "tool_result", "tool_use_id": "call_fixture",
                                     "numLines": 3, "startLine": 2}})
 if role == "builder":
     report = dict(summary="PRIVATE_FIXTURE_RESULT")
-elif role == "observer":
-    report = dict(invocation_id=dispatch_id, observed_discrepancy="PRIVATE_FIXTURE_RESULT",
-                  evidence_references=[], suspected_cause="", alternative_explanation="",
-                  proposed_bounded_correction="", expected_check="", uncertainty="")
 else:
     report = {
         "verdict": os.environ.get("FACTORY_FIXTURE_VERDICT", "pass"),

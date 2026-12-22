@@ -566,7 +566,7 @@ else:
         self.assertEqual(coordinator["observed"], {"runtime": "codex", "model": "unknown", "effort": "unknown"})
         self.assertEqual({item["source"] for item in state["inputs"] if item["role"] == "framework"},
                          set(FACTORY_FILES))
-        roles = {"designer", "coordinator", "builder", "verifier", "observer"}
+        roles = {"designer", "coordinator", "builder", "verifier"}
         self.assertEqual(set(state["role_settings"]), roles)
         self.assertEqual({path for path in FACTORY_FILES if path.startswith("roles/")},
                          {f"roles/{role}.md" for role in roles})
@@ -643,8 +643,7 @@ else:
                 assert coordinator.index("wait for the terminal shell result") < coordinator.index("resume --takeover")
                 commands = [line.split("neumann-factory ", 1)[1] for line in coordinator.splitlines()
                             if "neumann-factory " in line]
-                assert commands == ["resume --takeover", "dispatch", "dispatch", "integrate", "dispatch",
-                                    "dispatch --role observer"]
+                assert commands == ["resume --takeover", "dispatch", "dispatch", "integrate", "dispatch"]
                 assert "spawn_agent" not in brief
                 assert command in (Path(option("-C")) / "FACTORY_RUNTIME_PROBE.md").read_text()
             else:
@@ -730,7 +729,7 @@ else:
             root = Path(outcome["process"]["argv"][outcome["process"]["argv"].index("--attempt-root") + 1])
             saved = resources.read_json(root / "test-command/overrides.json")["roles"]
             fields = {"runtime": "codex", "model": settings["model"], "effort": settings["effort"]}
-            for role in ("coordinator", "builder", "verifier", "observer"):
+            for role in ("coordinator", "builder", "verifier"):
                 self.assertEqual(saved[role], fields)
 
             overrides.write_text('{"roles": {"verifier": {"runtime": "claude-code"}}}')

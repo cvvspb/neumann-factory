@@ -536,13 +536,11 @@ class FeedbackTests(unittest.TestCase):
         run = Mock(updated_at="recorded")
         run.facts.run_id, run.facts.framework_revision = "fixture", "verified-factory-revision"
         run.progress.phase, run.progress.candidate = "complete", {"commit": "verified-feature"}
-        run.evidence.completion_problems.return_value = []
-        evidence = {"integrated": self.pin, "verified": "verified-feature"}
-        args = Namespace(run="fixture", kind="landing", handoff=None)
+        args = Namespace(run="fixture", kind="landing", handoff=None, commit=self.pin)
         with patch("neumann_factory.run.Run.read", return_value=run), \
-                patch.object(hosts, "checked_landing", return_value=evidence), \
                 patch.object(hosts, "subprocess") as process:
-            self.assertEqual(hosts.outcome(linked, args)["commit"], self.pin)
+            self.assertEqual(hosts.outcome(linked, args),
+                             {"outcome": "landing", "commit": self.pin, "on_main": True})
         fixtures.git(self.root, "worktree", "remove", linked)
         process.Popen.assert_called_once()
         self.assertEqual(process.Popen.call_args.args[0][-4:], ["--project", str(self.root), "feedback", "review"])

@@ -67,7 +67,11 @@ class FeedbackLandingTests(FactoryCase):
             self.report()
             completed = self.call("complete")
             self.assertEqual(completed["phase"], "complete")
-            self.call("feedback", "outcome", "landing", "--run", self.run_id, "--handoff", token, expected=2)
+            early = self.call("feedback", "outcome", "landing", "--run", self.run_id, "--handoff", token)
+            self.assertEqual((early["commit"], early["on_main"]), (completed["candidate_commit"], False))
+            with patch.object(hosts, "FACTORY_ROOT", target):
+                hosts.reconcile(origin, inbox)
+            self.assertEqual(inbox.inspect("OBS-1")["proposal"]["delivery"], "landing")
             (target / "unrelated.md").write_text("Concurrent project note.\n")
             commit(target)
             expected_tip = git(target, "rev-parse", "HEAD")
@@ -111,13 +115,7 @@ mv openspec/changes/example openspec/changes/archive/2026-12-19-example
         self.assertEqual(feedback["landing"], candidate)
         recorded = json.loads(feedback["stdout"])
         self.assertEqual(recorded["commit"], candidate)
-        self.assertEqual(recorded["landing"]["verified"], completed["candidate_commit"])
-        self.assertNotEqual(recorded["landing"]["replayed"], candidate)
-        capture, = recorded["landing"]["check_captures"]
-        captured = json.loads((archived / "artifacts" / capture).read_bytes())
-        self.assertEqual(captured["before"]["head"], candidate)
-        self.assertEqual(captured["after"]["head"], candidate)
-        self.assertEqual(captured["outcome"], "passed")
+        self.assertTrue(recorded["on_main"])
         with patch.object(hosts, "FACTORY_ROOT", target):
             hosts.reconcile(origin, inbox)
             outcome = inbox.inspect("OBS-1")["proposal"]

@@ -237,7 +237,7 @@ def spawned_worker(output):
 
 def record_worker_opening(turn, text):
     ids = re.findall(r"^Current invocation ID: ([0-9a-f-]+)$", text, re.M)
-    roles = re.findall(r"^Factory role: (builder|verifier|observer)$", text, re.M)
+    roles = re.findall(r"^Factory role: (builder|verifier)$", text, re.M)
     if len(ids) != 1 or len(roles) != 1 or session_id(ids[0]) != ids[0]:
         return True
     known = turn["invocation_id"]
@@ -568,7 +568,7 @@ def evidence_ready(evidence, mode):
         return len(sessions) == 1
     turns = evidence["worker_invocations"]
     builders = [turn["session_id"] for turn in turns if turn["role"] == "builder"]
-    return (len(requests) == 5 and Counter(turn["role"] for turn in turns) ==
-            {"builder": 2, "verifier": 1, "observer": 1}
-            and len(set(builders)) == 1 and len(sessions) == 4
+    return (len(requests) == 4 and Counter(turn["role"] for turn in turns) ==
+            {"builder": 2, "verifier": 1}
+            and len(set(builders)) == 1 and len(sessions) == 3
             and all(turn["report_intact"] for turn in turns))

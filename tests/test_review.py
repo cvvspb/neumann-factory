@@ -13,17 +13,13 @@ from factory_case import commit, FactoryCase, git
 
 class ReviewTests(FactoryCase):
     def test_review_dispatch_captures_git_changes_without_diff_helpers(self):
-        observer = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
-        self.create_run(*self.start_settings({"observer": observer}))
+        self.create_run()
         base = git(self.root, "rev-parse", "HEAD")
         (self.root / ".gitattributes").write_text("code.py diff=fixture\n")
         source = self.root / "code.py"
         source.write_text("print('committed')\n")
         commit(self.root)
         head = git(self.root, "rev-parse", "HEAD")
-        source.write_text("print('staged')\n")
-        git(self.root, "add", "code.py")
-        source.write_text("print('working tree')\n")
         ignored = self.directory / "local-evidence.txt"
         ignored.write_text("Ignored evidence remains directly readable.\n")
         helper = self.area / "fixture-diff"
@@ -32,29 +28,13 @@ class ReviewTests(FactoryCase):
         git(self.root, "config", "diff.external", str(helper))
         git(self.root, "config", "diff.fixture.textconv", str(helper))
         self.fixture_executable("claude")
-        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
-                                     "FACTORY_FIXTURE_EXIT": "0"}):
-            record = self.call("dispatch", "--role", "observer")
-        diff = (Path(record["capture_directory"]) / "review.diff").read_text()
-        committed, working_tree = diff.split("Tracked working-tree changes relative to dispatch HEAD")
-        self.assertIn(f"Committed changes from {base} to dispatch HEAD {head}", committed)
-        self.assertIn("+print('committed')", committed)
-        self.assertIn("-print('committed')", working_tree)
-        self.assertIn("+print('working tree')", working_tree)
-        self.assertNotIn(ignored.read_text(), diff)
-        self.assertFalse((self.area / "diff-called").exists())
-        self.assertIsNotNone(record["report_id"])
-        source.write_text("print('committed')\n")
-        git(self.root, "add", "code.py")
         self.call("integrate")
-        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
-                                     "FACTORY_FIXTURE_EXIT": "0"}):
-            record = self.call("dispatch", "--role", "observer")
+        record = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         capture = Path(record["capture_directory"])
         diff = (capture / "review.diff").read_text()
         self.assertIn(f"Committed changes from {base} to pinned candidate {head}", diff)
         self.assertIn("+print('committed')", diff)
-        self.assertNotIn("Tracked working-tree changes", diff)
+        self.assertNotIn(ignored.read_text(), diff)
         self.assertIn(f"Pinned candidate: {head}\n", (capture / "prompt.md").read_text())
         self.assertFalse((self.area / "diff-called").exists())
 
@@ -88,19 +68,6 @@ class ReviewTests(FactoryCase):
                 self.assertEqual(after["reports"], before["reports"])
                 self.assertEqual(after["invocations"][-1]["settlement"]["outcome"], "failed")
                 (self.root / "code.py").write_bytes(original)
-
-    def test_observer_report_cannot_claim_another_session(self):
-        self.create_run(*self.start_settings({"observer": {"runtime": "claude-code", "model": "claude-opus-5-5",
-                                                           "effort": "high"}}))
-        self.fixture_executable("claude")
-        other = str(uuid.uuid4())
-        for claim in ({"session_id": other}, {"session": {"session_id": other}}):
-            with self.subTest(claim=claim):
-                env = self.worker_env(FACTORY_FIXTURE_REPORT_FIELDS=json.dumps(claim))
-                result = json.loads(self.dispatch("--role", "observer", env=env, expected=2).stdout)
-                self.assertIn("different worker session", result["return_problem"])
-        self.assertEqual(self.state()["reports"], [])
-        self.dispatch("--role", "observer", env=self.worker_env(), expected=0)
 
     def test_review_dispatch_refuses_last_minute_checkout_drift_after_tracing(self):
         self.start()
@@ -232,13 +199,12 @@ class ReviewTests(FactoryCase):
 
     def test_claude_verifier_isolates_conversations_by_run_checkout_and_role(self):
         selection = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
-        self.project_roles({"builder": selection, "observer": selection})
+        self.project_roles({"builder": selection})
         self.create_run()
         self.fixture_executable("claude")
         builder = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         self.call("integrate")
         first = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        observer = json.loads(self.dispatch("--role", "observer", env=self.worker_env(), expected=0).stdout)
         second = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         self.assertEqual(first["claude_session_id"], second["claude_session_id"])
         self.call("cancel")
@@ -251,8 +217,8 @@ class ReviewTests(FactoryCase):
         self.call("integrate", root=other)
         with patch.dict(os.environ, self.worker_env()):
             separate = self.call("dispatch", root=other)
-        identities = {item["claude_session_id"] for item in (builder, observer, first, replacement, separate)}
-        self.assertEqual(len(identities), 5)
+        identities = {item["claude_session_id"] for item in (builder, first, replacement, separate)}
+        self.assertEqual(len(identities), 4)
 
     def test_default_verifier_refuses_original_assignment_damage_and_head_drift(self):
         self.start()

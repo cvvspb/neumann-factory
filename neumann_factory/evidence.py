@@ -7,7 +7,7 @@ import subprocess
 import uuid
 
 from .common import (Refused, digest, hold_lock, intact, is_held, local, now, read_intact, read_signer, require,
-                     require_record, session_identity, sign_locks, stop_group)
+                     require_record, sign_locks, stop_group)
 from .project import effective_check, read_candidate, require_check_directory
 
 OUTPUT_NAMES = ("stdout", "stderr")
@@ -430,21 +430,7 @@ def _validate_return(producer):
     """Read what the Factory uses from a report. The Coordinator reads a Builder report as written."""
     if producer.role == "builder":
         return
-    report = json.loads(producer.data, object_pairs_hook=_unique_report_fields)
-    require(isinstance(report, dict), "Worker report must be a JSON object.")
-    if producer.role == "verifier":
-        _validate_verifier_report(report)
-    else:
-        require(report.get("invocation_id") == producer.invocation_id, "Report invocation ID does not match its worker.")
-        require(isinstance(report.get("evidence_references"), list)
-                and all(isinstance(report.get(key), str) for key in
-                        ("observed_discrepancy", "suspected_cause", "alternative_explanation",
-                         "proposed_bounded_correction", "expected_check", "uncertainty")),
-                "Observer report needs evidence references and diagnostic findings.")
-        for claimed in (report.get("session_id"), report.get("session", {}).get("session_id")):
-            require(claimed in (None, "unknown") or
-                    (isinstance(claimed, str) and session_identity(claimed) == session_identity(producer.session_id)),
-                    "Report claims a different worker session.")
+    _validate_verifier_report(json.loads(producer.data, object_pairs_hook=_unique_report_fields))
 
 
 def _validate_verifier_report(report):

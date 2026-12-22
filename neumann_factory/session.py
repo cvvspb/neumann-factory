@@ -15,7 +15,7 @@ from .common import (FACTORY_ROOT, WORKER_RUN_ENV, Progress, Refused, RunFacts, 
                      local, now, read_intact, require, require_record, session_identity)
 from .evidence import EvidenceSummary
 from .project import review_base
-from .role import REPORT_ROLES, REVIEW_ROLES, find_setting_mismatches, get_requested_settings
+from .role import REPORT_ROLES, find_setting_mismatches, get_requested_settings
 
 PROBLEMS = (OSError, ValueError, KeyError, TypeError, AttributeError, Refused)
 
@@ -147,8 +147,7 @@ class Sessions:
                     "The resume refusal cannot support fresh fallback.")
         invocation = {"id": str(uuid.uuid4()), "role": role, "context": context,
                       "requested": requested,
-                      "resume_session": (None if fresh or fallback or role == "observer"
-                                         else self._reusable(latest, requested)),
+                      "resume_session": None if fresh or fallback else self._reusable(latest, requested),
                       "fallback_from": latest["id"] if fallback else None}
         project = Path(self._facts.checkout_root)
         directory = local(self._directory, _capture_directory(invocation))
@@ -272,7 +271,7 @@ class Sessions:
 
     def _context(self, role, progress, review_context, checkout):
         context = {"identity": self._identity(progress), "phase": progress.phase}
-        if role in REVIEW_ROLES:
+        if role == "verifier":
             context.update(review_context=review_context, checkout=checkout)
         return context
 
@@ -425,14 +424,11 @@ class Dispatch:
         if invocation["fallback_from"]:
             record["fallback_from"] = invocation["fallback_from"]
         prompt = self._prompt(instructions, assignment, brief)
-        if role in REVIEW_ROLES:
-            candidate = self._progress.candidate
-            commit = candidate["commit"] if candidate else None
+        if role == "verifier":
+            commit = self._progress.candidate["commit"]
             review = directory / "review.diff"
-            head = commit or git(project, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
-            atomic(review, _review_diff(project, review_base(project, self._facts.starting_commit, head), commit, head))
-            heading = f"Pinned candidate: {commit}\n" if commit else ""
-            prompt = f"{heading}Git changes captured at dispatch: {review}\n\n".encode() + prompt
+            atomic(review, _review_diff(project, review_base(project, self._facts.starting_commit, commit), commit))
+            prompt = f"Pinned candidate: {commit}\nGit changes captured at dispatch: {review}\n\n".encode() + prompt
         atomic(directory / "prompt.md", prompt)
         atomic(directory / "invocation.json", json.dumps(record, indent=2).encode() + b"\n")
 
@@ -460,7 +456,7 @@ class Dispatch:
                     record["launch_error"] = str(error)
                 except KeyboardInterrupt:
                     record["interrupted"] = True
-            if role in REVIEW_ROLES:
+            if role == "verifier":
                 try:
                     revalidate_return()
                 except (OSError, ValueError, TypeError, KeyError, Refused) as error:
@@ -481,23 +477,19 @@ class Dispatch:
                          invocation_record=_capture_path(invocation), **outcome)
 
         names = ["prompt.md", "events.jsonl", "stdout.jsonl", "stderr.log"]
-        if role in REVIEW_ROLES:
+        if role == "verifier":
             names.append("review.diff")
         record["capture_outputs"] = [_artifact(run, directory / name) for name in names]
         atomic(directory / "invocation.json", json.dumps(record, indent=2).encode() + b"\n")
         return record, plugin, trace_env
 
 
-def _review_diff(project, base, candidate, head):
+def _review_diff(project, base, candidate):
     require(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", base), "Invalid base commit for the review diff.")
-    diff = ("--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv",
-            "--no-color", "--submodule=short", "--ignore-submodules=none")
-    committed = git(project, *diff, base, head, "--").stdout
-    if candidate is not None:
-        return f"Committed changes from {base} to pinned candidate {candidate}\n\n".encode() + committed
-    working_tree = git(project, *diff, head, "--").stdout
-    return (f"Committed changes from {base} to dispatch HEAD {head}\n\n".encode()
-            + committed + b"\nTracked working-tree changes relative to dispatch HEAD\n\n" + working_tree)
+    committed = git(project, "--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff",
+                    "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=none",
+                    base, candidate, "--").stdout
+    return f"Committed changes from {base} to pinned candidate {candidate}\n\n".encode() + committed
 
 
 def _unique_fields(pairs):
@@ -541,7 +533,7 @@ def _read_terminal(run, invocation):
             "No trustworthy terminal outcome for this reservation.")
     directory = _capture_directory(invocation)
     names = ["prompt.md", "events.jsonl", "stdout.jsonl", "stderr.log"]
-    if invocation["role"] in REVIEW_ROLES:
+    if invocation["role"] == "verifier":
         names.append("review.diff")
     artifacts = record["capture_outputs"]
     require([item["path"] for item in artifacts] == [directory + "/" + name for name in names],

@@ -186,14 +186,14 @@ before [starting the run](#run-a-bounded-change).
 Each role has a runtime, concrete model ID and explicit reasoning effort.
 The selected Factory revision supplies the shipped settings. The current
 defaults are Codex `gpt-6.2-sol` at `high` for Explorer, Architect, Designer,
-Coordinator, Builder and advisory Observer, and Claude Code
+Coordinator, Builder and Observer, and Claude Code
 `claude-opus-5-5` at `high` for Verifier.
 
 Explorer and Architect each have independent settings. For example, pass
 `--overrides "$OVERRIDES"` to the [Architect lookup](#review-modules-and-interfaces)
 with `{"roles":{"architect":{"effort":"medium"}}}` in that file. This changes
 only that launch. Each standalone role requires an explicit lookup with
-`roles explorer` or `roles architect`. Coordinator preflight and saved runs keep the original five roles.
+`roles explorer` or `roles architect`. Coordinator preflight and saved runs hold the four delivery roles.
 
 To use personal defaults across Factory clones, save a JSON file at
 `~/.config/neumann-factory/role-defaults.json`. If you previously registered
@@ -357,7 +357,7 @@ request. A diagram request authorises just the diagram.
 The Designer starts by reading `grilling`. It consults the project glossary
 directly for established terms and reads `domain-modeling` when shaping terms,
 clarifying domain relationships or recording an architectural decision. The
-Coordinator, Builder, Verifier and advisory Observer start without a base skill.
+Coordinator, Builder, Verifier and Observer start without a base skill.
 
 Any role can read another skill that helps its task. To point one out, give its
 path and reason in that worker's task. For example,
@@ -1019,9 +1019,7 @@ Quote their words, and the run allows ten more:
 python3 "$FACTORY/neumann-factory" repair --approval "Yes, carry on with this run."
 ```
 
-The history and handoff keep the quote. Stop earlier when progress stalls. Use
-`dispatch --role observer --brief FILE` for an advisory investigation. The Coordinator
-decides how to act on it.
+The history and handoff keep the quote. Stop earlier when progress stalls.
 
 Use `cancel` to end the run. Stop any worker that still runs.
 You can include one optional explanation, for example
@@ -1043,20 +1041,18 @@ python3 "$FACTORY/neumann-factory" dispatch --model claude-opus-5-6 --effort hig
 ```
 
 In building, default dispatch selects Builder. In verifying, it selects
-Verifier, even with a failing check. Retry integration or use
-`dispatch --role observer` to investigate outstanding checks.
+Verifier, even with a failing check.
 
 Default dispatch continues an eligible Builder or Verifier conversation within
 the run if the requested settings are the same. A correction for a missing or malformed report can continue its
 conversation if the preceding turn is known and reusable. Explicit
-`--role builder` or `--role verifier` starts fresh. Observer always starts
-fresh. A definite pre-start resume refusal can trigger fresh dispatch with a
+`--role builder` or `--role verifier` starts fresh. A definite pre-start resume refusal can trigger fresh dispatch with a
 new opening and invocation. Each fresh Verifier follows the initial scenario
 procedure in [the Verifier role](../roles/verifier.md).
 
-Verifier and Observer openings reference a local `review.diff`. It covers every
+A Verifier's opening references a local `review.diff`. It covers every
 commit since the branch left local `main`, including work from before the run
-started, up to the review candidate or dispatch checkout. A Verifier
+started, up to the review candidate. The Verifier
 gets the names, execution IDs, outcomes and output paths of
 the latest required checks. The Verifier consults the diff after deriving
 initial scenarios. A continued Verifier uses its earlier findings and checks
@@ -1348,23 +1344,13 @@ can trigger a review. The Coordinator records an explicit stall with
 `feedback outcome stall`. A normal cancel can contribute its saved cancellation.
 [Automated landing](#automated-delivery) records enabled Factory landings and
 approved handoffs before cleanup. For a manual landing, use
-`feedback outcome landing --run RUN_ID` while the verified run is available.
-Pass `--target refs/heads/BRANCH` for another local target. An approved Factory
-handoff uses local main and passes `--handoff HANDOFF`.
-
-For a rebased manual landing pass `--evidence FILE`, a JSON receipt relative
-to the run's artifacts directory. Give it target (full branch ref), verified
-(original run candidate), expected_tip (before update), checked (combined clean
-candidate), integrated (commit on the target), and captures (relative paths to
-the configured checks' result.json files). Use replayed to identify the rebased
-commit before a separate archival commit. Each check record identifies its
-original argv, cwd, timeout_seconds, start and finish, passing exit status, and
-clean checked commit before and after. Keep stdout and stderr beside each result.
-A landing supervisor's attempt.json, when available, can supply this evidence
-with its saved target update and captured check directory. Retain all records
-with the run. Completion alone does not establish landing. After cleanup the inbox
-retains the observed outcome. Follow-up uses the Factory revision actually
-in use, and can conclude improvement, recurrence or insufficient evidence.
+`feedback outcome landing --run RUN_ID` while the run is available. Add
+`--commit COMMIT` if the landed commit differs from the run's candidate. An
+approved Factory handoff also passes `--handoff HANDOFF`. The command saves the
+commit and whether local `main` contains it. It checks nothing else. A suggestion
+counts as landed once its commit is on `main`. After cleanup the inbox retains
+the outcome. Follow-up uses the Factory revision actually in use, and can
+conclude improvement, recurrence or insufficient evidence.
 
 ### Verified terminal boundaries
 

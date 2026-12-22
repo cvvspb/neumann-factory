@@ -113,8 +113,6 @@ mandatory, block the dependent step and continue independent work.
    agreement at attempt one. Each successful command uses one of the run's
    ten repairs. Stop earlier when progress stalls. Only the user can allow more
    in the same run. Quote their words with `repair --approval TEXT`.
-   An advisory Observer can investigate repeated failures or conflicting evidence using the saved
-   settings. Its report grants no approval.
    Continue an available Builder conversation by default after confirming
    its previous turn has ended. Supply the current assignment and repair
    findings alongside the saved original agreement. Have the Builder inspect

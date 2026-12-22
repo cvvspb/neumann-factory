@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1]
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
-STANDALONE_ROLES = ("explorer", "architect")
+STANDALONE_ROLES = ("explorer", "architect", "observer")
 RUNTIME_IDENTITY_ENV = ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
 
 

@@ -17,7 +17,7 @@ from run_records import write_run
 FIX = "test/units/test_fixture.py::test_fix"
 PRESERVE = "test/units/test_fixture.py::test_preserve"
 FACTORY_REVISION = "f" * 40
-WORKER_TURNS = (("builder", 2), ("builder", 2), ("verifier", 3), ("observer", 4))
+WORKER_TURNS = (("builder", 2), ("builder", 2), ("verifier", 3))
 
 
 class ScoredPilotTests(unittest.TestCase):
@@ -506,7 +506,7 @@ class ScoredPilotTests(unittest.TestCase):
                   base="a" * 40, candidate="b" * 40, reports=reports, invocations=invocations)
         return report
 
-    def test_dispatch_preflight_links_four_turns_to_captures_and_distinct_receipts(self):
+    def test_dispatch_preflight_links_three_turns_to_captures_and_distinct_receipts(self):
         attempt = self.root / "attempt"
         folder = self.root / "saved"
         folder.mkdir()
@@ -520,8 +520,8 @@ class ScoredPilotTests(unittest.TestCase):
         result = runtime_evidence.collect_runtime(attempt, folder, metadata, self.settings, "factory",
                                                   process, factory_revision=FACTORY_REVISION)
         self.assertTrue(runtime_evidence.evidence_ready(result, "factory"))
-        self.assertEqual(result["usage"]["input_tokens"], 80)
-        self.assertEqual(len(set(runtime_evidence.probe_requests(result))), 5)
+        self.assertEqual(result["usage"]["input_tokens"], 60)
+        self.assertEqual(len(set(runtime_evidence.probe_requests(result))), 4)
         self.assertEqual(runtime_evidence.verify_runtime_records(
             folder, result, metadata, self.settings, "factory", process, attempt, FACTORY_REVISION), result)
         report.write_text("altered")
@@ -633,14 +633,14 @@ class ScoredPilotTests(unittest.TestCase):
                     self.assertIsNone(inspect([wrapped, yielded], "other"))
                 self.assertIsNone(inspect(events))
 
-    def capture_workers(self, label, process=None, **observer):
-        """Collect a Coordinator, two turns of one Builder and an Observer with the given rollout."""
+    def capture_workers(self, label, process=None, **verifier):
+        """Collect a Coordinator, two turns of one Builder and a Verifier with the given rollout."""
         attempt, folder = self.root / label, self.root / (label + "-saved")
         folder.mkdir()
         coordinator = str(UUID(int=1))
         self.write_rollout(attempt / "private-runtime/sessions", coordinator)
-        missing = observer.pop("missing", False)
-        self.write_workers(attempt, folder, (("builder", 2), ("builder", 2), ("observer", 3)), **observer)
+        missing = verifier.pop("missing", False)
+        self.write_workers(attempt, folder, (("builder", 2), ("builder", 2), ("verifier", 3)), **verifier)
         if missing:
             (attempt / "private-runtime/sessions" / f"{UUID(int=3)}.jsonl").unlink()
         metadata = {"session_id": coordinator, "runtime": self.settings["runtime"]}
@@ -724,8 +724,8 @@ class ScoredPilotTests(unittest.TestCase):
             verify("d" * 40)
         changes = (
             (standalone / "runtime-records/000.jsonl", None, "missing its saved rollouts"),
-            (factory / "runtime-records/003.jsonl", b"{}\n", "do not establish linked sessions"),
-            (factory / "public-checks" / (UUID(int=24).hex + ".json"), None, "lack their linked"),
+            (factory / "runtime-records/002.jsonl", b"{}\n", "do not establish linked sessions"),
+            (factory / "public-checks" / (UUID(int=23).hex + ".json"), None, "lack their linked"),
         )
         for path, replacement, message in changes:
             with self.subTest(path=path):

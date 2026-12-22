@@ -34,10 +34,6 @@ print(json.dumps({"type": "thread.started", "thread_id": session, "model": model
 print(json.dumps({"type": "turn.started"}), flush=True)
 if role == "builder":
     report = dict(summary="Builder fixture")
-elif role == "observer":
-    report = dict(invocation_id=invocation, observed_discrepancy="Observer fixture",
-                  evidence_references=[], suspected_cause="", alternative_explanation="",
-                  proposed_bounded_correction="", expected_check="", uncertainty="")
 else:
     report = dict(verdict="pass", omissions=[], findings="Verifier fixture")
 report.update(json.loads(os.environ.get("FACTORY_FIXTURE_REPORT_FIELDS", "{}")))

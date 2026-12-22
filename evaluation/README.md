@@ -85,8 +85,8 @@ Create a settings file containing the exact `codex --version` output in
 For an available pinned token rate, add a `rates` object with `currency`,
 `input_per_million`, `cached_input_per_million` and `output_per_million`.
 Usage and cost coverage reflect the records actually available. The bundled
-driver passes the frozen Codex selection to the Coordinator, Builder, Verifier
-and Observer. Explicit caller overrides for those roles must agree with the
+driver passes the frozen Codex selection to the Coordinator, Builder and
+Verifier. Explicit caller overrides for those roles must agree with the
 frozen settings.
 
 ```sh
@@ -141,8 +141,7 @@ cat > "$NEUMANN_EVAL_ROLE_OVERRIDES_FILE" <<'JSON'
 {
   "roles": {
     "builder": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-    "verifier": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-    "observer": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
+    "verifier": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
   }
 }
 JSON
@@ -162,9 +161,9 @@ the same raw `overrides.json` used for lookup and passes it to
 the attempt's scratch directory as `HOME`, so your personal Factory role
 defaults stay out of the evaluation. Codex still uses your sign-in.
 The Factory dispatches its workers through the installed Codex CLI. Runtime preflight
-links four worker turns to exact invocation IDs and private Codex rollouts.
-Two Builder turns share a conversation. The Verifier and Observer use
-separate conversations. The Coordinator and four worker turns each need
+links three worker turns to exact invocation IDs and private Codex rollouts.
+Two Builder turns share a conversation. The Verifier uses a
+separate conversation. The Coordinator and three worker turns each need
 their own successful public relay receipt. An attempt is unverified when any
 session opened outside Factory dispatch. The evaluation accepts Factory
 revisions that save the same run record sections as the current one. All of them
