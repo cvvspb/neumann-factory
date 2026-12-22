@@ -653,6 +653,32 @@ class EvidenceTests(FactoryCase):
         self.assertEqual(self.call("repair")["phase"], "building")
         self.assertEqual(self.state()["checks"][0]["outcome"], "interrupted")
 
+    def test_a_check_that_closes_its_lock_still_blocks_delivery(self):
+        self.change_command("import os, time; os.closerange(3, 256); time.sleep(30)", timeout=45)
+        self.create_run()
+        with subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root),
+                               "integrate"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as worker:
+            deadline = time.monotonic() + 8
+            leader = None
+            while not leader:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+                leader = next((check["pid"] for check in self.state()["checks"]), None)
+            time.sleep(.5)
+            worker.kill()
+            worker.wait()
+        try:
+            self.assertTrue(self.call("resume")["unfinished_checks"][0]["running"])
+            for command in ("integrate", "repair", "cancel"):
+                self.assertIn(f"still running as process group {leader}", self.call(command, expected=2).stderr)
+            # The same ID can later belong to other work, which started at another time.
+            state = self.state()
+            state["checks"][0]["process_started"] = "Thu Jan 1 00:00:00 1970"
+            (self.directory / "run.json").write_text(run_record(state))
+            self.assertFalse(self.call("resume")["unfinished_checks"][0]["running"])
+        finally:
+            os.killpg(leader, signal.SIGKILL)
+
     @staticmethod
     def group_members(group):
         listed = subprocess.check_output(["ps", "-A", "-o", "pid=,pgid="], text=True)

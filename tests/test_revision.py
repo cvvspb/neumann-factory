@@ -214,10 +214,20 @@ class FactoryRevisionTests(FactoryCase):
         commit(self.framework)
         third = git(self.framework, "rev-parse", "HEAD")
         self.assertEqual(self.call("repair")["factory_versions"], [first, second, third])
+        # A revert restores the first version's files in a commit of its own.
+        module.write_bytes(original)
+        commit(self.framework)
+        fourth = git(self.framework, "rev-parse", "HEAD")
+        self.assertEqual(self.call("repair")["factory_versions"], [first, second, third, fourth])
+        git(self.framework, "checkout", "-q", third)
         module.write_bytes(original)
         problem = "uncommitted changes: neumann_factory/role.py"
         self.assertIn(problem, self.call("resume")["mismatches"][0])
         self.assertIn(problem, self.call("integrate", expected=2).stderr)
+        self.call("cancel")
+        saved = set(self.runs.iterdir())
+        self.assertIn(problem, self.call(*self.start_args(), expected=2).stderr)
+        self.assertEqual(set(self.runs.iterdir()), saved)
 
     def test_a_copy_outside_git_continues_a_run_of_the_same_factory(self):
         self.create_run()

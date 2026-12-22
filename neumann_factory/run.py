@@ -339,6 +339,7 @@ class Run:
         revision = select_framework_revision(framework, config)
         selections = role.resolve_for_project(config, args.overrides)
         _, entries = read_inputs(root, framework, revision, configuration)
+        running_revision(revision, [{"role": kind, "source": path, "sha256": digest(data)} for kind, path, data in entries])
         current = read_candidate(root)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
         run = local(root, ".agent/runs/" + run_id)

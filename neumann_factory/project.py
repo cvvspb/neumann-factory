@@ -229,28 +229,28 @@ def _running_sources():
 
 @functools.cache
 def _committed_files():
-    """Return the running Factory's own commit and the hashes of its files there. None outside Git."""
+    """Return the running Factory's own commit and the hashes of its code there. None outside Git."""
     try:
         root = checkout(FACTORY_ROOT)
     except Refused:
         return None
     commit = resolve_commit(root, "HEAD")
     return commit, {path: digest(_read_commit_file(root, path, commit, allow_missing=True) or b"")
-                    for path in (*HELPER_SOURCES, *DEFINITIONS)}
+                    for path in HELPER_SOURCES}
 
 
 def running_revision(started_with, inputs):
-    """Return the revision of the running Factory. Any version can continue a run if it is committed."""
-    recorded = {entry["source"]: entry["sha256"] for entry in inputs if entry["role"] == "framework"}
+    """Return the commit of the running Factory. Any version can continue a run if it is committed."""
     running, committed = _running_sources(), _committed_files()
     if committed is None:
+        recorded = {entry["source"]: entry["sha256"] for entry in inputs if entry["role"] == "framework"}
         require(all(recorded.get(path) == sha256 for path, sha256 in running.items()),
                 f"The running Factory differs from the version that started the run and is not a Git checkout: {FACTORY_ROOT}")
         return started_with
     commit, files = committed
     changed = [path for path, sha256 in running.items() if files[path] != sha256]
     require(not changed, "The running Factory has uncommitted changes: " + ", ".join(changed))
-    return started_with if files == recorded else commit
+    return commit
 
 
 def read_project_configuration(root, *, require_documents=True, require_check_directories=True):

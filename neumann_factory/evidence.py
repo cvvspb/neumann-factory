@@ -260,7 +260,7 @@ class Evidence:
                 for output in check["outputs"] if not intact(self._directory, output)]
 
     def _still_runs(self, check):
-        return is_held(local(self._directory, _lock_path(check["id"]))) or _outlives_leader(check.get("pid"))
+        return is_held(local(self._directory, _lock_path(check["id"]))) or _group_lives(check.get("pid"), check.get("process_started"))
 
     def _current_checks(self):
         """Return the latest result of each check, leaving out results that a repair or alteration withdrew."""
@@ -374,7 +374,7 @@ def _run_command(root, run, record, definition, save):
               hold_lock(local(run, _lock_path(record["id"])), "The check is already running.") as lock):
             process = subprocess.Popen(definition["argv"], cwd=require_check_directory(root, definition),
                                        stdout=out, stderr=err, start_new_session=True, pass_fds=(lock,))
-            record["pid"] = process.pid
+            record.update(pid=process.pid, process_started=_start_time(process.pid))
             save("check-started", record["id"] + ": process " + str(process.pid))
             try:
                 code = process.wait(timeout=definition["timeout_seconds"])
@@ -417,26 +417,30 @@ def _record_result(root, run, record, definition, read_fingerprint):
         record.update(eligible=False, ineligible_reason=str(error))
 
 
-def _outlives_leader(group):
-    """Say if a check's process group is still alive after the process that led it.
+def _start_time(pid):
+    """Return when a process started, or None if it is gone or cannot be observed."""
+    try:
+        result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                                env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return " ".join(result.stdout.split()) or None
 
-    A child can lose the check's lock. No new process can get this ID while the group exists, so a
-    group without its leader is the check's own. A living leader without the lock belongs to other work.
+
+def _group_lives(group, started):
+    """Say if a check's process group is alive even though none of its members holds the lock.
+
+    A check or its child can close the lock. The system gives this ID to no new process while the
+    group exists. So a leader that started at another time belongs to other work, which came later.
     """
     if group is None:
         return False
     try:
-        os.kill(group, 0)
-        return False
-    except ProcessLookupError:
-        pass
-    except PermissionError:
-        return False
-    try:
         os.killpg(group, 0)
-        return True
     except (ProcessLookupError, PermissionError):
         return False
+    leader = _start_time(group)
+    return leader is None or started is None or leader == started
 
 
 def _unique_report_fields(pairs):
