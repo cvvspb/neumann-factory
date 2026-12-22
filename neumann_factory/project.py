@@ -162,12 +162,17 @@ def read_candidate(root):
     dirty = hashlib.sha256()
     if not status:
         return {"commit": head, "status": status, "dirty_fingerprint": dirty.hexdigest()}
-    dirty.update(git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--").stdout)
+    # By default, `git diff` rewrites the index after a file was touched, even without optional locks.
+    dirty.update(git(root, "-c", "diff.autoRefreshIndex=false", "diff", "--no-ext-diff", "--no-textconv", "--binary",
+                     "HEAD", "--").stdout)
     for raw in git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split(b"\0"):
         if raw:
             path = root / os.fsdecode(raw)
             dirty.update(raw + b"\0")
-            dirty.update(os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes())
+            if path.is_symlink():
+                dirty.update(os.fsencode(os.readlink(path)))
+            elif not raw.endswith(b"/"):    # Git lists an untracked repository as a folder and stops there.
+                dirty.update(path.read_bytes())
     return {"commit": head, "status": status, "dirty_fingerprint": dirty.hexdigest()}
 
 

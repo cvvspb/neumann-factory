@@ -429,9 +429,10 @@ class DispatchTests(FactoryCase):
                                      "FACTORY_FIXTURE_EXIT": "0"}):
             with lock_path.open() as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.assertIn("Another helper is active", self.dispatch(expected=2).stderr)
-                for command in ("integrate", "repair", "cancel"):
-                    self.assertIn("Another helper is active", self.call(command, expected=2).stderr)
+                self.assertIn("Another command is running", self.dispatch(expected=2).stderr)
+                for command in (("integrate",), ("repair",), ("cancel",), ("complete",), ("resume", "--takeover"),
+                                ("amend", str(self.assignment), "--approval", "Yes."), self.start_args()):
+                    self.assertIn("Another command is running", self.call(*command, expected=2).stderr)
                 self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
             result = json.loads(self.dispatch(expected=0).stdout)
         self.assertEqual(result["run_id"], self.run_id)

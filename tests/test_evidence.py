@@ -1,4 +1,5 @@
 """Captured checks, their validity and the completion gate."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,8 @@ from unittest.mock import patch
 import uuid
 
 from factory_case import commit, FactoryCase, git, run_record
-from neumann_factory.common import Refused
+from neumann_factory.common import Refused, is_held
+from neumann_factory.project import read_candidate
 from neumann_factory.run import Run
 from run_records import REVIEW, sha256, write_run
 
@@ -617,12 +619,26 @@ class EvidenceTests(FactoryCase):
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 checks = self.state()["checks"]
-                if len(checks) == 2 and (self.directory / "side-effect").exists():
+                side = self.directory / "side-effect"
+                if len(checks) == 2 and side.exists() and side.read_text():
                     child = self.process_group(checks[-1])
                     break
                 time.sleep(0.02)
             self.assertIsNotNone(child)
-            self.assertIn("Another helper is active", self.call("resume", expected=2).stderr)
+            os.utime(self.root / "code.py")     # Git would refresh its index for this.
+            untracked = self.root / "untracked"
+            untracked.touch()
+            files = self.saved_files()
+            busy = self.call("resume")
+            self.assertEqual(self.saved_files(), files)
+            untracked.unlink()
+            self.assertEqual(busy["checkout"]["status"], "?? untracked\n")
+            self.assertIn("Another command is running in this checkout.", busy["constraints"])
+            self.assertEqual((busy["phase"], busy["unfinished_checks"][0]["running"]), ("verifying", True))
+            self.assertEqual(busy["required_checks"]["first"]["outcome"], "passed")
+            for told in (json.dumps(busy), (self.directory / "handoff.md").read_text()):
+                self.assertIn(f"Check unit ({checks[-1]['id']}) has no saved result", told)
+                self.assertNotIn("interrupted", told)
             worker.kill()
             worker.communicate(timeout=3)
             before = self.state()
@@ -728,6 +744,36 @@ class EvidenceTests(FactoryCase):
             self.assertFalse(self.call("resume")["unfinished_checks"][0]["running"])
         finally:
             os.killpg(leader, signal.SIGKILL)
+
+    def test_looking_for_the_holder_of_a_check_never_gets_in_its_way(self):
+        self.create_run()
+        run = Run.read(self.root.resolve(), self.run_id)
+        progress, seen = run.progress, []
+
+        def save(event, _reason):
+            seen.append((event, [check["running"] for check in run.evidence.summary(progress).unfinished]))
+
+        result = run.evidence.run_check("unit", progress, read_candidate(self.root), "", save, lambda _checkout: "")
+        self.assertEqual(result["outcome"], "passed")
+        # A record never names a running check whose lock is still free to take.
+        self.assertEqual(seen, [("check-running", [True]), ("check-finished", [])])
+        lock = self.directory / "checks" / result["id"] / "running.lock"
+        os.utime(lock, (0, 0))      # The check's process ID can be in use again.
+        with lock.open() as other:
+            fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)      # Another command looks at the same time.
+            self.assertFalse(is_held(lock))
+
+    def test_a_touched_file_changes_neither_the_candidate_nor_the_index(self):
+        git(self.root, "update-index", "--refresh")
+        (self.root / "requirements.md").write_text("R1: changed.\n")
+        candidate = read_candidate(self.root)
+        os.utime(self.root / "code.py", (0, 0))
+        files = self.saved_files()
+        self.assertEqual(read_candidate(self.root), candidate)
+        self.assertEqual(self.saved_files(), files)
+
+    def saved_files(self):
+        return {path: (path.stat().st_mtime_ns, path.read_bytes()) for path in self.root.rglob("*") if path.is_file()}
 
     def process_group(self, check):
         lock = self.directory / "checks" / check["id"] / "running.lock"

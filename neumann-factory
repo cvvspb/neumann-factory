@@ -30,7 +30,7 @@ from neumann_factory import observer
 from neumann_factory.common import FACTORY_ROOT, Refused, checkout, explain
 from neumann_factory.project import initialize
 from neumann_factory.role import REPORT_ROLES, ROLE_DEFAULTS, ROLE_FIELDS, RUN_ROLES
-from neumann_factory.run import Run, dispatch_session, lock_checkout, lookup_role_settings
+from neumann_factory.run import Run, dispatch_session, lock_checkout, lookup_role_settings, report_active_run
 
 
 def add_dispatch_arguments(parser):
@@ -96,12 +96,12 @@ def execute_record_command(args, root):
         return initialize(root, checkout(FACTORY_ROOT))
     if args.command == "roles":
         return lookup_role_settings(args, root, checkout(FACTORY_ROOT))
+    if args.command == "resume" and not args.takeover:
+        return report_active_run(root)
     with lock_checkout(root):
         if args.command == "start":
             return Run.create(root, checkout(FACTORY_ROOT), args)
         run = Run.open(root)
-        if args.command == "resume" and not args.takeover:
-            return run.refresh_handoff()
         with run.observe_updates() as receipt:
             if args.command == "resume":
                 result = run.takeover()

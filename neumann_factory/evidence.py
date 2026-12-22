@@ -126,12 +126,16 @@ class Evidence:
                   "accepted_input_fingerprint": fingerprint,
                   "assignment_id": progress.assignment["id"], "attempt": progress.assignment["attempt"],
                   "required_check_ids": list(progress.required_check_ids), "output_paths": paths, "outputs": []}
-        self._checks.append(record)
-        self._review["report"] = None
-        save("check-running", identity + ": " + check_id)
-        _run_command(root, run, record, definition)
-        _record_result(root, run, record, definition, read_fingerprint)
-        save("check-finished", identity + ": " + record["outcome"])
+        lock_path = local(run, _lock_path(identity))
+        lock_path.parent.mkdir(parents=True)
+        # Hold the lock before the record names the check. A command that looks for its holder cannot then take it first.
+        with hold_lock(lock_path, "The check is already running.") as lock:
+            self._checks.append(record)
+            self._review["report"] = None
+            save("check-running", identity + ": " + check_id)
+            _run_command(root, run, record, definition, lock)
+            _record_result(root, run, record, definition, read_fingerprint)
+            save("check-finished", identity + ": " + record["outcome"])
         return {"id": identity, "check_id": check_id, "outcome": record["outcome"], "eligible": record["eligible"],
                 "outputs": record["outputs"], "exit_code": 0 if record["eligible"] else 1}
 
@@ -372,13 +376,11 @@ def _lock_path(identity):
     return f"checks/{identity}/running.lock"
 
 
-def _run_command(root, run, record, definition):
+def _run_command(root, run, record, definition, lock):
     process = None
     try:
         outpath, errpath = [local(run, p) for p in record["output_paths"]]
-        outpath.parent.mkdir(parents=True, exist_ok=True)
-        with (outpath.open("xb") as out, errpath.open("xb") as err,
-              hold_lock(local(run, _lock_path(record["id"])), "The check is already running.") as lock):
+        with outpath.open("xb") as out, errpath.open("xb") as err:
             process = subprocess.Popen(definition["argv"], cwd=require_check_directory(root, definition),
                                        stdout=out, stderr=err, start_new_session=True, pass_fds=(lock,),
                                        preexec_fn=sign_locks((lock,)))

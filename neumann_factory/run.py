@@ -52,6 +52,10 @@ class _Inputs:
     drift: list         # problems that new work can resolve
 
 
+class CheckoutBusy(Refused):
+    """Another command holds the checkout."""
+
+
 @contextmanager
 def lock_checkout(root):
     """Serialise selection and run-state writes within one checkout."""
@@ -64,7 +68,8 @@ def lock_checkout(root):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Refused("Another helper is active.", "Inspect its worker; do not assume it has stopped.")
+            raise CheckoutBusy("Another command is running in this checkout.",
+                               "Wait for it. Meanwhile, resume shows the last saved state.")
         try:
             yield
         finally:
@@ -92,12 +97,11 @@ def _read_record(directory):
     return record
 
 
-def _finished_earlier_format(record):
-    """Recognise a finished run from a helper that predates the sectioned record.
-
-    Those records kept `phase` at the top level and had a `sessions` list of their own.
-    """
-    return record.get("phase") in TERMINAL and not record.keys() & {"run", "evidence"}
+def _has_finished(record):
+    """Say if a record ends its run. Earlier formats kept `phase` at the top level."""
+    section = record.get("run", record)
+    phase = section.get("phase") if isinstance(section, dict) else None
+    return isinstance(phase, str) and phase in TERMINAL
 
 
 def _validate_state(root, directory, state):
@@ -162,15 +166,31 @@ def _accepted_fingerprint(state, manifest):
     return fingerprint_inputs(state["framework_revision"], [*manifest, *agreement])
 
 
-def _saved_runs(root):
-    """Load every run in the selected checkout while holding its lock."""
+def _active_runs(root):
+    """Load every unfinished run in the selected checkout. Only a folder can hold a run."""
+    active = []
     for entry in sorted(local(root, ".agent/runs").iterdir()):
-        if entry.name in {".coordinator.lock", ".builder.lock"}:
-            continue
-        directory = local(root, ".agent/runs/" + slug(entry.name))
-        require(directory.is_dir(), "Unexpected entry in run storage: " + str(directory))
-        if not _finished_earlier_format(_read_record(directory)):
-            yield Run.read(root, directory.name)
+        if entry.is_dir():
+            directory = local(root, ".agent/runs/" + entry.name)
+            record = _read_record(directory)
+            if not _has_finished(record):
+                active.append(Run._load(root, directory, record))
+    return active
+
+
+def report_active_run(root):
+    """Report the active run and regenerate its handoff.
+
+    While another command holds the checkout, report the last saved state and write nothing.
+    """
+    try:
+        with lock_checkout(root):
+            return Run.open(root).refresh_handoff()
+    except CheckoutBusy as busy:
+        try:
+            return Run.open(root).read_status(str(busy))
+        except Refused as error:    # The other command can be starting or ending the run.
+            raise Refused(f"{busy} {error}", error.remedy) from error
 
 
 def lookup_role_settings(args, root, framework):
@@ -302,19 +322,20 @@ class Run:
     @classmethod
     def read(cls, root, run_id):
         """Load any run of this checkout."""
-        return cls._load(root, local(root, ".agent/runs/" + slug(run_id)))
+        directory = local(root, ".agent/runs/" + slug(run_id))
+        return cls._load(root, directory, _read_record(directory))
 
     @classmethod
     def inspect(cls, directory):
         """Load a run's records from a copy kept outside its checkout, for reading only."""
         directory = Path(directory).resolve()
-        section = _read_record(directory).get("run")
+        record = _read_record(directory)
+        section = record.get("run")
         root = section.get("checkout_root") if isinstance(section, dict) else None
-        return cls._load(Path(root) if isinstance(root, str) else None, directory)
+        return cls._load(Path(root) if isinstance(root, str) else None, directory, record)
 
     @classmethod
-    def _load(cls, root, directory):
-        record = _read_record(directory)
+    def _load(cls, root, directory, record):
         require(record.keys() == SECTIONS and all(record.values()),
                 f"Run {directory.name} does not use the sectioned run format: {directory / 'run.json'}. Use the pinned "
                 f"Factory helper at revision {record.get('framework_revision', 'unknown')}.")
@@ -326,7 +347,7 @@ class Run:
     @classmethod
     def open(cls, root):
         """Open the sole active run in this checkout."""
-        active = [saved for saved in _saved_runs(root) if saved.progress.phase not in TERMINAL]
+        active = _active_runs(root)
         require(active, "No active run in this checkout. Inspect saved or archived run files directly.")
         require(len(active) == 1, "Multiple active runs in this checkout. Inspect these records under .agent/runs/ — "
                 + ", ".join(saved.facts.run_id for saved in active))
@@ -335,9 +356,8 @@ class Run:
     @classmethod
     def create(cls, root, framework, args):
         """Pin the agreement, assignment and role choices and write the initial handoff."""
-        for previous in _saved_runs(root):
-            run_id = previous.facts.run_id
-            require(previous.progress.phase in TERMINAL, "Another run is active: " + run_id)
+        active = _active_runs(root)
+        require(not active, "Another run is active: " + ", ".join(saved.facts.run_id for saved in active))
         assignment = _read_assignment(args.assignment)
         configuration = read_project_configuration(root)
         config, _ = configuration
@@ -666,12 +686,22 @@ class Run:
 
     def refresh_handoff(self):
         """Report current drift and rewrite only the generated handoff."""
-        candidate = read_candidate(self.root)
-        status = self._status(candidate, self._find_mismatches(candidate))
+        status = self._observe()
         atomic(local(self.directory, "handoff.md"), self._render_handoff(status))
-        # Ownership depends on who is asking, so it stays out of the shared handoff.
+        return self._answer(status)
+
+    def read_status(self, note):
+        """Report current drift with a note for the caller. This writes nothing, so it needs no lock."""
+        return self._answer(self._observe(), note)
+
+    def _observe(self):
+        candidate = read_candidate(self.root)
+        return self._status(candidate, self._find_mismatches(candidate))
+
+    def _answer(self, status, *notes):
+        """Add what depends on who asks and when, which stays out of the shared handoff."""
         problem = None if status["phase"] in TERMINAL else self.sessions.coordinator_problem()
-        return {**status, "constraints": [*status["constraints"], *([problem] if problem else [])]}
+        return {**status, "constraints": [*status["constraints"], *([problem] if problem else []), *notes]}
 
     def _status(self, candidate, problems):
         """Use the same observations in the handoff and the command response."""
@@ -873,10 +903,9 @@ class Run:
         if state["phase"] in TERMINAL:
             return []
         constraints = list(mismatches)
-        if captured.unfinished:
-            constraints += [f"Check {item['check_id']} ({item['id']}) was interrupted"
-                            + (f" and still runs as process group {item['pid']}." if item["running"] else ".")
-                            for item in captured.unfinished]
+        constraints += [f"Check {item['check_id']} ({item['id']}) has no saved result"
+                        + (f" and still runs as process group {item['pid']}." if item["running"] and item["pid"] else ".")
+                        for item in captured.unfinished]
         if limit := self._repair_limit_problem():
             constraints.append(limit)
         if state["phase"] == "verifying":

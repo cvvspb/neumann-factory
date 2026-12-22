@@ -1,5 +1,6 @@
 """Selecting, starting, resuming and cancelling a run, and reading its record."""
 from datetime import datetime, timedelta, timezone
+import fcntl
 from itertools import count
 import json
 import os
@@ -95,21 +96,87 @@ class RunLifecycleTests(FactoryCase):
         record.unlink()
         record.write_text("{")
         self.assertIn("Invalid run record", self.call("integrate", expected=2).stderr)
-        previous = self.state() | {"run_id": sibling.name, "phase": "complete"}
+        other = self.state() | {"run_id": sibling.name}
         for field, value in (("run_id", self.run_id), ("checkout_root", str(self.area)),
-                             ("phase", "unknown"), ("assignments", []), ("checks", [None]), ("review", {}),
-                             ("coordinators", [None]), ("invocations", [None])):
-            with self.subTest(field=field):
-                record.write_text(run_record(previous | {field: value}))
+                             ("phase", "unknown"), ("phase", ["complete"]), ("phase", None), ("assignments", []),
+                             ("checks", [None]), ("review", {}), ("coordinators", [None]), ("invocations", [None])):
+            with self.subTest(field=field, value=value):
+                record.write_text(run_record(other | {field: value}))
+                for args in (("cancel",), self.start_args()):
+                    self.assertIn(str(record), self.call(*args, expected=2).stderr)
+        for damaged in ([], {}, {"run": None}, {"run": ["complete"]}):
+            with self.subTest(damaged=damaged):
+                record.write_text(json.dumps(damaged))
                 self.assertIn(str(record), self.call("cancel", expected=2).stderr)
         self.assertEqual((self.directory / "run.json").read_bytes(), before)
         self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
-        self.assertIn(str(record), self.call("resume", expected=2).stderr)
-        record.write_text(run_record(previous))
+        shutil.rmtree(sibling)
+        copied = self.runs / f"{self.run_id} copy"
+        shutil.copytree(self.directory, copied)
+        self.assertIn(str(copied), self.call("resume", expected=2).stderr)
+        shutil.rmtree(copied)
         self.assertEqual(self.call("resume")["run_id"], self.run_id)
-        git(self.root, "add", "--force", str(record))
+        git(self.root, "add", "--force", str(active))
         for args in (("resume",), ("dispatch",)):
             self.assertIn("Execution files are already tracked", self.call(*args, expected=2).stderr)
+
+    def test_a_finished_run_never_blocks_another_whatever_its_damage(self):
+        self.create_run()
+        self.call("cancel")
+        record = self.directory / "run.json"
+        finished = self.state()
+        for phase in ("cancelled", "complete"):
+            for damaged in (run_record(finished | {"phase": phase, "assignments": [], "checks": [None]}),
+                            json.dumps(dict(run=dict(phase=phase))),
+                            json.dumps(dict(run=dict(phase=phase), evidence=None, later="format"))):
+                with self.subTest(damaged=damaged[:60]):
+                    record.write_text(damaged)
+                    self.create_run()
+                    self.assertEqual(self.call("resume")["run_id"], self.run_id)
+                    self.call("cancel")
+                    self.assertEqual(record.read_text(), damaged)
+
+    def test_files_beside_the_runs_have_no_effect(self):
+        self.runs.mkdir(exist_ok=True)
+        stray, link = self.runs / ".DS_Store", self.runs / ".#notes"
+        stray.write_bytes(b"Finder")
+        link.symlink_to("nowhere")
+        self.start()
+        self.assertEqual(self.call("resume")["run_id"], self.run_id)
+        self.call("resume", "--takeover")
+        self.call("repair")
+        self.call("integrate")
+        self.report()
+        self.assertEqual(self.call("complete")["phase"], "complete")
+        self.create_run()
+        self.call("cancel")
+        self.assertEqual(stray.read_bytes(), b"Finder")
+        self.assertTrue(link.is_symlink())
+
+    def test_an_untracked_repository_is_an_untracked_path(self):
+        nested, renamed = self.root / "nested", self.root / "renamed"
+        shutil.copytree(self.framework, nested)
+        started = self.create_run()
+        self.assertEqual(started["checkout"]["status"], "?? nested/\n")
+        self.assertEqual(self.call("resume")["checkout"], started["checkout"])
+        self.fixture_executable("codex")
+        self.dispatch("--role", "builder", expected=0, env=self.worker_env())
+        self.call("repair")
+        self.assertIn("clean committed candidate:\n?? nested/", self.call("integrate", expected=2).stderr)
+        nested.rename(renamed)
+        self.assertNotEqual(self.call("resume")["checkout"]["dirty_fingerprint"],
+                            started["checkout"]["dirty_fingerprint"])
+        renamed.rename(self.area / "renamed")
+        self.assertEqual(self.call("integrate")["phase"], "verifying")
+
+    def test_resume_names_the_other_command_when_there_is_no_state_to_show(self):
+        self.create_run()
+        self.call("cancel")
+        with (self.runs / ".coordinator.lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refused = self.call("resume", expected=2).stderr
+        for text in ("Another command is running", "No active run"):
+            self.assertIn(text, refused)
 
     def test_project_refuses_missing_checkout_and_explicit_subdirectory(self):
         self.invoke("init", cwd=self.area, expected=2)

@@ -950,7 +950,10 @@ python3 "$MATCHING_FACTORY/neumann-factory" --project "$PROJECT" start /path/to/
 
 A run whose `run.json` lacks the `run`, `evidence` and `sessions` sections needs
 the Factory version that created it. The current helper refuses it while it is
-active and passes over finished ones.
+active. A run whose record says that it completed or was cancelled never blocks
+another, whatever its format or damage. A run folder whose phase cannot be read
+could be the active run, so commands refuse and name it. Other files in
+`.agent/runs/` have no effect.
 
 ### Resume a run
 
@@ -959,6 +962,11 @@ Use `resume` to regenerate the sole active run's handoff without changing
 If there is no active run, the helper reports that. If multiple runs are
 active, inspect each named record and account for its workers. The helper
 never selects by recency.
+
+While another command holds the checkout, such as `integrate` running its checks,
+`resume` shows the last saved state, says that another command is running and
+writes nothing. Every other delivery command, including `resume --takeover`,
+refuses until it ends.
 
 For completed or cancelled work, open `handoff.md`, `run.json` and
 `artifacts/` directly under `.agent/runs/$RUN/`. After cleanup, use the
@@ -973,8 +981,9 @@ The pin, settings, evidence and pending invocations carry through takeover.
 A worker that is still running can return its report as usual. An earlier Verifier approval
 remains ineligible while a newer review is pending.
 
-An unfinished check shows its evidence ID, its process group and whether it
-still runs. Resume itself starts no work and records nothing. The next
+A check without a saved result shows its evidence ID, its process group and
+whether it still runs. If no other command is running, that check was
+interrupted. Resume itself starts no work and records nothing. The next
 `integrate`, `repair`, `amend`, `dispatch`, `cancel` or `complete` records an
 interrupted check once it has stopped, and refuses while it still runs. Stop the
 process group it names, or wait. Look at any side effects before you retry.

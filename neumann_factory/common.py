@@ -112,7 +112,8 @@ def local(root, relative):
 
 
 def git(root, *args, ok=True, stdin=None):
-    result = subprocess.run(["git", "-C", str(root), *args], input=stdin, capture_output=True)
+    # Without optional locks, reading the status leaves the index alone while another command uses it.
+    result = subprocess.run(["git", "--no-optional-locks", "-C", str(root), *args], input=stdin, capture_output=True)
     if ok:
         require(result.returncode == 0, result.stderr.decode(errors="replace").strip())
     return result
@@ -225,14 +226,18 @@ def _signer_lives(path):
 
 
 def is_held(path):
-    """Say if a process still holds the lock or signed it and runs. A lock that was never created has no holder."""
+    """Say if a process still holds the lock or signed it and runs. A lock that was never created has no holder.
+
+    The shared lock lets two commands look at once without either taking the other for the holder.
+    """
     if not path.is_file():
         return False
-    try:
-        with hold_lock(path, "held"):
-            return False
-    except Refused:
-        return True
+    with path.open("rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return _signer_lives(path)
 
 
 def _signal_group(process, sig):
