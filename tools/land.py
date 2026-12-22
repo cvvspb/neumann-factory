@@ -218,7 +218,7 @@ def judge_runs(project, ids):
         runs = [factory_run.Run.read(project, run_id) for run_id in ids]
         for run in runs:
             active = [item["invocation_id"] for item in run.sessions.summary().unsettled
-                      if item["outcome"] == "active"]
+                      if item["outcome"] == "running"]
             require(run.progress.phase in common.TERMINAL and not run.captured.unfinished and not active,
                     f"Run {run.facts.run_id} must be complete or cancelled, with no unfinished check or live worker.")
         delivery = runs[0]
@@ -228,7 +228,7 @@ def judge_runs(project, ids):
         require(not problems, "The delivery run no longer qualifies: " + "; ".join(problems))
     except common.Refused as error:
         raise Refused(str(error)) from error
-    relied_on = [delivery.facts.original_assignment, *delivery.captured.relied_on]
+    relied_on = [*delivery.progress.agreement, *delivery.captured.relied_on]
     return runs, agreement, {item["path"]: item["sha256"] for item in relied_on}
 
 
@@ -438,7 +438,7 @@ def prepare(args):
         require(ancestor(primary, base, facts.starting_commit), "The recorded base does not precede the completed run.")
         verify_source(attempt)
         checks = configuration(read(safe(project, CONFIG)))
-        require(checks == configuration(facts.config),
+        require(checks == configuration(judged[0].progress.config),
                 "The feature's required checks differ from the completed run.")
         pinned = {commit for run in judged for commit in
                   (run.facts.starting_commit, (run.progress.candidate or {}).get("commit")) if commit}

@@ -1,7 +1,5 @@
 """Own Coordinator launches and worker invocations, from reservation to settlement."""
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -13,9 +11,10 @@ import uuid
 
 from . import tracing
 from .agents import RUNTIMES, NotStarted, Turn, current_chat, read_turn
-from .common import (FACTORY_ROOT, Progress, Refused, RunFacts, atomic, digest, git, local, now, read_intact,
-                     require, require_record, session_identity)
+from .common import (FACTORY_ROOT, Progress, Refused, RunFacts, atomic, digest, git, hold_lock, is_held, local, now,
+                     read_intact, require, require_record, session_identity)
 from .evidence import EvidenceSummary
+from .project import review_base
 from .role import REPORT_ROLES, REVIEW_ROLES, find_setting_mismatches, get_requested_settings
 
 PROBLEMS = (OSError, ValueError, KeyError, TypeError, AttributeError, Refused)
@@ -121,15 +120,16 @@ class Sessions:
             return f"Active run {self._facts.run_id} records a different Coordinator."
         return None
 
-    def begin_dispatch(self, role, progress, evidence, checkout, *, fresh, problems, fallback=None):
+    def begin_dispatch(self, role, progress, evidence, checkout, *, requested, fresh, problems, fallback=None):
         """Reserve the role's slot and create its capture directory.
 
+        Another choice of `requested` settings starts a fresh conversation.
         `problems` are observed differences the worker needs to know about.
         `fallback` is the refused resume that this fresh launch replaces.
         """
         pending = [item["id"] for item in self._invocations if item["role"] == role and not item.get("settlement")]
-        require(not pending, f"Reconcile the unresolved invocation before another {role} launch: "
-                + ", ".join(pending))
+        require(not pending, f"The {role} is still running as invocation {', '.join(pending)}.",
+                "Wait for it or stop it before another launch.")
         context = self._context(role, progress, evidence.review_context, checkout)
         latest = self._latest(role)
         if fallback:
@@ -139,8 +139,9 @@ class Sessions:
             require(latest["settlement"]["capture"] == artifact and terminal["resume_unavailable"],
                     "The resume refusal cannot support fresh fallback.")
         invocation = {"id": str(uuid.uuid4()), "role": role, "context": context,
-                      "requested": get_requested_settings(self._facts.role_settings[role]),
-                      "resume_session": None if fresh or fallback or role == "observer" else self._reusable(latest),
+                      "requested": requested,
+                      "resume_session": (None if fresh or fallback or role == "observer"
+                                         else self._reusable(latest, requested)),
                       "fallback_from": latest["id"] if fallback else None}
         project = Path(self._facts.checkout_root)
         directory = local(self._directory, _capture_directory(invocation))
@@ -172,10 +173,7 @@ class Sessions:
         try:
             record, artifact = _read_terminal(self._directory, invocation)
         except PROBLEMS as error:
-            state = self.status(invocation_id)["outcome"]
-            raise Refused(f"Invocation {invocation_id} has no trustworthy terminal outcome. "
-                          + ("Its worker is still running." if state == "active" else
-                             f"Confirm the worker stopped before dispatch --abandon {invocation_id}.")) from error
+            raise Refused(f"Invocation {invocation_id} has no trustworthy outcome. {error}") from error
         report, data, problem = record.get("report"), None, None
         try:
             problem = _terminal_problem(record)
@@ -197,7 +195,7 @@ class Sessions:
                         (artifact, *record["capture_outputs"]), report, data, problem)
 
     def settle(self, producer, outcome, *, recovery=False):
-        """Record what became of an accepted capture, and if a later command recovered it."""
+        """Record what became of an accepted capture, and if a later command had to do it."""
         invocation = self._find(producer.invocation_id)
         invocation["recovered"] = recovery
         settlement = invocation["settlement"]
@@ -206,42 +204,34 @@ class Sessions:
         else:
             settlement.update(outcome="registered", report_id=outcome.report_id)
 
-    def abandon(self, invocation_id):
-        """Close an invocation without an outcome once its worker has released the lease."""
-        invocation = self._find(invocation_id)
-        # A stopped worker cannot race publication or registration while we hold its lock.
-        with _lease(self._directory, invocation):
-            require(self.status(invocation_id)["outcome"] != "terminal",
-                    f"Invocation has a trustworthy terminal outcome. Run dispatch --recover {invocation_id}.")
-            invocation["settlement"] = {
-                "outcome": "abandoned", "report_id": None,
-                "return_problem": "Coordinator confirmed the worker stopped and accounted for its effects.",
-            }
+    def settle_lost(self, invocation_id):
+        """Close an invocation whose worker stopped without a trustworthy outcome."""
+        self._find(invocation_id)["settlement"] = {
+            "outcome": "lost", "report_id": None,
+            "return_problem": "The worker stopped without a usable result. Its edits can remain in the checkout.",
+        }
 
     def status(self, invocation_id):
         """Return the settlement, or observe an unsettled invocation."""
         invocation = self._find(invocation_id)
-        result = {"invocation_id": invocation_id, "role": invocation["role"]}
+        result = {"invocation_id": invocation_id, "role": invocation["role"], "requested": invocation["requested"]}
+        for key in ("observed", "mismatches"):
+            if key in invocation:
+                result[key] = invocation[key]
         if invocation.get("settlement"):
             return {**result, **invocation["settlement"]}
+        if is_held(self._lock(invocation)):
+            return {**result, "outcome": "running"}
         try:
             record, _ = _read_terminal(self._directory, invocation)
         except PROBLEMS as error:
-            try:
-                with _lease(self._directory, invocation):
-                    pass
-            except Refused:
-                return {**result, "outcome": "active"}
-            except OSError as lock_error:
-                error = lock_error
-            return {**result, "outcome": "unknown", "capture_problem": str(error)}
-        return {**result, "outcome": "terminal", "exit_status": record["exit_status"]}
+            return {**result, "outcome": "stopped", "capture_problem": str(error)}
+        return {**result, "outcome": "finished", "exit_status": record["exit_status"]}
 
     def problem(self, role, progress):
         """Return the latest return problem for a role in the current assignment attempt."""
         latest = next((item for item in reversed(self._invocations) if item["role"] == role
-                       and item.get("settlement") and item["settlement"]["outcome"] != "abandoned"
-                       and item["context"]["identity"] == self._identity(progress)), None)
+                       and item.get("settlement") and item["context"]["identity"] == self._identity(progress)), None)
         return latest["settlement"].get("return_problem") if latest else None
 
     def producers(self) -> dict:
@@ -254,6 +244,9 @@ class Sessions:
             {**self.status(item["id"]), "settled": bool(item.get("settlement")),
              "recovered": item.get("recovered", False)} for item in self._invocations))
 
+    def _lock(self, invocation):
+        return local(self._directory, _lock_path(invocation))
+
     def _find(self, invocation_id):
         saved = next((item for item in self._invocations if item["id"] == invocation_id), None)
         require(saved is not None, f"Invocation {invocation_id} does not belong to the active run.")
@@ -263,12 +256,12 @@ class Sessions:
         return next((item for item in reversed(self._invocations) if item["role"] == role), None)
 
     def _identity(self, progress):
-        """Bind launch and return to the same checkout, run and assignment attempt."""
+        """Bind launch and return to the same checkout, run, agreement and assignment attempt."""
         facts, assignment = self._facts, progress.assignment
         return {"project_id": facts.project_id, "project_root": facts.checkout_root, "run_id": facts.run_id,
                 "assignment_id": assignment["id"], "attempt": assignment["attempt"],
                 "assignment_sha256": assignment["sha256"],
-                "original_assignment_sha256": facts.original_assignment["sha256"]}
+                "agreement_sha256": [item["sha256"] for item in progress.agreement]}
 
     def _context(self, role, progress, review_context, checkout):
         context = {"identity": self._identity(progress), "phase": progress.phase}
@@ -276,15 +269,15 @@ class Sessions:
             context.update(review_context=review_context, checkout=checkout)
         return context
 
-    def _reusable(self, latest):
-        """Return the session of an intact, successful earlier turn that can continue."""
-        if latest and latest["settlement"]["outcome"] != "abandoned":
+    def _reusable(self, latest, requested):
+        """Return the session of an intact, successful earlier turn that can continue with the same settings."""
+        if latest and latest["settlement"]["outcome"] != "lost" and latest["requested"] == requested:
             try:
                 record, artifact = _read_terminal(self._directory, latest)
             except PROBLEMS:
                 return None
             if (artifact == latest["settlement"]["capture"] and record["continuable"]
-                    and record["exit_status"] == 0 and not record["mismatches"] and not record.get("interrupted")
+                    and record["exit_status"] == 0 and not record.get("interrupted")
                     and not record.get("review_problem")):
                 return record["session_id"]
         return None
@@ -293,7 +286,7 @@ class Sessions:
         """Refuse a session that also acted as the Coordinator or in another role."""
         others = [value for item in self._coordinators for value in (item["session_id"], item["thread_id"])]
         others += [item["settlement"]["session_id"] for item in self._invocations if item["role"] != role
-                   and item.get("settlement") and item["settlement"]["outcome"] != "abandoned"]
+                   and item.get("settlement") and item["settlement"]["outcome"] != "lost"]
         require(session_id != "unknown" and session_identity(session_id) not in map(session_identity, others),
                 "Worker identity is unknown or shared with another role.")
 
@@ -310,20 +303,12 @@ def _capture_directory(invocation):
     return f"artifacts/{invocation['role']}-{invocation['id']}"
 
 
+def _lock_path(invocation):
+    return _capture_directory(invocation) + "/worker.lock"
+
+
 def _capture_path(invocation):
     return _capture_directory(invocation) + "/invocation.json"
-
-
-@contextmanager
-def _lease(run, invocation):
-    """Keep the invocation live while its launcher or worker holds the lease."""
-    path = local(run, _capture_directory(invocation) + "/worker.lock")
-    with path.open("r+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Refused(f"Invocation {invocation['id']} is still active. Wait for it to stop.")
-        yield lock.fileno()
 
 
 @dataclass(frozen=True)
@@ -346,11 +331,12 @@ class Dispatch:
 
     def lease(self):
         """Hold the worker lease. A worker that inherits the descriptor keeps it held."""
-        return _lease(self._run, self._invocation)
+        return hold_lock(local(self._run, _lock_path(self._invocation)), f"Invocation {self.id} is still running.")
 
     def _prompt(self, instructions, assignment, brief):
-        run, facts, evidence = self._run, self._facts, self._evidence
-        role_name, current = self._invocation["role"], self._progress.assignment
+        run, facts, evidence, progress = self._run, self._facts, self._evidence, self._progress
+        role_name, current = self._invocation["role"], progress.assignment
+        original, *amendments = progress.agreement
         dispatch_id = self.id
         report = self.directory / "report.json"
         context = (
@@ -358,7 +344,9 @@ class Dispatch:
             f"Pinned Factory revision: {facts.framework_revision}\n"
             f"Factory role: {role_name}\n"
             f"Run and evidence: {run / 'run.json'}\n"
-            f"Original agreement: {run / facts.original_assignment['path']}\n"
+            f"Original agreement: {run / original['path']}\n"
+            + "".join(f"Agreement amendment: {run / item['path']}, approved by the user with the words "
+                      f"{json.dumps(item['approval'], ensure_ascii=False)}\n" for item in amendments) +
             f"Current execution brief: {run / current['path']}\n"
             f"Current invocation ID: {dispatch_id}\n"
             f"Assigned report path: {report}\n"
@@ -366,7 +354,7 @@ class Dispatch:
             "before ending this turn. "
             "The report is a claim. Keep your final chat response to a short status. "
             "Leave the Factory run state untouched.\n"
-            "Read the original agreement and reconcile its authoritative references before acting. "
+            "Read the original agreement and any amendments, which win where they differ from it. Reconcile its authoritative references before acting. "
             "Follow the current assignment and any focused task within that agreement.\n"
         ).encode()
         if role_name == "verifier":
@@ -376,6 +364,8 @@ class Dispatch:
                 f"Assignment {current['id']}, attempt {current['attempt']}\n"
                 f"Current result of each required check: {json.dumps(results)}\n"
             ).encode()
+            context += "".join(f"Project configuration changed during this run. {change}\n"
+                               for change in progress.configuration_changes).encode()
             context += (b"Follow the recheck scenario procedure.\n" if self._invocation["resume_session"]
                         else b"Follow the initial independent review procedure.\n")
             if evidence.last_review_path:
@@ -431,7 +421,8 @@ class Dispatch:
             candidate = self._progress.candidate
             commit = candidate["commit"] if candidate else None
             review = directory / "review.diff"
-            atomic(review, _review_diff(project, self._facts.starting_commit, commit))
+            head = commit or git(project, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
+            atomic(review, _review_diff(project, review_base(project, self._facts.starting_commit, head), commit, head))
             heading = f"Pinned candidate: {commit}\n" if commit else ""
             prompt = f"{heading}Git changes captured at dispatch: {review}\n\n".encode() + prompt
         atomic(directory / "prompt.md", prompt)
@@ -489,19 +480,15 @@ class Dispatch:
         return record, plugin, trace_env
 
 
-def _review_diff(project, starting_commit, candidate_commit):
-    require(isinstance(starting_commit, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", starting_commit),
-            "Invalid starting commit for the review diff.")
+def _review_diff(project, base, candidate, head):
+    require(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", base), "Invalid base commit for the review diff.")
     diff = ("--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv",
             "--no-color", "--submodule=short", "--ignore-submodules=none")
-    if candidate_commit is not None:
-        heading = f"Committed changes from run start {starting_commit} to pinned candidate {candidate_commit}\n\n"
-        committed = git(project, *diff, starting_commit, candidate_commit, "--").stdout
-        return heading.encode() + committed
-    head = git(project, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
-    committed = git(project, *diff, starting_commit, head, "--").stdout
+    committed = git(project, *diff, base, head, "--").stdout
+    if candidate is not None:
+        return f"Committed changes from {base} to pinned candidate {candidate}\n\n".encode() + committed
     working_tree = git(project, *diff, head, "--").stdout
-    return (f"Committed changes from run start {starting_commit} to dispatch HEAD {head}\n\n".encode()
+    return (f"Committed changes from {base} to dispatch HEAD {head}\n\n".encode()
             + committed + b"\nTracked working-tree changes relative to dispatch HEAD\n\n" + working_tree)
 
 
@@ -577,8 +564,6 @@ def _terminal_problem(record):
         return "Worker execution was interrupted."
     if record["exit_status"] != 0:
         return f"Worker returned exit status {record['exit_status']}."
-    if record["mismatches"]:
-        return "Worker reported a settings mismatch: " + ", ".join(record["mismatches"])
     if record.get("review_problem"):
         return record["review_problem"]
     if not record["runtime_success"]:

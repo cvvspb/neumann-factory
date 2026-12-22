@@ -60,7 +60,7 @@ Keep specs, decisions and lessons in their canonical destinations.
 For a fresh launch, have the caller resolve `roles coordinator`
 before opening the chat. For one-run choices, pass the original caller file
 to `start ASSIGNMENT --overrides FILE`. Startup resolves current defaults and
-the effective Factory revision and freezes the result. Before a fresh resume, use
+the effective Factory revision and saves the result. Before a fresh resume, use
 `resume` for the saved `role_settings` and `framework_revision`. The
 `roles` command always resolves fresh choices.
 
@@ -78,14 +78,15 @@ exclusions and required checks. The Factory reports the phase, mismatches,
 constraints, unresolved invocations and outstanding checks. You decide what to
 do next. After an interruption,
 use `resume` against the actual checkout and consider any mismatches before you
-dispatch. Confirm unfinished workers have
-stopped and investigate their effects before retrying integration or cancelling.
+dispatch. The Factory records interrupted checks and lost workers itself and
+refuses while one that matters still runs. Look at what they left behind before
+you build on it.
 
 Use [worker dispatch](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime)
 for Builder, Verifier and advisory Observer. Run
 `python3 "$FACTORY/neumann-factory" dispatch` in the feature worktree.
 From elsewhere, put `--project "$PROJECT"` before `dispatch`. Factory applies
-the saved runtime, model and effort, builds the pinned opening and registers
+the runtime, model and effort, builds the pinned opening and registers
 the worker's `report.json` in its invocation directory. The runtime controls
 tools and permissions. Unattended Claude Code startup can run project and user
 hooks. Before sending material to Claude Code, confirm the consent described
@@ -96,17 +97,18 @@ request a review while a check fails, but completion needs every check to pass.
 It continues a usable conversation. Use `--brief FILE` for focused repair
 feedback or a review brief. Explicit `--role builder` and `--role verifier`
 start fresh conversations. Use `--role observer` for a fresh advisory
-investigation. A runtime mismatch or launch failure stays with its invocation.
-Retry the saved selection when available. To change the selection, account
-for outstanding workers, cancel and start a linked run with the replacement
-settings. Obtain the user's scope decision if the run has used its repairs.
+investigation. The saved settings are the default. Choose others for one turn
+with `--model`, `--effort` or `--runtime`, for example when a model is
+unavailable or the task needs a stronger one. Another runtime also needs a model
+and an effort. The Factory shows any difference between what you requested and
+what the runtime reports. You decide if it matters. Tell the user at the end if
+the Verifier was not the one they chose.
 
-Use `resume` to inspect outstanding invocations. Recover a trustworthy terminal
-capture with `dispatch --recover ID`. If there is no trustworthy outcome,
-confirm the worker has stopped, review its effects and run
-`dispatch --abandon ID`. Takeover changes Coordinator ownership. A worker that
-is still running keeps its invocation and its report can still count. An earlier
-Verifier pass stays ineligible once a newer review has been reserved.
+Use `resume` to inspect outstanding invocations. If a worker ended without its
+launcher recording it, your next delivery command records the report or the
+loss. Takeover changes Coordinator ownership. A worker that is still running
+keeps its invocation and its report can still count. An earlier Verifier pass
+stays ineligible once a newer review has been reserved.
 
 To add a skill for this task, give its path, the role and reason for reading it,
 and say if a procedure is mandatory. Use
@@ -115,7 +117,9 @@ decisions and references into handoffs. Keep skill bodies and previous roles'
 prompts out of briefs, and let later assignments start from their own defaults.
 Review the work and commit only authorised changes. During building, run
 development diagnostics directly. Use `integrate` to pin the clean reviewed
-commit and capture every configured check. Settle any outstanding Builder first.
+commit and capture every configured check. Wait for a running Builder first.
+It also adopts committed changes to the project's guides and configuration.
+Tell the user when a configured check changed and why.
 Integration can adopt reviewed work with a failed Builder handoff or work
 produced by the Coordinator. Inspect failures or interruptions
 and retry with `integrate` on the same clean pin. It reruns failed and missing
@@ -136,8 +140,7 @@ scenarios from the agreement and pre-change behaviour.
 Continue the Verifier after a repair or revised assignment when its previous
 turn qualifies for reuse. It gets the current evidence and prior findings
 for scenario reuse. Request a fresh Verifier when the prior context is
-unavailable, exhausted or unreliable. Reconcile any outstanding turn before
-dispatching again. A fresh Verifier follows the initial scenario procedure.
+unavailable, exhausted or unreliable. A fresh Verifier follows the initial scenario procedure.
 
 Check each blocker against the accepted requirements and evidence.
 If you disagree, give the Verifier the contrary evidence and request
@@ -150,8 +153,8 @@ or obtain the needed project decision within the existing workflow. When the
 prerequisite is available, request a new review on the current candidate and
 evidence so the Verifier can resume or recheck the diagnostic and return its
 verdict. Reuse the Verifier conversation when eligible and carry the diagnostic
-references into the review brief. Handle any configured check changes through
-the existing agreement and integration procedure.
+references into the review brief. Commit any change to configured checks and
+integrate it after a `repair`.
 
 Use `repair` to start another attempt of the current assignment. Use
 `repair FILE` for a revised brief within the agreement.
@@ -176,12 +179,16 @@ the agreement and mention the alternative at handoff. If acceptance is impossibl
 within scope or waiting for a decision would cause substantial avoidable rework,
 pause the affected work and promptly give the user the evidence, viable options,
 cost of delay and your recommendation. Continue independent work where possible.
-For a revised agreement, account for surviving work and cancel. Record the
-approved requirements or their agreed revision, the previous run ID and the
-reason for replacement in the original assignment for a linked run.
+When the user changes the agreement, record the change with
+`amend FILE --approval TEXT`. Quote their words. Only the user can approve an
+amendment and only you can record one. The original stays as it is, the run goes
+back to building and earlier checks and reviews stop counting. If a worker
+reports that the agreement seems wrong, look into it and bring the user the
+evidence. Never amend it on a worker's word or your own.
 
 Use `complete` for mechanical closure. Report verified behaviour, omissions,
-limitations and deferred work. An OpenSpec change can span bounded runs. Verify
+limitations and deferred work. Include what `complete` lists: amendments,
+configuration changes and the Verifier's requested and observed model. An OpenSpec change can span bounded runs. Verify
 against its active files, then follow the project's sync and archive procedure
 once the whole change is accepted. For a feature worktree, follow the
 [landing and cleanup procedure](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature)

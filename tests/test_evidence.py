@@ -26,7 +26,7 @@ class EvidenceTests(FactoryCase):
         self.config_path.write_text(json.dumps(config))
         commit(self.root)
 
-    def test_integrate_refuses_changed_agreement_configuration_and_evidence(self):
+    def test_integrate_refuses_changed_agreement_and_evidence(self):
         self.create_run()
         before = self.state()
         original_path = self.directory / before["assignments"][0]["path"]
@@ -34,13 +34,7 @@ class EvidenceTests(FactoryCase):
         original_path.write_text("Different acceptance criteria.")
         self.assertIn("Original assignment", self.call("integrate", expected=2).stderr)
         original_path.write_bytes(original)
-        original_config = self.config_path.read_bytes()
-        self.config_path.write_bytes(original_config + b"\n")
-        commit(self.root)
-        self.assertIn("configuration", self.call("integrate", expected=2).stderr)
         self.assertEqual(self.state(), before)
-        self.config_path.write_bytes(original_config)
-        commit(self.root)
         self.call("integrate")
         before = self.state()
         output = self.directory / before["checks"][0]["outputs"][0]["path"]
@@ -97,10 +91,10 @@ class EvidenceTests(FactoryCase):
         for drift, diagnostic in (
             ("working tree", "Checkout changed during integration"),
             ("HEAD", "Checkout changed during integration"),
-            ("ignored guide", delivery.DOCUMENT_DRIFT),
+            ("ignored guide", delivery.INPUT_DRIFT),
         ):
             with self.subTest(drift=drift):
-                instance = delivery.Run.open(self.root.resolve(), self.framework)
+                instance = delivery.Run.open(self.root.resolve())
                 def prepare_snapshot(*args):
                     manifest = original_snapshot(*args)
                     if drift == "working tree":
@@ -137,7 +131,7 @@ class EvidenceTests(FactoryCase):
         guide.write_text("Updated guide.\n")
         self.assertEqual(git(self.root, "status", "--porcelain"), "")
         refused = self.call("integrate", expected=2)
-        self.assertIn("Project document change must be committed", refused.stderr)
+        self.assertIn("Project input change must be committed", refused.stderr)
         self.assertIn(guide.name, refused.stderr)
         self.assertEqual(self.state(), before)
         git(self.root, "add", "--force", guide.name)
@@ -148,13 +142,13 @@ class EvidenceTests(FactoryCase):
     def assert_evidence_context_unchanged(self, initial):
         state = self.state()
         self.assertFalse(initial["candidate"]["status"])
-        for field in ("candidate", "accepted_input_fingerprint", "required_check_ids"):
+        for field in ("candidate", "accepted_input_fingerprint", "config"):
             self.assertEqual(state[field], initial[field])
         for check in state["checks"]:
             self.assertEqual(check["before"], initial["candidate"])
             self.assertEqual(check["after"], initial["candidate"])
             self.assertEqual(check["accepted_input_fingerprint"], initial["accepted_input_fingerprint"])
-            self.assertEqual(check["required_check_ids"], initial["required_check_ids"])
+            self.assertEqual(check["required_check_ids"], sorted(item["id"] for item in initial["config"]["checks"]))
 
     def start_toggleable_evidence_check(self):
         self.change_command("from pathlib import Path; run, = Path('.agent/runs').glob('*/run.json'); "
@@ -347,7 +341,7 @@ class EvidenceTests(FactoryCase):
                 try:
                     with (delivery.lock_checkout(root),
                           patch.object(delivery.Run, "_render_handoff", change_after_render)):
-                        instance = delivery.Run.open(root, self.framework)
+                        instance = delivery.Run.open(root)
                         with self.assertRaises(delivery.Refused) as refused:
                             instance.complete_if_verified()
                     self.assertIn(diagnostic, str(refused.exception))
@@ -359,7 +353,7 @@ class EvidenceTests(FactoryCase):
             with self.subTest(identity=identity):
                 damaged = run_record(state | {"invocations": [produced | {"id": identity}]}).encode()
                 record.write_bytes(damaged)
-                for command in (("resume",), ("dispatch", "--recover", produced["id"]), ("complete",)):
+                for command in (("resume",), ("dispatch",), ("complete",)):
                     self.assertIn(problem, self.call(*command, expected=2).stderr)
                 self.assertEqual((record.read_bytes(), handoff.read_bytes()), (damaged, before[1]))
         emptied = state | {"reports": [report | {"capture": []}]}
@@ -383,7 +377,7 @@ class EvidenceTests(FactoryCase):
         before = record.read_bytes(), handoff.read_bytes()
         root = self.root.resolve()
         with delivery.lock_checkout(root):
-            instance = delivery.Run.open(root, self.framework)
+            instance = delivery.Run.open(root)
             with patch.object(delivery, "read_candidate", side_effect=[
                 self.state()["candidate"], OSError("Fixture checkout observation failed."),
             ]):
@@ -469,18 +463,44 @@ class EvidenceTests(FactoryCase):
         self.report()
         self.call("complete")
 
-    def test_changed_check_definitions_require_restore_or_a_new_run(self):
+    def test_integration_adopts_committed_configuration_and_shows_the_change(self):
         self.start()
-        before = self.state()
-        saved = self.config_path.read_bytes()
-        config = json.loads(saved)
-        config["checks"][0]["argv"] = [sys.executable, "-c", "raise SystemExit(2)"]
+        self.report()
+        started = self.state()
+        config = json.loads(self.config_path.read_bytes())
+        config["checks"][0]["timeout_seconds"] = 7
+        config["checks"].append({"id": "extra", "argv": [sys.executable, "-c", "print('extra')"]})
         self.config_path.write_text(json.dumps(config))
-        self.assertTrue(any("Required checks differ" in item for item in self.call("resume")["mismatches"]))
-        self.assertIn("Required checks differ", self.call("repair", expected=2).stderr)
-        self.assertEqual(self.state(), before)
-        self.config_path.write_bytes(saved)
-        self.assertEqual(self.call("integrate")["checks"], [])
+        self.assertIn("Pinned candidate", self.call("complete", expected=2).stderr)
+        commit(self.root)
+        self.assertIn("Pinned candidate", self.call("integrate", expected=2).stderr)
+        self.call("repair")
+        adopted = self.call("integrate")
+        self.assertEqual({check["check_id"] for check in adopted["checks"]}, {"unit", "extra"})
+        extra, unit = adopted["configuration_changes"]
+        self.assertTrue(extra.startswith("check extra: none -> {"))
+        self.assertIn('"timeout_seconds": 300', unit.partition(" -> ")[0])
+        self.assertIn('"timeout_seconds": 7', unit.partition(" -> ")[2])
+        self.assertEqual(self.state()["config"], config)
+        self.assertNotEqual(self.state()["accepted_input_fingerprint"], started["accepted_input_fingerprint"])
+        self.assertIn(unit, (self.directory / "handoff.md").read_text())
+        self.fixture_executable("claude")
+        reviewed = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
+        self.assertIn(unit, (Path(reviewed["capture_directory"]) / "prompt.md").read_text())
+        self.assertEqual(self.call("complete")["configuration_changes"], [extra, unit])
+
+    def test_integration_reruns_with_a_check_removed_and_accepts_formatting(self):
+        self.add_second_check()
+        self.create_run()
+        raw = self.config_path.read_bytes()
+        self.config_path.write_bytes(raw + b"\n")
+        commit(self.root)
+        self.assertEqual(self.call("integrate")["configuration_changes"], [])
+        self.call("repair")
+        self.config_path.write_text(json.dumps(self.config))
+        commit(self.root)
+        removed, = self.call("integrate")["configuration_changes"]
+        self.assertTrue(removed.endswith(" -> none"))
         self.report()
         self.call("complete")
 
@@ -544,18 +564,23 @@ class EvidenceTests(FactoryCase):
             before = self.state()
             result = self.call("resume")
             self.assertEqual(result["unfinished_checks"][0]["pid"], child)
-            self.assertTrue(any("Unfinished checks" in item for item in result["constraints"]))
+            running = f"still runs as process group {child}"
+            self.assertTrue(any(running in item for item in result["constraints"]))
             self.assertEqual(self.state(), before)
-            self.assertIn("Unfinished checks", self.call("repair", expected=2).stderr)
-            self.assertIn("Unfinished checks", self.call("complete", expected=2).stderr)
-            self.assertIn("Unfinished checks", self.dispatch(expected=2).stderr)
+            for command in ("repair", "complete", "integrate", "dispatch", "cancel"):
+                self.assertIn(f"still running as process group {child}", self.call(command, expected=2).stderr)
+            self.assertEqual(self.state(), before)
             os.killpg(child, signal.SIGKILL)
             child = None
+            deadline = time.monotonic() + 5
+            while self.call("resume")["unfinished_checks"][0]["running"]:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
             implementation = self.root / "code.py"
             original = implementation.read_bytes()
             implementation.write_text("# Changed after interruption")
             self.assertIn("Pinned candidate", self.call("integrate", expected=2).stderr)
-            self.assertEqual(self.state(), before)
+            self.assertEqual(self.state()["checks"][1]["outcome"], "interrupted")
             implementation.write_bytes(original)
             self.assertEqual((self.directory / "side-effect").read_text(), "once")
             retry = self.call("integrate")

@@ -1,6 +1,8 @@
 """Shared values and the file, process and Git operations behind the Factory commands."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -45,10 +47,7 @@ class RunFacts:
     created_at: str
     framework_revision: str
     starting_commit: str
-    config: dict
-    required_check_ids: tuple
     role_settings: dict
-    original_assignment: dict
 
 
 @dataclass(frozen=True)
@@ -59,6 +58,13 @@ class Progress:
     accepted_input_fingerprint: str
     assignment: dict
     integration: int
+    config: dict                    # the project configuration in use
+    configuration_changes: tuple    # what integration adopted after the start
+    agreement: tuple                # the original assignment, then each amendment
+
+    @property
+    def required_check_ids(self):
+        return tuple(sorted(check["id"] for check in self.config["checks"]))
 
 
 def require_record(condition, directory, problem):
@@ -153,6 +159,28 @@ def read_intact(run, artifact):
 
 def intact(run, artifact):
     return read_intact(run, artifact) is not None
+
+
+@contextmanager
+def hold_lock(path, busy):
+    """Hold an exclusive lock. A process that inherits the descriptor keeps it held after this one ends."""
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused(busy)
+        yield lock.fileno()
+
+
+def is_held(path):
+    """Say if any process still holds the lock. A lock that was never created has no holder."""
+    if not path.is_file():
+        return False
+    try:
+        with hold_lock(path, "held"):
+            return False
+    except Refused:
+        return True
 
 
 def _signal_group(process, sig):

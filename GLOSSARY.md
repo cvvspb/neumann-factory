@@ -66,7 +66,10 @@ One bounded delivery effort owned by a **Coordinator** in the **Target project**
 _Avoid_: chat, session when referring to the whole delivery effort.
 
 **Assignment**:
-A brief for the work within a **Run**. The original assignment is the saved agreement for the run, including its outcome and any authoritative requirement references. A later assignment gives revised execution instructions within that agreement.
+A brief for the work within a **Run**. The original assignment is the saved agreement for the run, including its outcome and any authoritative requirement references. An **Amendment** can add to it. A later assignment gives revised execution instructions within that agreement.
+
+**Amendment**:
+A change to a **Run**'s agreement in the user's words. The original assignment stays as it is, and the **Candidate** is judged against both. Only the **Coordinator** can record one.
 
 **Run handoff**:
 The current account of a **Run** for a returning **Coordinator**. It identifies the observed checkout, any pinned **Candidate**, completed work, outstanding checks and delivery constraints.
@@ -83,13 +86,13 @@ one repair.
 The clean committed version of the **Target project** pinned by integration and assessed by the **Verifier**.
 
 **Accepted inputs**:
-The saved original assignment, project guides, configuration and Factory definitions against which a **Run** is verified. If an agreed requirement changes, an earlier passing check cannot establish that the **Candidate** meets the revised requirement.
+The saved agreement, project guides, configuration and Factory definitions against which a **Run** is verified. If any of them changes, an earlier passing check cannot establish that the **Candidate** meets the revised requirement.
 
 **Claim**:
 An agent’s account of what it did or observed. A **Builder** saying that the tests passed is a **Claim**.
 
 **Required check**:
-A check defined by the project configuration saved at the start of a **Run**. The **Run** needs **Eligible evidence** for every configured check before it can complete.
+A check defined by the project configuration that a **Run** last adopted, at its start or at integration. The **Run** needs **Eligible evidence** for every configured check before it can complete.
 
 **Captured check**:
 The Factory’s record of one execution of a project check, including its outcome, output and the observed checkout before and after execution. A failed execution still produces a **Captured check**.

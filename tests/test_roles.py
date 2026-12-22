@@ -345,21 +345,16 @@ class RoleSettingsTests(FactoryCase):
         self.project_roles({"builder": builder})
         self.start()
         initial = self.state()
-        initial_config = self.config_path.read_bytes()
-        self.config_path.write_bytes(initial_config + b"\n")
-        self.assertTrue(any("configuration changed" in message for message in self.call("resume")["mismatches"]))
-        self.assertIn("configuration changed", self.call("repair", expected=2).stderr)
-        self.config_path.write_bytes(initial_config)
-
         updated = {"builder": {"runtime": "codex", "model": "gpt-6.2-astra"}}
         self.project_roles(updated)
         candidate_drift = "Pinned candidate HEAD or working-tree contents changed."
-        self.assertEqual(self.call("resume")["mismatches"], [candidate_drift])
+        drift = [candidate_drift, "Project guides or configuration differ from the pinned verification inputs."]
+        self.assertEqual(self.call("resume")["mismatches"], drift)
         self.assertIn(candidate_drift, self.call("integrate", expected=2).stderr)
         self.assertIn(candidate_drift, self.dispatch("--role", "verifier", expected=2).stderr)
         self.fixture_executable("claude")
         investigated = json.loads(self.dispatch("--role", "builder", expected=0, env=self.worker_env()).stdout)
-        self.assertEqual(investigated["known_problems"], [candidate_drift])
+        self.assertEqual(investigated["known_problems"], drift)
 
         valid_config = self.config_path.read_bytes()
         changed = json.loads(valid_config)
@@ -368,9 +363,6 @@ class RoleSettingsTests(FactoryCase):
         self.config_path.write_text(json.dumps(changed))
         refused = self.call("repair", expected=2)
         self.assertIn("Project identity changed", refused.stderr)
-        self.assertIn("Required checks differ", refused.stderr)
-        self.config_path.write_text(json.dumps(json.loads(valid_config) | {"unrelated": True}))
-        self.assertIn("configuration changed", self.call("repair", expected=2).stderr)
         self.config_path.write_text(json.dumps(json.loads(valid_config) | {"roles": {"builder": {"model": "x"}}}))
         self.assertIn(".roles.builder.runtime is required", self.call("repair", expected=2).stderr)
         self.config_path.write_bytes(valid_config)
@@ -387,8 +379,8 @@ class RoleSettingsTests(FactoryCase):
         commit(self.root)
         self.call("integrate")
         integrated = self.state()
-        for field in ("config", "inputs", "accepted_input_fingerprint", "role_settings"):
-            self.assertEqual(integrated[field], initial[field])
+        self.assertEqual(integrated["role_settings"], initial["role_settings"])
+        self.assertEqual(integrated["config"]["roles"], updated)
         self.assertTrue(integrated["checks"][-1]["eligible"])
         self.assertFalse(self.call("resume")["mismatches"])
         with patch.dict(os.environ, env):

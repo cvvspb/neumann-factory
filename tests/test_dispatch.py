@@ -116,7 +116,7 @@ class DispatchTests(FactoryCase):
                                  [(item["id"], item["settlement"]["outcome"], bool(item["settlement"]["report_id"]))
                                   for item in state["invocations"]])
 
-    def test_interrupted_builder_registration_recovers_success_and_failed_handoffs(self):
+    def test_the_next_command_records_a_finished_handoff_that_its_launcher_could_not(self):
         executable = self.fixture_executable("codex")
         self.hold_checkout_lock_on_return(executable)
         for report_env, outcome in (({}, "registered"), ({"FACTORY_FIXTURE_EXIT": "17"}, "failed"),
@@ -126,25 +126,23 @@ class DispatchTests(FactoryCase):
                 self.create_run()
                 env = self.worker_env(FACTORY_HOLD_LOCK="1") | report_env
                 result = json.loads(self.dispatch(env=env, expected=int(report_env.get("FACTORY_FIXTURE_EXIT", 2))).stdout)
-                invocation = result["dispatch_id"]
-                self.assertTrue(result["recoverable_capture"])
+                self.assertFalse(result["recorded"])
                 self.wait_for_fixture_lock()
-                self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "terminal")
-                self.assertIn(invocation, self.call("integrate", expected=2).stderr)
-                self.assertIn("--recover", self.call("dispatch", "--abandon", invocation, expected=2).stderr)
-                recovered = self.call("dispatch", "--recover", invocation)
-                self.assertEqual(recovered["outcome"], outcome)
-                self.assertEqual(recovered.get("report"), result.get("report"))
+                before = self.state()
+                self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "finished")
+                self.assertEqual(self.state(), before)
+                self.assertEqual(self.call("integrate")["unresolved_invocations"], [])
                 state = self.state()
-                self.assertEqual(self.call("dispatch", "--recover", invocation)["report_id"], recovered["report_id"])
-                self.assertEqual(self.state(), state)
-                self.call("integrate")
+                invocation, = state["invocations"]
+                self.assertEqual(invocation["settlement"]["outcome"], outcome)
+                self.assertEqual(invocation["settlement"]["report"], result.get("report"))
+                self.assertTrue(invocation["recovered"])
                 if outcome == "failed":
-                    history = next(row for row in self.state()["history"] if row["event"] == "integrate")
-                    self.assertIn(invocation, history["reason"])
+                    history = next(row for row in state["history"] if row["event"] == "integrate")
+                    self.assertIn(result["dispatch_id"], history["reason"])
                 self.call("cancel")
 
-    def test_launcher_death_blocks_integration_until_explicit_abandonment(self):
+    def test_launcher_death_blocks_integration_only_while_the_worker_runs(self):
         self.create_run()
         self.fixture_executable("codex")
         marker = self.area / "live"
@@ -160,24 +158,23 @@ class DispatchTests(FactoryCase):
             launch.wait()
             try:
                 self.assertIn("Builder is active", self.call("integrate", expected=2).stderr)
-                self.assertIn("still active", self.call("dispatch", "--abandon", invocation, expected=2).stderr)
-                self.assertIn("no trustworthy terminal outcome",
-                              self.call("dispatch", "--recover", invocation, expected=2).stderr)
+                self.assertIn("Builder is active", self.dispatch(expected=2).stderr)
+                self.assertNotIn("settlement", self.state()["invocations"][0])
             finally:
                 marker.unlink(missing_ok=True)
         deadline = time.monotonic() + 8
-        while self.call("resume")["unresolved_invocations"][0]["outcome"] == "active":
+        while self.call("resume")["unresolved_invocations"][0]["outcome"] == "running":
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.02)
-        abandoned = self.call("dispatch", "--abandon", invocation)
-        self.assertEqual(abandoned["outcome"], "abandoned")
-        report = self.directory / "artifacts" / ("builder-" + invocation) / "report.json"
-        self.assertTrue(report.is_file())
-        self.assertEqual(self.call("dispatch", "--recover", invocation)["outcome"], "abandoned")
+        self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "stopped")
+        integrated = self.call("integrate")
+        self.assertEqual(integrated["unresolved_invocations"], [])
+        self.assertEqual(self.state()["invocations"][0]["settlement"]["outcome"], "lost")
+        self.assertIn("stopped without a usable result", (self.directory / "handoff.md").read_text())
+        self.assertTrue((self.directory / "artifacts" / ("builder-" + invocation) / "report.json").is_file())
         self.assertEqual(self.state()["reports"], [])
-        self.call("integrate")
 
-    def test_recovery_rejects_changed_report_and_completion_detects_missing_original(self):
+    def test_recording_rejects_changed_report_and_completion_detects_missing_original(self):
         self.start()
         executable = self.fixture_executable("claude")
         self.hold_checkout_lock_on_return(executable)
@@ -185,17 +182,48 @@ class DispatchTests(FactoryCase):
         self.wait_for_fixture_lock()
         report = self.directory / interrupted["report"]["path"]
         report.write_text("altered")
-        result = self.call("dispatch", "--recover", interrupted["dispatch_id"])
-        self.assertEqual(result["report"], interrupted["report"])
-        self.assertIn("altered or missing", result["return_problem"])
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+        settled = self.state()["invocations"][0]
+        self.assertEqual(settled["settlement"]["report"], interrupted["report"])
+        self.assertIn("altered or missing", settled["settlement"]["return_problem"])
         self.assertFalse(self.state()["reports"])
-        self.assertTrue(self.state()["invocations"][0]["recovered"])
+        self.assertTrue(settled["recovered"])
         current = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         original = self.directory / current["report"]["path"]
         original.unlink()
         self.assertIn("Verifier report altered or missing", self.call("complete", expected=2).stderr)
         self.assertEqual(list(self.directory.rglob("report.json")), [report])
         self.assertEqual(self.state()["reports"][0]["sha256"], current["report"]["sha256"])
+
+    def test_a_dispatch_can_choose_other_settings_and_completion_shows_the_verifier(self):
+        self.start()
+        self.fixture_executable("claude")
+        first = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
+        saved = self.state()["role_settings"]
+        chosen = json.loads(self.dispatch("--model", "claude-sonnet-5", "--effort", "low", expected=0,
+                                          env=self.worker_env(FACTORY_RESPONSE_MODEL="claude-haiku-5",
+                                                              FACTORY_OBSERVED_EFFORT="low")).stdout)
+        requested = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "low"}
+        self.assertEqual(chosen["requested"], requested)
+        self.assertFalse(chosen["resumed"])
+        self.assertNotEqual(chosen["session_id"], first["session_id"])
+        self.assertEqual(self.state()["role_settings"], saved)
+        mismatch = "model: requested claude-sonnet-5, observed claude-haiku-5"
+        self.assertIn(mismatch, (self.directory / "handoff.md").read_text())
+        self.assertEqual(self.call("complete")["verifier"], {
+            "requested": requested, "observed": requested | {"model": "claude-haiku-5"}, "mismatches": [mismatch]})
+
+    def test_dispatch_refuses_incomplete_or_unusable_settings(self):
+        self.start()
+        before = self.state()
+        for args, problem in ((("--runtime", "codex"), "also needs --model and --effort"),
+                              (("--runtime", "codex", "--model", "gpt-6.2-sol"), "also needs --model and --effort"),
+                              (("--runtime", "other"), "must be codex or claude-code"),
+                              (("--model", "opus"), "must be a concrete model ID"),
+                              (("--effort", "default"), "must be an explicit reasoning effort")):
+            with self.subTest(args=args):
+                self.assertIn(problem, self.dispatch(*args, expected=2).stderr)
+        self.assertEqual(self.state(), before)
 
     def test_dispatch_uses_saved_settings_and_registers_the_report(self):
         settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
@@ -220,8 +248,7 @@ class DispatchTests(FactoryCase):
         self.fixture_executable("claude")
         with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"]}):
             result = self.dispatch("--role", "verifier", helper=helper, expected=2)
-        self.assertIn("Helper differs from selected Factory revision", result.stderr)
-        self.assertIn("(neumann-factory)", result.stderr)
+        self.assertIn("differs from the version that started the run and is not a Git checkout", result.stderr)
         self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
 
     def test_dispatch_return_stays_on_original_run_after_replacement(self):
@@ -256,9 +283,7 @@ class DispatchTests(FactoryCase):
         before = (self.directory / "run.json").read_bytes()
         invocation = "00000000-0000-4000-8000-000000000001"
         for args in (("--role", "worker"), ("--role", "coordinator"), ("--role", "designer"),
-                     ("--recover", invocation, "--role", "builder"),
-                     ("--abandon", invocation, "--brief", str(self.assignment)),
-                     ("--recover", invocation, "--abandon", invocation)):
+                     ("--recover", invocation), ("--abandon", invocation)):
             with self.subTest(args=args):
                 self.dispatch(*args, expected=2)
         self.assertEqual((self.directory / "run.json").read_bytes(), before)

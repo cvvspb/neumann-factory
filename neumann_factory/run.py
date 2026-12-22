@@ -1,6 +1,7 @@
 """Coordinate one bounded run. The Coordinator is the only writer of run state."""
 from contextlib import contextmanager, ExitStack
 import copy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -10,30 +11,40 @@ import uuid
 
 from . import role, tracing
 from .agents import RUNTIMES
-from .common import (TERMINAL, Progress, Refused, RunFacts, atomic, digest, intact, local, now, read_intact,
-                     read_json, require, require_record, slug)
+from .common import (TERMINAL, Progress, Refused, RunFacts, atomic, digest, hold_lock, intact, local, now,
+                     read_intact, read_json, require, require_record, slug)
 from .evidence import Evidence
 from .project import (
-    check_directory_problems, fingerprint_inputs,
-    read_candidate, read_inputs, read_pinned_helper,
-    read_project_configuration, read_project_inputs, read_run_configuration,
-    require_committed_document_changes,
-    save_snapshot, select_framework_revision, validate_config, verify_run_sources, verify_run_storage,
+    check_directory_problems, describe_configuration_changes, fingerprint_inputs,
+    read_candidate, read_inputs, read_pinned_helper, read_project_configuration, read_project_inputs,
+    require_committed_input_changes, running_revision,
+    save_snapshot, select_framework_revision, validate_config, verify_run_storage,
 )
 from .session import Sessions
 from .tracing import observe_run
 
 PHASES = {"building", "verifying", *TERMINAL}
 REPAIR_ALLOWANCE = 10       # repairs per run, and per approval once they are used
-UNFINISHED_CHECKS = ("Unfinished checks need investigation.",
-                     "Account for their effects, workers and descendants. "
-                     "After they stop, explicitly retry integrate on the clean pin or cancel.")
 CANDIDATE_DRIFT = "Pinned candidate HEAD or working-tree contents changed."
-DOCUMENT_DRIFT = "Project guide inputs differ from the pinned verification inputs."
+INPUT_DRIFT = "Project guides or configuration differ from the pinned verification inputs."
 ORIGINAL_ASSIGNMENT = "assignments/001.md"
 SECTIONS = {"run", "evidence", "sessions"}
+# History entries that also carry a decision or fact the run reports.
 REPAIR_APPROVAL = "repairs-approved"
-BUILDER_ACTIVE = "Another Builder is active in this checkout. Account for the worker and its edits before continuing."
+AMENDMENT = "agreement-amended"
+CONFIGURATION = "configuration-changed"
+FACTORY_VERSION = "factory-version"
+BUILDER_ACTIVE = "Another Builder is active in this checkout."
+
+
+@dataclass(frozen=True)
+class _Inputs:
+    """The project's present inputs and how they compare with what the run accepted."""
+    config: dict
+    entries: list
+    fingerprint: str
+    changed: list       # problems with what the run protects
+    drift: list         # problems that new work can resolve
 
 
 @contextmanager
@@ -60,14 +71,8 @@ def lock_builder(root):
     """Keep Builder dispatch exclusive, including if its launcher disappears."""
     path = local(root, ".agent/runs/.builder.lock")
     require(not path.exists() or path.is_file(), "Invalid Builder lock: " + str(path))
-    with path.open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Refused(BUILDER_ACTIVE)
-        # A worker inherits this descriptor. Closing the launcher's copy
-        # must not release the lock while the worker still has its copy.
-        yield (lock.fileno(),)
+    with hold_lock(path, BUILDER_ACTIVE) as descriptor:
+        yield (descriptor,)
 
 
 def _read_record(directory):
@@ -121,10 +126,8 @@ def _validate_state(root, directory, state):
                   and isinstance(item.get("sources"), dict)
                   and all(isinstance(item["sources"].get(field), str) for field in role.ROLE_FIELDS)
                   for item in selections.values()), "role_settings")
-    valid(isinstance(state.get("config"), dict), "config")
+    valid(isinstance(state.get("config"), dict) and isinstance(state["config"].get("checks"), list), "config")
     valid(type(state.get("run_repairs")) is int, "run_repairs")
-    required = state.get("required_check_ids")
-    valid(isinstance(required, list) and all(isinstance(item, str) for item in required), "required_check_ids")
     for field, keys in (("inputs", ("role", "source", "path", "sha256")), ("history", ("at", "event", "reason"))):
         rows = state.get(field)
         valid(isinstance(rows, list) and all(isinstance(item, dict) and item.keys() >= set(keys)
@@ -132,13 +135,26 @@ def _validate_state(root, directory, state):
                                              for item in rows), field)
     original = assignments[0]
     valid(original["id"] == 1 and original["path"] == ORIGINAL_ASSIGNMENT, "original assignment")
-    manifest = [(item["role"], item["source"], item["sha256"]) for item in state["inputs"]]
-    fingerprint = fingerprint_inputs(state["framework_revision"], [*manifest, _agreement_identity(original)])
+    valid(all(isinstance(item.get(key), str) and item[key] for item in state["history"]
+              if item["event"] == AMENDMENT for key in ("path", "sha256")), "amendments")
+    fingerprint = _accepted_fingerprint(state, map(_input_identity, state["inputs"]))
     valid(fingerprint == state["accepted_input_fingerprint"], "saved input fingerprint")
 
 
-def _agreement_identity(original):
-    return ("agreement", original["path"], original["sha256"])
+def _input_identity(item):
+    return item["role"], item["source"], item["sha256"]
+
+
+def _agreement(state):
+    """Return the original assignment, then each amendment with the user's words."""
+    return (dict(state["assignments"][0]),
+            *({"path": item["path"], "sha256": item["sha256"], "approval": item["reason"]}
+              for item in state["history"] if item["event"] == AMENDMENT))
+
+
+def _accepted_fingerprint(state, manifest):
+    agreement = [("agreement", item["path"], item["sha256"]) for item in _agreement(state)]
+    return fingerprint_inputs(state["framework_revision"], [*manifest, *agreement])
 
 
 def _saved_runs(root):
@@ -164,46 +180,40 @@ def lookup_role_settings(args, root, framework):
 
 
 def dispatch_session(project, args):
-    """Reserve one worker or reconcile the selected invocation without starting a worker."""
-    if args.recover or args.abandon:
-        with lock_checkout(project):
-            instance = Run.open(project, None)
-            invocation_id = slug(args.recover or args.abandon)
-            result = (instance.abandon(invocation_id) if args.abandon
-                      else instance.settle(invocation_id, recovery=True))
-        print(json.dumps(result, indent=2))
-        return 0
+    """Run one worker turn."""
+    choices = {field: getattr(args, field) for field in role.ROLE_FIELDS if getattr(args, field) is not None}
     brief = _read_assignment(args.brief_path) if args.brief_path is not None else None
-    status, fallback = _dispatch_once(project, args.role, brief)
+    status, fallback = _dispatch_once(project, args.role, choices, brief)
     if fallback:
-        status, _ = _dispatch_once(project, args.role, brief, fallback=fallback)
+        status, _ = _dispatch_once(project, args.role, choices, brief, fallback=fallback)
     return status
 
 
-def _dispatch_once(project, requested_role, brief, *, fallback=None):
+def _dispatch_once(project, requested_role, choices, brief, *, fallback=None):
     with ExitStack() as leases:
         with lock_checkout(project):
-            instance = Run.open(project, None)
+            instance = Run.open(project)
             run = instance.directory
-            worker, checkout, fingerprint, problems = instance.prepare_dispatch(requested_role)
+            worker, selection, checkout, inputs = instance.prepare_dispatch(requested_role, choices)
+            problems = inputs.drift
             assignment = _read_saved_assignment(run, instance.progress.assignment)
             instructions = role.read_instructions(run, instance.inputs, worker)
             worker_fds = leases.enter_context(lock_builder(project)) if worker == "builder" else ()
-            dispatch = instance.reserve(worker, checkout, problems, fresh=requested_role is not None,
+            dispatch = instance.reserve(worker, checkout, problems, requested=selection, fresh=requested_role is not None,
                                         fallback=fallback)
             worker_fds += (leases.enter_context(dispatch.lease()),)
             instance._save(f"{worker}-dispatch", " ".join([f"Reserved {worker} invocation {dispatch.id}.", *problems]))
-        directory, selection = dispatch.directory, instance.facts.role_settings[worker]
+        directory = dispatch.directory
 
         def observe(current):
             observed = read_candidate(project)
-            checked, _ = current.read_worker_inputs(worker, observed)
-            return observed == checkout and checked == fingerprint
+            checked = current.read_worker_inputs(worker, observed)      # names any problem it refuses
+            return observed == checkout and checked.fingerprint == inputs.fingerprint
 
         @contextmanager
         def startup():
             with lock_checkout(project):
-                current = Run.open(project, None)
+                current = Run.open(project)
                 current.sessions.require_current_coordinator()
                 require(current.directory == run, "Active run changed before worker startup.")
                 require(observe(current), "Checkout or accepted inputs changed before worker startup.")
@@ -218,20 +228,20 @@ def _dispatch_once(project, requested_role, brief, *, fallback=None):
 
         record, plugin, trace_env = dispatch.launch(instructions, assignment, brief, startup=startup,
                                                     revalidate_return=revalidate_return, worker_fds=worker_fds)
-        summary = {"capture_directory": str(directory), "known_problems": problems, **record}
+        summary = {"capture_directory": str(directory), "known_problems": problems, "recorded": True, **record}
         try:
             with lock_checkout(project):
-                current = Run.open(project, None)
+                current = Run.open(project)
                 require(current.directory == run, "The originating run is no longer active.")
                 with current.observe_updates() as receipt:
                     summary.update(current.settle(dispatch.id))
                     summary["run"] = current.refresh_handoff()
                 summary.update(receipt)
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
-            summary.update(return_problem=str(error), recoverable_capture=True)
+            summary.update(return_problem=str(error), recorded=False)
         if plugin and tracing.tracing_plugin(project, run) == plugin:
             summary.update(tracing.notify_worker(project, plugin, directory, record, "worker_outcome", trace_env))
-        if record["resume_unavailable"] and not summary.get("recoverable_capture") and not record.get("review_problem"):
+        if record["resume_unavailable"] and summary["recorded"] and not record.get("review_problem"):
             print(f"{worker.capitalize()} conversation unavailable. See {directory}.", file=sys.stderr)
             return 2, record
         print(json.dumps(summary, indent=2))
@@ -244,10 +254,6 @@ def _dispatch_once(project, requested_role, brief, *, fallback=None):
         if status is None or summary.get("return_problem"):
             return (status if type(status) is int and status > 0 else 2), None
         return (status if status >= 0 else 128 - status), None
-
-
-def _configured_check_ids(config):
-    return sorted(check["id"] for check in config["checks"])
 
 
 def _read_assignment(source):
@@ -276,25 +282,22 @@ class Run:
     Run owns the `run` section and sequences Evidence and Sessions, which own the rest.
     """
 
-    def __init__(self, root, framework, directory, state, evidence=None, sessions=None):
+    def __init__(self, root, directory, state, evidence=None, sessions=None):
         self.root = root
-        self.framework = framework
         self.directory = directory
         self._state = state
         self.facts = RunFacts(
             run_id=state["run_id"], project_id=state["project_id"], checkout_root=state["checkout_root"],
             created_at=state["created_at"], framework_revision=state["framework_revision"],
-            starting_commit=state["starting_commit"], config=state["config"],
-            required_check_ids=tuple(state["required_check_ids"]), role_settings=state["role_settings"],
-            original_assignment=dict(state["assignments"][0]))
+            starting_commit=state["starting_commit"], role_settings=state["role_settings"])
         self.evidence = Evidence.load(directory, evidence, self.facts)
         self.sessions = Sessions.load(directory, sessions, self.facts)
         self._saved_blocker_count = 0
 
     @classmethod
-    def read(cls, root, run_id, framework=None):
+    def read(cls, root, run_id):
         """Load any run of this checkout."""
-        return cls._load(root, local(root, ".agent/runs/" + slug(run_id)), framework)
+        return cls._load(root, local(root, ".agent/runs/" + slug(run_id)))
 
     @classmethod
     def inspect(cls, directory):
@@ -302,33 +305,26 @@ class Run:
         directory = Path(directory).resolve()
         section = _read_record(directory).get("run")
         root = section.get("checkout_root") if isinstance(section, dict) else None
-        return cls._load(Path(root) if isinstance(root, str) else None, directory, None)
+        return cls._load(Path(root) if isinstance(root, str) else None, directory)
 
     @classmethod
-    def _load(cls, root, directory, framework):
+    def _load(cls, root, directory):
         record = _read_record(directory)
         require(record.keys() == SECTIONS and all(record.values()),
                 f"Run {directory.name} does not use the sectioned run format: {directory / 'run.json'}. Use the pinned "
                 f"Factory helper at revision {record.get('framework_revision', 'unknown')}.")
         _validate_state(root, directory, record["run"])
-        run = cls(root, framework, directory, record["run"], record["evidence"], record["sessions"])
+        run = cls(root, directory, record["run"], record["evidence"], record["sessions"])
         require_record(run.evidence.producers() == run.sessions.producers(), directory, "report producers")
         return run
 
     @classmethod
-    def open(cls, root, framework):
+    def open(cls, root):
         """Open the sole active run in this checkout."""
-        active = []
-        for saved in _saved_runs(root):
-            if saved.progress.phase not in TERMINAL:
-                active.append(saved)
-            else:
-                require(not saved.captured.unfinished,
-                        "Terminal run has unfinished checks; inspect the record and workers: " + saved.facts.run_id)
+        active = [saved for saved in _saved_runs(root) if saved.progress.phase not in TERMINAL]
         require(active, "No active run in this checkout. Inspect saved or archived run files directly.")
         require(len(active) == 1, "Multiple active runs in this checkout. Inspect these records under .agent/runs/ — "
                 + ", ".join(saved.facts.run_id for saved in active))
-        active[0].framework = framework
         return active[0]
 
     @classmethod
@@ -336,8 +332,6 @@ class Run:
         """Pin the agreement, assignment and role choices and write the initial handoff."""
         for previous in _saved_runs(root):
             run_id = previous.facts.run_id
-            require(not previous.captured.unfinished,
-                    "Earlier run has unfinished checks; inspect the record and workers before replacement: " + run_id)
             require(previous.progress.phase in TERMINAL, "Another run is active: " + run_id)
         assignment = _read_assignment(args.assignment)
         configuration = read_project_configuration(root)
@@ -345,22 +339,21 @@ class Run:
         revision = select_framework_revision(framework, config)
         selections = role.resolve_for_project(config, args.overrides)
         _, entries = read_inputs(root, framework, revision, configuration)
-        manifest = [(role_name, path, digest(data)) for role_name, path, data in entries]
         current = read_candidate(root)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
         run = local(root, ".agent/runs/" + run_id)
         run.mkdir()
         original = _save_assignment(run, assignment, 1)
-        fingerprint = fingerprint_inputs(revision, [*manifest, _agreement_identity(original)])
         state = {"run_id": run_id, "project_id": config["project_id"],
                  "checkout_root": str(root), "created_at": now(), "updated_at": now(),
-                 "framework_revision": revision, "accepted_input_fingerprint": fingerprint,
+                 "framework_revision": revision,
                  "inputs": save_snapshot(run, entries), "config": config,
-                 "required_check_ids": _configured_check_ids(config),
                  "starting_commit": current["commit"], "candidate": None, "phase": "building",
                  "assignments": [original], "role_settings": selections,
                  "run_repairs": 0, "history": []}
-        instance = cls(root, framework, run, state)
+        fingerprint = _accepted_fingerprint(state, map(_input_identity, state["inputs"]))
+        state["accepted_input_fingerprint"] = fingerprint
+        instance = cls(root, run, state)
         instance.sessions.take_over(instance.progress)
         status = instance._save("start", "Saved the original assignment as the accepted agreement.")
         result = {**status, "accepted_input_fingerprint": fingerprint}
@@ -373,7 +366,17 @@ class Run:
         return Progress(phase=state["phase"], candidate=state["candidate"],
                         accepted_input_fingerprint=state["accepted_input_fingerprint"],
                         assignment=dict(state["assignments"][-1]),
-                        integration=sum(entry["event"] == "integrate" for entry in state["history"]))
+                        integration=sum(entry["event"] == "integrate" for entry in state["history"]),
+                        config=state["config"], configuration_changes=tuple(self._reported(CONFIGURATION)),
+                        agreement=_agreement(state))
+
+    def _reported(self, event):
+        return [entry["reason"] for entry in self._state["history"] if entry["event"] == event]
+
+    @property
+    def factory_versions(self):
+        """Return each Factory version that changed this run, in order."""
+        return [self.facts.framework_revision, *self._reported(FACTORY_VERSION)]
 
     @property
     def captured(self):
@@ -394,54 +397,62 @@ class Run:
 
     def read_agreement(self):
         """Return the original assignment after checking its saved hash."""
-        return _read_saved_assignment(self.directory, self.facts.original_assignment)
+        return _read_saved_assignment(self.directory, self.progress.agreement[0])
 
-    def prepare_dispatch(self, requested_role):
-        """Select the worker and observe the checkout, the inputs it will use and any problem with them."""
+    def _begin(self):
+        """Check ownership and record what interrupted commands left behind.
+
+        Refuse while a check still runs. A worker that still runs keeps its invocation.
+        """
         self.sessions.require_current_coordinator()
+        self._interrupt_stopped_checks()
+        for item in self.sessions.summary().unsettled:
+            if item["outcome"] == "finished":
+                self.settle(item["invocation_id"], recovery=True)
+            elif item["outcome"] == "stopped":
+                self.sessions.settle_lost(item["invocation_id"])
+                self.evidence.end_review(item["invocation_id"])
+                self._save("dispatch-lost", f"The {item['role']} of invocation {item['invocation_id']} stopped "
+                                            "without a usable result.")
+
+    def _interrupt_stopped_checks(self):
+        stopped = self.evidence.interrupt_stopped()
+        if stopped:
+            self._save("checks-interrupted", "Recorded interrupted checks: " + ", ".join(stopped) + ".")
+
+    def prepare_dispatch(self, requested_role, choices):
+        """Select the worker and its settings and observe the checkout and the inputs it will use."""
+        self._begin()
         progress = self.progress
-        require(not self.captured.unfinished, *UNFINISHED_CHECKS)
-        worker, _ = role.select_worker(progress.phase, self.facts.role_settings, requested_role)
+        worker, selection = role.select_worker(progress.phase, self.facts.role_settings, requested_role, choices)
         checkout = read_candidate(self.root)
-        fingerprint, problems = self.read_worker_inputs(worker, checkout)
+        inputs = self.read_worker_inputs(worker, checkout)
         if worker == "verifier":
             require(progress.phase == "verifying" and progress.candidate is not None,
                     "Integrate the candidate before dispatching a delivery Verifier.")
-        return worker, checkout, fingerprint, problems
+        return worker, selection, checkout, inputs
 
     def read_worker_inputs(self, worker, checkout):
-        """Return the input fingerprint and any drift. Only a Builder can work in a drifted checkout."""
-        if worker == "builder":
-            return self._read_protected_inputs(checkout)
-        _, fingerprint = self._read_checked_inputs(checkout)
-        return fingerprint, []
+        """Read a worker's inputs. Only a Builder can work in a drifted checkout."""
+        return self._read_protected_inputs(checkout) if worker == "builder" else self._read_checked_inputs(checkout)
 
-    def reserve(self, worker, checkout, problems, *, fresh, fallback):
+    def reserve(self, worker, checkout, problems, *, requested, fresh, fallback):
         """Reserve the worker's slot. A new review withdraws the previous one."""
         dispatch = self.sessions.begin_dispatch(worker, self.progress, self.captured, checkout,
-                                                fresh=fresh, problems=problems, fallback=fallback)
+                                                requested=requested, fresh=fresh, problems=problems, fallback=fallback)
         if worker == "verifier":
             self.evidence.begin_review(dispatch.id)
         return dispatch
 
     def require_current_invocation(self, invocation_id, checkout):
-        captured = self.captured
-        require(not captured.unfinished, *UNFINISHED_CHECKS)
-        self.sessions.require_current(invocation_id, self.progress, captured, checkout)
-
-    def abandon(self, invocation_id):
-        """Close an invocation whose worker stopped without a trustworthy outcome."""
-        invocation = self._settling(invocation_id)
-        require(not invocation["settled"], "Invocation is already settled. Use --recover to read its recorded outcome.")
-        self.sessions.abandon(invocation_id)
-        self.evidence.end_review(invocation_id)
-        self._save("dispatch-abandoned", f"Abandoned {invocation['role']} invocation {invocation_id}.")
-        return {"run_id": self.facts.run_id, **self.sessions.status(invocation_id)}
+        self.sessions.require_current(invocation_id, self.progress, self.captured, checkout)
 
     def settle(self, invocation_id, *, recovery=False):
         """Settle a finished invocation once without changing a newer decision."""
-        # The dispatch that launched a worker records its return even after a Coordinator takeover.
-        invocation = self._settling(invocation_id, by_coordinator=recovery)
+        self._running_revision()
+        invocation = next((item for item in self.sessions.summary().invocations
+                           if item["invocation_id"] == invocation_id), None)
+        require(invocation, f"Invocation {invocation_id} does not belong to the active run.")
         if invocation["settled"]:
             return {"run_id": self.facts.run_id, **self.sessions.status(invocation_id)}
 
@@ -459,49 +470,31 @@ class Run:
         self._save("dispatch-recovered" if recovery else "dispatch-return", description)
         return {"run_id": self.facts.run_id, **self.sessions.status(invocation_id)}
 
-    def _settling(self, invocation_id, *, by_coordinator=True):
-        if by_coordinator:
-            self.sessions.require_current_coordinator()
-        verify_run_sources(self.facts.framework_revision, self._state["inputs"])
-        invocation = next((item for item in self.sessions.summary().invocations
-                           if item["invocation_id"] == invocation_id), None)
-        require(invocation, f"Invocation {invocation_id} does not belong to the active run.")
-        return invocation
-
     def integrate(self):
         """Persist the clean pin, then capture outstanding checks under the checkout lock."""
         state = self._state
-        self.sessions.require_current_coordinator()
+        self._begin()
         # The checkout lock prevents a new dispatch from reserving while integrating.
         with lock_builder(self.root):
             pass
         candidate = read_candidate(self.root)
         withdrawn = self.evidence.withdraw_altered_checks()
-        entries, fingerprint = self._read_checked_inputs(candidate)
+        inputs = self._read_checked_inputs(candidate)
         require(not candidate["status"], "Integration needs a clean committed candidate:\n" + candidate["status"])
         activities = []
         initial = state["phase"] == "building"
         if initial:
             latest = self.sessions.summary().latest("builder")
-            require(not latest or latest["settled"], "Settle the Builder invocation before integration: "
-                    + (latest or {}).get("invocation_id", "") + ". Inspect with resume.")
+            require(not latest or latest["settled"], BUILDER_ACTIVE)
             if latest and latest["outcome"] != "registered":
                 activities.append(f"Builder handoff {latest['invocation_id']} was {latest['outcome']}."
                                   f" {latest['return_problem']}")
-        if initial and fingerprint != state["accepted_input_fingerprint"]:
-            require_committed_document_changes(self.root, candidate["commit"], entries, state["inputs"])
-        if initial:
-            if fingerprint != state["accepted_input_fingerprint"]:
-                state["inputs"] = save_snapshot(self.directory, entries)
-                state["accepted_input_fingerprint"] = fingerprint
-                activities.append("Snapshotted the committed project guide changes.")
+            if inputs.fingerprint != state["accepted_input_fingerprint"]:
+                activities += self._adopt_inputs(inputs, candidate["commit"])
             state.update(candidate=candidate, phase="verifying")
             activities.insert(0, f"Integrated candidate {candidate['commit']} and entered verifying.")
         if withdrawn:
             activities.append("Withdrew results with altered or missing output: " + ", ".join(withdrawn) + ".")
-        if self.captured.unfinished:
-            self.evidence.interrupt_unfinished()
-            activities.append("Recorded unfinished checks as interrupted after Coordinator investigation.")
         outstanding = self.captured.outstanding
         if outstanding and not initial:
             activities.append("Retried outstanding checks on the pinned candidate.")
@@ -512,12 +505,12 @@ class Run:
         for check_id in outstanding:
             try:
                 observed = read_candidate(self.root)
-                _, checked = self._read_checked_inputs(observed)
+                checked = self._read_checked_inputs(observed).fingerprint
             except (OSError, ValueError, KeyError, TypeError, Refused) as error:
                 problem = str(error)
                 break
             result = self.evidence.run_check(check_id, self.progress, observed, checked, self._save,
-                                             self._read_checked_inputs)
+                                             lambda checkout: self._read_checked_inputs(checkout).fingerprint)
             checks.append(result)
             if result["outcome"] == "interrupted":
                 break
@@ -528,14 +521,40 @@ class Run:
             result["exit_code"] = 1
         return result
 
+    def _adopt_inputs(self, inputs, commit):
+        """Accept the committed guides and configuration. Any change to the configuration stays on record."""
+        state = self._state
+        require_committed_input_changes(self.root, commit, inputs.entries, state["inputs"])
+        framework = [item for item in state["inputs"] if item["role"] == "framework"]
+        changes = describe_configuration_changes(state["config"], inputs.config)
+        state["history"] += [{"at": now(), "event": CONFIGURATION, "reason": change} for change in changes]
+        state.update(config=inputs.config, inputs=[*save_snapshot(self.directory, inputs.entries), *framework],
+                     accepted_input_fingerprint=inputs.fingerprint)
+        return ["Snapshotted the committed changes to project guides and configuration."]
+
+    def amend(self, *, amendment, approval):
+        """Add to the agreement in the user's words. The original stays as it is and the work is judged again."""
+        self._begin()
+        problems = self._read_protected_inputs().drift
+        require(approval.strip(), "Quote the user's words approving the amendment.")
+        data, state = _read_assignment(amendment), self._state
+        path = f"amendments/{len(self.progress.agreement):03d}.md"
+        atomic(local(self.directory, path), data)
+        state["history"].append({"at": now(), "event": AMENDMENT, "reason": approval.strip(),
+                                 "path": path, "sha256": digest(data)})
+        state.update(phase="building", candidate=None, accepted_input_fingerprint=_accepted_fingerprint(
+            state, map(_input_identity, state["inputs"])))
+        description = f"Amended the agreement with {path}."
+        self.evidence.invalidate(description)
+        return {**self._save("amend", description), "known_problems": problems}
+
     def repair(self, *, assignment=None, approval=None):
         """Start a new attempt or revised assignment, releasing the pin.
 
         `approval` quotes the user allowing more repairs after the run has stopped.
         """
-        self.sessions.require_current_coordinator()
-        require(not self.captured.unfinished, *UNFINISHED_CHECKS)
-        _, problems = self._read_protected_inputs()
+        self._begin()
+        problems = self._read_protected_inputs().drift
         exhausted = self._repair_limit_problem()
         if approval is None:
             require(not exhausted, exhausted, "Quote their words with repair --approval.")
@@ -548,13 +567,11 @@ class Run:
         return {**self._save("repair", " ".join([description, *problems])), "known_problems": problems}
 
     def cancel(self, *, reason=None):
-        """Stop delivery after accounting for workers, retaining the original evidence."""
+        """Stop delivery, retaining the original evidence."""
         state = self._state
         self.sessions.require_current_coordinator()
+        self._interrupt_stopped_checks()
         description = "Cancelled the run."
-        if self.captured.unfinished:
-            self.evidence.interrupt_unfinished()
-            description += " Recorded unfinished checks as interrupted after Coordinator investigation."
         state["phase"] = "cancelled"
         if reason:
             description += f" Coordinator note — {reason}"
@@ -562,7 +579,7 @@ class Run:
 
     def takeover(self):
         """Record the new Coordinator without transferring or repeating work."""
-        read_pinned_helper(self.framework, self.facts.framework_revision)
+        self._running_revision()
         self.sessions.take_over(self.progress)
         return self._save("takeover", "Recorded explicit Coordinator takeover.")
 
@@ -581,7 +598,7 @@ class Run:
         return f"Started repair attempt {current['attempt']} for assignment {current['id']} in building."
 
     def _repairs(self):
-        approvals = [entry["reason"] for entry in self._state["history"] if entry["event"] == REPAIR_APPROVAL]
+        approvals = self._reported(REPAIR_APPROVAL)
         return {"used": self._state["run_repairs"], "allowed": REPAIR_ALLOWANCE * (1 + len(approvals)),
                 "approvals": approvals}
 
@@ -594,19 +611,20 @@ class Run:
     def _verify_completion(self):
         problems = self._find_mismatches(read_candidate(self.root))
         require(not problems, "; ".join(problems))
-        require(not self.captured.unfinished, *UNFINISHED_CHECKS)
         problems = self.evidence.completion_problems(self.progress)
         require(not problems, "; ".join(problems))
 
     def complete_if_verified(self):
         """Save completion once the current pin and evidence qualify."""
         state = self._state
-        self.sessions.require_current_coordinator()
+        self._begin()
         require(state["phase"] == "verifying", "Completion requires the verifying phase.")
         self._verify_completion()
         status = self._save("complete", "Current candidate, accepted inputs, required checks and verifier hashes agree.")
-        return {**status, "candidate_commit": state["candidate"]["commit"],
-                "verifier_report": self.captured.review_report}
+        report = self.captured.review_report
+        verifier = next(item for item in self.sessions.summary().invocations if item.get("report_id") == report)
+        return {**status, "candidate_commit": state["candidate"]["commit"], "verifier_report": report,
+                "verifier": {key: verifier[key] for key in ("requested", "observed", "mismatches")}}
 
     def refresh_handoff(self):
         """Report current drift and rewrite only the generated handoff."""
@@ -625,6 +643,8 @@ class Run:
                                            for item in self.sessions.summary().unsettled],
                 "starting_commit": state["starting_commit"], "checkout": candidate,
                 "candidate": state["candidate"], "mismatches": problems,
+                "amendments": self._amendments(), "configuration_changes": list(self.progress.configuration_changes),
+                "factory_versions": self.factory_versions,
                 "framework_revision": state["framework_revision"], "role_settings": state["role_settings"],
                 "unfinished_check_ids": [item["id"] for item in captured.unfinished],
                 "unfinished_checks": list(captured.unfinished),
@@ -632,64 +652,56 @@ class Run:
                 "constraints": self._constraints(problems, captured),
                 "handoff": str(run / "handoff.md")}
 
+    def _amendments(self):
+        amendments = []
+        for item in self.progress.agreement[1:]:
+            data = read_intact(self.directory, item)
+            amendments.append({"path": item["path"], "approval": item["approval"],
+                               "text": data.decode() if data is not None else None})
+        return amendments
+
     def _read_checked_inputs(self, checkout=None):
         """Read inputs that verification can rely on."""
-        entries, fingerprint, changed, drift = self._inspect_inputs(checkout)
-        problems = changed + drift
+        inputs = self._inspect_inputs(checkout)
+        problems = inputs.changed + inputs.drift
         require(not problems, "; ".join(problems))
-        return entries, fingerprint
+        return inputs
 
     def _read_protected_inputs(self, checkout=None):
-        """Read inputs for work that can go ahead despite drift, and return that drift."""
-        _, fingerprint, changed, drift = self._inspect_inputs(checkout)
-        require(not changed, "; ".join(changed))
-        return fingerprint, drift
+        """Read inputs for work that can go ahead despite drift."""
+        inputs = self._inspect_inputs(checkout)
+        require(not inputs.changed, "; ".join(inputs.changed))
+        return inputs
 
     def _inspect_inputs(self, checkout):
-        """Separate changes to what the run fixed at start from drift that new work can resolve."""
+        """Separate changes to what the run protects from drift that new work can resolve."""
         state = self._state
-        sources = state["inputs"]
+        self._running_revision()
         guide_problems = []
-        configuration = read_run_configuration(self.root, self.directory, state["config"], sources)
-        if self.framework is None:
-            # Dispatch also works from a matching helper copied outside its Git checkout.
-            verify_run_sources(state["framework_revision"], sources)
-            config, entries = read_project_inputs(self.root, configuration, guide_problems=guide_problems)
-            framework_files = [(item["role"], item["source"], item["sha256"])
-                               for item in sources if item["role"] == "framework"]
-        else:
-            config, entries = read_inputs(self.root, self.framework, state["framework_revision"], configuration,
-                                             guide_problems=guide_problems)
-            framework_files = []
-        manifest = [(role, path, digest(data)) for role, path, data in entries] + framework_files
-        original = _agreement_identity(state["assignments"][0])
-        fingerprint = fingerprint_inputs(state["framework_revision"], [*manifest, original])
-        saved = [(item["role"], item["source"], item["sha256"]) for item in sources]
-        changed = []
-        if config["project_id"] != state["project_id"]:
-            changed.append("Project identity changed.")
-        if (config["checks"] != state["config"]["checks"]
-                or state["required_check_ids"] != _configured_check_ids(config)):
-            changed.append("Required checks differ from the saved definitions.")
-        changed_roles = {item[0] for item in set(manifest).symmetric_difference(saved)}
-        if config != state["config"] or "configuration" in changed_roles:
-            changed.append("Project configuration changed.")
-        if "framework" in changed_roles:
-            changed.append("Pinned Factory inputs changed.")
+        config, entries = read_project_inputs(
+            self.root, read_project_configuration(self.root, require_documents=False, require_check_directories=False),
+            guide_problems=guide_problems)
+        framework = [item for item in state["inputs"] if item["role"] == "framework"]
+        manifest = [(role, path, digest(data)) for role, path, data in entries]
+        fingerprint = _accepted_fingerprint(state, [*manifest, *map(_input_identity, framework)])
+        changed = ["Project identity changed."] if config["project_id"] != state["project_id"] else []
         drift = []
         if state["candidate"] is not None:
             if (read_candidate(self.root) if checkout is None else checkout) != state["candidate"]:
                 drift.append(CANDIDATE_DRIFT)
-            if not changed and fingerprint != state["accepted_input_fingerprint"]:
-                drift.append(DOCUMENT_DRIFT)
-        drift += guide_problems + check_directory_problems(self.root, state["config"]["checks"])
+            if fingerprint != state["accepted_input_fingerprint"]:
+                drift.append(INPUT_DRIFT)
+        drift += guide_problems + check_directory_problems(self.root, config["checks"])
         drift += self.evidence.altered_outputs()
-        return entries, fingerprint, changed + self._find_artifact_problems(), drift
+        return _Inputs(config, entries, fingerprint, changed + self._find_artifact_problems(), drift)
+
+    def _running_revision(self):
+        return running_revision(self.facts.framework_revision, self._state["inputs"])
 
     def _find_mismatches(self, checkout=None):
         try:
-            _, _, changed, drift = self._inspect_inputs(checkout)
-            return changed + drift + self.evidence.report_problems()
+            inputs = self._inspect_inputs(checkout)
+            return inputs.changed + inputs.drift + self.evidence.report_problems()
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
             if self._state["candidate"] is not None and checkout is not None and checkout != self._state["candidate"]:
                 return ["Cannot resolve current inputs: " + str(error), CANDIDATE_DRIFT]
@@ -701,6 +713,9 @@ class Run:
         original, *execution_briefs = state["assignments"]
         if not intact(run, original):
             problems.append("Original assignment altered or missing: " + original["path"])
+        for amendment in self.progress.agreement[1:]:
+            if not intact(run, amendment):
+                problems.append("Agreement amendment altered or missing: " + amendment["path"])
         for artifact in state["inputs"] + execution_briefs:
             if not intact(run, artifact):
                 problems.append("Snapshot/assignment altered or missing: " + artifact["path"])
@@ -709,6 +724,7 @@ class Run:
     def _save(self, event, reason):
         """Atomically replace the authoritative state before regenerating the handoff."""
         run = self.directory
+        self._note_factory_version()
         prepared = self
         if event == "complete":
             # Prepare terminal output while the live state still supports verification.
@@ -747,6 +763,15 @@ class Run:
         atomic(handoff, handoff_data)
         return status
 
+    def _note_factory_version(self):
+        """Record a change of Factory version with the first update that it makes."""
+        try:
+            revision = self._running_revision()
+        except Refused:
+            return      # Only cancelling gets this far with uncommitted Factory changes.
+        if revision != self.factory_versions[-1]:
+            self._state["history"].append({"at": now(), "event": FACTORY_VERSION, "reason": revision})
+
     def _render_handoff(self, status):
         checkout = status["checkout"]
         run, state = self.directory, self._state
@@ -760,13 +785,18 @@ class Run:
                 "Run: " + state["run_id"] + " · project: " + state["project_id"],
                 "Phase: " + state["phase"],
                 "Original agreement: " + original["path"],
+                *(f"Amendment: {item['path']}, approved with the words: {item['approval']}"
+                  for item in status["amendments"]),
                 "Starting commit: " + state["starting_commit"],
                 "Observed checkout: " + (checkout["commit"] + (" (dirty)" if checkout["status"] else " (clean)")
                                          if checkout else "unavailable"),
                 "Pinned candidate: " + (state["candidate"]["commit"] if state["candidate"] else "none"),
                 "Accepted inputs: " + state["accepted_input_fingerprint"],
                 "Framework: " + state["framework_revision"],
-                "Required checks: " + ", ".join(state["required_check_ids"]), "",
+                *(["Factory versions used: " + ", ".join(status["factory_versions"])]
+                  if len(status["factory_versions"]) > 1 else []),
+                "Required checks: " + ", ".join(self.progress.required_check_ids),
+                *("Configuration changed: " + change for change in status["configuration_changes"]), "",
                 "## Current assignment", "", assignment_text,
                 *([f"Apply this brief within the original agreement at {original['path']}.", ""]
                   if assignment["id"] != original["id"] else []),
@@ -780,7 +810,10 @@ class Run:
         rows += ["", "## Worker invocations", ""]
         for item in self.sessions.summary().invocations:
             detail = item.get("return_problem") or item.get("capture_problem") or item.get("report_id")
-            rows.append(f"- {item['role']} {item['invocation_id']} — {item['outcome']}. {detail or ''}")
+            settings = ", ".join(item["requested"][field] for field in role.ROLE_FIELDS)
+            differences = "".join(f" Differs from the request: {text}." for text in item.get("mismatches") or [])
+            rows.append(f"- {item['role']} {item['invocation_id']} ({settings}) — {item['outcome']}. "
+                        f"{detail or ''}{differences}")
         rows += ["", "## Saved role settings", ""]
         for name, settings in state["role_settings"].items():
             values = ", ".join(f"{field} {settings[field]} ({settings['sources'][field]})"
@@ -801,7 +834,9 @@ class Run:
             return []
         constraints = list(mismatches)
         if captured.unfinished:
-            constraints.append("Unfinished checks: " + ", ".join(item["id"] for item in captured.unfinished))
+            constraints += [f"Check {item['check_id']} ({item['id']}) was interrupted"
+                            + (f" and still runs as process group {item['pid']}." if item["running"] else ".")
+                            for item in captured.unfinished]
         if limit := self._repair_limit_problem():
             constraints.append(limit)
         if state["phase"] == "verifying":

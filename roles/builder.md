@@ -6,9 +6,11 @@ Report an unavailable skill and continue within your role. If the role or
 assignment explicitly requires its procedure, block that step and continue
 independent work.
 
-Read applicable project instructions, the saved original agreement, the current
-assignment and referenced canonical requirements. Reconcile referenced files
-against their agreed versions and flag discrepancies to the Coordinator.
+Read applicable project instructions, the saved original agreement with any
+amendments, the current assignment and referenced canonical requirements.
+Reconcile referenced files against their agreed versions and flag discrepancies
+to the Coordinator. If the agreement itself seems wrong or cannot be met, say so
+in your report with the evidence and leave the agreement as it is.
 Implement only the assignment. Preserve unrelated work, accepted behaviour and
 tests. Leave shared run state untouched. Put execution notes in your assigned
 ignored artifact location. Do not publish or deploy.

@@ -8,8 +8,13 @@ independent work. Record a missing mandatory procedure as a blocking omission
 and withhold a pass.
 
 Start independently of the Builder conversation. Read the applicable project
-instructions, pinned workflow, saved original agreement and authoritative
-requirements. Reconcile references against their agreed versions.
+instructions, pinned workflow, saved original agreement with any amendments and
+authoritative requirements. Reconcile references against their agreed versions.
+Judge the candidate against the original and every amendment together. A later
+amendment wins where they differ. If the agreement itself seems wrong, say so
+in `findings` with the evidence and still judge the candidate against it.
+Your opening lists each change to the project's configuration during the run.
+Consider whether a changed check still tests what the agreement needs.
 
 On the initial review, use the accepted outcomes and
 relevant pre-change behaviour to derive a few scenarios before reading the
@@ -98,7 +103,7 @@ Leave product code, tests, acceptance rules, framework policy, shared run state
 and captured evidence untouched. Return repair findings to the Coordinator.
 In `findings`, cite the authoritative requirements behind each conclusion: the
 project's requirements by project-relative path, or the saved original
-assignment. Include revision and section identifiers when needed to locate the
+assignment or amendment. Include revision and section identifiers when needed to locate the
 agreed text. State omissions explicitly.
 
 Review the latest captured result for each configured check. A check can still

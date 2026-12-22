@@ -28,7 +28,7 @@ if __name__ == "__main__":
 
 from neumann_factory.common import FACTORY_ROOT, Refused, checkout, explain
 from neumann_factory.project import initialize
-from neumann_factory.role import REPORT_ROLES, ROLE_DEFAULTS, RUN_ROLES
+from neumann_factory.role import REPORT_ROLES, ROLE_DEFAULTS, ROLE_FIELDS, RUN_ROLES
 from neumann_factory.run import Run, dispatch_session, lock_checkout, lookup_role_settings
 
 
@@ -38,10 +38,8 @@ def add_dispatch_arguments(parser):
                              "Explicit builder or verifier starts a fresh conversation.")
     parser.add_argument("--brief", type=Path, dest="brief_path", metavar="FILE",
                         help="Add a focused task within the saved agreement")
-
-    operations = parser.add_mutually_exclusive_group()
-    operations.add_argument("--recover", metavar="ID", help="Reconcile a finished invocation.")
-    operations.add_argument("--abandon", metavar="ID", help="Confirm a stopped invocation has been accounted for.")
+    for field in ROLE_FIELDS:
+        parser.add_argument("--" + field, help=f"Use this {field} for this dispatch instead of the run's saved choice.")
 
 
 def add_feedback_arguments(subparsers):
@@ -81,7 +79,7 @@ def parser():
     begin.add_argument("--overrides", type=Path, metavar="FILE",
                        help="Caller role overrides JSON, as for roles.")
     add_dispatch_arguments(sub.add_parser("dispatch", allow_abbrev=False,
-                                          help="Launch or reconcile a Factory worker."))
+                                          help="Launch a Factory worker."))
     sub.add_parser("integrate", allow_abbrev=False,
                    help="Pin the reviewed clean commit and capture required checks.")
     repair = sub.add_parser("repair", allow_abbrev=False, help="Start another Builder attempt.")
@@ -89,6 +87,9 @@ def parser():
                         help="Use a revised brief within the original agreement.")
     repair.add_argument("--approval", metavar="TEXT",
                         help="Quote the user allowing more repairs once the run has used them all.")
+    amend = sub.add_parser("amend", allow_abbrev=False, help="Add an amendment to the agreement.")
+    amend.add_argument("amendment", type=Path, metavar="FILE", help="Nonempty amendment file.")
+    amend.add_argument("--approval", metavar="TEXT", required=True, help="Quote the user approving the amendment.")
     cancel = sub.add_parser("cancel", allow_abbrev=False, help="End the active run and retain its records.")
     cancel.add_argument("reason", nargs="?", metavar="REASON", help="Optional explanation for ending the run.")
     resume = sub.add_parser("resume", allow_abbrev=False, help="Inspect the active run and regenerate its handoff.")
@@ -107,7 +108,7 @@ def execute_record_command(args, root):
     with lock_checkout(root):
         if args.command == "start":
             return Run.create(root, framework, args)
-        run = Run.open(root, framework)
+        run = Run.open(root)
         if args.command == "resume" and not args.takeover:
             return run.refresh_handoff()
         with run.observe_updates() as receipt:
@@ -117,6 +118,8 @@ def execute_record_command(args, root):
                 result = run.integrate()
             elif args.command == "repair":
                 result = run.repair(assignment=args.assignment, approval=args.approval)
+            elif args.command == "amend":
+                result = run.amend(amendment=args.amendment, approval=args.approval)
             elif args.command == "cancel":
                 result = run.cancel(reason=args.reason)
                 # Feedback is optional and cannot undo a saved cancellation.
@@ -137,11 +140,6 @@ def execute_record_command(args, root):
 def main():
     cli = parser()
     args = cli.parse_args()
-    if args.command == "dispatch" and (args.recover is not None or args.abandon is not None):
-        if args.role is not None or args.brief_path is not None:
-            cli.error("dispatch --recover and --abandon cannot be combined with launch options")
-        if not (args.recover or args.abandon):
-            cli.error("dispatch recovery and abandonment require a nonempty invocation ID")
     try:
         if args.command == "feedback":
             from neumann_factory import feedback_hosts

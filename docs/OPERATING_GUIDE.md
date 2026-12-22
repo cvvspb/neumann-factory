@@ -211,7 +211,8 @@ the former Git setting. This example changes only the Builder's model.
 Each fresh lookup and new run reads that file if present. A missing file
 leaves the shipped settings available. If the file is unreadable or invalid,
 the helper identifies it and stops before launch. Editing or removing it
-leaves saved runs unchanged.
+leaves saved runs unchanged. A Coordinator can still choose other settings
+for one [dispatch](#worker-sessions-in-the-installed-runtime).
 
 The optional `roles` object in `.agent/project.json` uses the same format.
 Include only the roles you want to customise. Each project or user entry
@@ -257,7 +258,7 @@ This setting applies to every project using this Factory repository, including
 its linked worktrees. Selection uses `refs/heads/main` and only local Git
 objects. The project pin stays available for rollback. Use the returned
 `framework_revision` to load the role and skills. When the helper reports a
-byte mismatch, [use a worktree at the selected revision](#use-a-matching-factory-helper).
+byte mismatch, [use a worktree at the selected revision](#continue-a-run-with-a-newer-factory).
 
 Restore project pins for attached projects and committed Factory HEAD for
 unattached projects by removing the setting.
@@ -269,7 +270,7 @@ git -C "$FACTORY" config --local --unset neumannFactory.versionPolicy
 If a project still pins an older helper after the update, use a worktree at
 its `framework_ref`. This also applies to the Factory's own project attachment
 when you use it to maintain the Factory.
-[Create a worktree for the pinned helper](#use-a-matching-factory-helper).
+[Create a worktree for the pinned helper](#continue-a-run-with-a-newer-factory).
 
 #### Automated Coordinator launch
 
@@ -418,7 +419,7 @@ The helper adds the exact `/.agent/runs/` rule once and preserves other
 ignore entries. If Git hides the configuration or already tracks run files,
 resolve that before retrying. Review and commit the intended `.gitignore`
 and `.agent/project.json` changes. Keep historical run records intact and
-use [the matching helper](#use-a-matching-factory-helper) for those runs.
+see [which Factory can continue a run](#continue-a-run-with-a-newer-factory).
 
 Read [the workflow](../workflows/change.md) and [review decisions](REVIEW.md).
 [TODO.md](../TODO.md) lists deferred work and its triggers.
@@ -882,7 +883,7 @@ approval. It can state the requirements directly or cite authoritative project
 files and their agreed revision. Keep project specifications in their usual
 locations. The helper saves the nonempty original assignment in ignored run
 storage and checks its identity throughout delivery. Restart, takeover and
-repair retain the same agreement.
+repair retain the same agreement. Only the user can [change it](#amend-the-agreement).
 
 For a Designer handoff, set `PROJECT` to the absolute feature worktree path from
 the opening. For direct entry, set it to the supplied or newly created dedicated
@@ -899,16 +900,18 @@ printf '%s\n' "$START"
 RUN=$(printf '%s\n' "$START" | python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
 ```
 
-Keep `RUN` to locate saved evidence. The ten commands are `init`,
-`roles`, `start`, `dispatch`, `integrate`, `repair`,
+Keep `RUN` to locate saved evidence. The commands are `init`,
+`roles`, `start`, `dispatch`, `integrate`, `repair`, `amend`,
 `cancel`, `resume` and `complete`. Delivery commands select the checkout's
 sole active run. The helper refuses ambiguous selection or incomplete records.
 
 Open the handoff and run `dispatch` in the feature worktree to launch the
 Builder. During building, run development diagnostics directly. Review and
 commit authorised changes, then use `integrate` to pin the reviewed commit and
-capture every configured check. Initial integration requires any Builder to
-be stopped and settled. A failed handoff stays visible when its work is
+capture every configured check. It adopts committed changes to the project's
+guides and configuration, runs the checks as they are now defined and shows each
+configuration change to the Verifier and at completion. Any Builder must have
+stopped. A failed handoff stays visible when its work is
 integrated. The Coordinator can also integrate reviewed work it produced
 directly.
 
@@ -921,37 +924,31 @@ previous review approval.
 
 Use `dispatch` for the Verifier. It can start while a check fails and sees the
 current results. Use `complete` once every check has passed and the review of
-those results is a pass. Completion checks the registered report
+those results is a pass. Its result shows the Verifier's requested and observed
+model, any amendments and any configuration changes. Completion checks the registered report
 at its original path together with its recorded hash and evidence.
 
 ## Pause, resume and repair
 
-### Use a matching Factory helper
+### Continue a run with a newer Factory
 
-Keep `neumann-factory` alongside the `neumann_factory/` package in the Factory
-checkout. New runs snapshot the executable and its Python modules. A local edit
-to either can cause a revision mismatch, including during `dispatch`. Runs created
-with older versions retain their original snapshots and can still use the
-checkout that created them.
-Use that pinned helper for an unfinished run whose `run.json` lacks the `run`,
-`evidence` and `sessions` sections. The current helper refuses those records and
-passes over finished ones.
+Any committed version of the Factory can continue a run. The run keeps the role
+instructions and settings it started with, and its status and handoff list each
+version that changed it. If the Factory checkout has uncommitted changes to
+`neumann-factory` or `neumann_factory/`, delivery commands refuse and name the
+files. Commit or restore them. You can still `cancel`.
 
-If the installed helper has changed, use an existing Factory checkout at the
-required commit or create a detached worktree. Use `framework_revision` from
-the active run's `run.json` or `resume` output. For a fresh launch, use
-the selected commit in the helper's
-diagnostic, or the project's `framework_ref` under the default policy.
+`start` uses the version that the project selects. If yours differs, use a
+Factory checkout at the commit named in the message:
 
 ```sh
 git -C "$FACTORY" worktree add --detach "$MATCHING_FACTORY" "$FRAMEWORK_REV"
-python3 "$MATCHING_FACTORY/neumann-factory" --project "$PROJECT" resume
+python3 "$MATCHING_FACTORY/neumann-factory" --project "$PROJECT" start /path/to/assignment.md
 ```
 
-Set `MATCHING_FACTORY` to a new absolute worktree path and `FRAMEWORK_REV` to
-the required commit. For a fresh launch, use `roles coordinator`
-in place of `resume`. Keep using the same project checkout
-for delivery. The run keeps its Factory revision and role choices across installation changes.
+A run whose `run.json` lacks the `run`, `evidence` and `sessions` sections needs
+the Factory version that created it. The current helper refuses it while it is
+active and passes over finished ones.
 
 ### Resume a run
 
@@ -971,22 +968,37 @@ The active handoff explains outstanding checks, input and evidence drift,
 repairs used and review eligibility. Use `resume --takeover` to record
 replacement ownership of the active run before issuing delivery commands.
 The pin, settings, evidence and pending invocations carry through takeover.
-A worker that is still running can return its report as usual. Reconcile pending
-invocations by ID before continuing delivery. An earlier Verifier approval
+A worker that is still running can return its report as usual. An earlier Verifier approval
 remains ineligible while a newer review is pending.
 
-An unfinished check shows its evidence ID and available process details.
-Investigate side effects and ensure the process and descendants have stopped.
-Deliberately use `integrate` on the same clean pin to account for the
-interruption and run outstanding checks, or `cancel` to end the run.
-Resume itself starts no work. Timeout and caught interruption stop the
-check's process group. A killed helper can leave a worker running.
+An unfinished check shows its evidence ID, its process group and whether it
+still runs. Resume itself starts no work and records nothing. The next
+`integrate`, `repair`, `amend`, `dispatch`, `cancel` or `complete` records an
+interrupted check once it has stopped, and refuses while it still runs. Stop the
+process group it names, or wait. Look at any side effects before you retry.
+Timeout and caught interruption stop the check's process group. A killed helper
+can leave a check or worker running.
 
-If referenced requirements drift, reconcile them with the original agreement.
-Restore the agreed requirements or obtain approval for a new agreement. Cancel
-and start a linked run with a new original assignment, recording the old run ID
-and replacement reason. New
-runs capture fresh checks and require fresh verification.
+If referenced requirements drift, reconcile them with the agreement. Restore
+the agreed requirements, or ask the user to approve a change.
+
+### Amend the agreement
+
+When the user changes what they agreed, write the change to a file and quote
+their approval:
+
+```sh
+python3 "$FACTORY/neumann-factory" amend /path/to/amendment.md --approval "Yes, drop the CSV export."
+```
+
+The original stays as it is. The run saves the amendment under `amendments/`
+with its hash and goes back to building. Earlier checks and reviews stop
+counting, and no repair is used. Workers read the original with every amendment,
+and the Verifier judges the candidate against both. The handoff and `complete`
+show each amendment with the quoted words. Only the Coordinator can amend. A
+worker who finds the agreement wrong says so in its report.
+
+### Repair or restore a drifted checkout
 
 When the pinned checkout drifts, restore the candidate and guide inputs, or
 use `repair` to release the pin and start another attempt within the current
@@ -998,7 +1010,7 @@ taking over or submitting a refused request leaves the count unchanged.
 A moved candidate, a missing guide or check directory and altered check output
 stop integration, a Verifier review and completion. `repair` and Builder
 dispatch go ahead and list them under `known_problems`. An altered agreement or
-changed project configuration stops both. Restore unavailable guides and
+a changed project identity stops both. Restore unavailable guides and
 directories before reintegrating. A missing or unsafe directory cannot redirect
 a check to the project root.
 
@@ -1014,31 +1026,40 @@ The history and handoff keep the quote. Stop earlier when progress stalls. Use
 `dispatch --role observer --brief FILE` for an advisory investigation. The Coordinator
 decides how to act on it.
 
-After accounting for surviving workers, use `cancel` to end the run.
+Use `cancel` to end the run. Stop any worker that still runs.
 You can include one optional explanation, for example
-`cancel "Replacing the accepted agreement"`. The helper keeps it in local
+`cancel "The user no longer needs this"`. The helper keeps it in local
 history and omits it from traces. Without an explanation the helper generates
 a cancellation message. Integration and repair record their own history.
 
 ## Worker sessions in the installed runtime
 
 `dispatch` applies the active run's saved runtime, model and effort through
-the installed Codex or Claude Code CLI. It sends the pinned role, original
-agreement and assignment. A focused task can be supplied with `--brief FILE`.
+the installed Codex or Claude Code CLI. It sends the pinned role, the agreement
+and assignment. A focused task can be supplied with `--brief FILE`.
+
+To use other settings for one turn, add `--model`, `--effort` or `--runtime`.
+Another runtime needs all three. The saved settings stay the default:
+
+```sh
+python3 "$FACTORY/neumann-factory" dispatch --model claude-opus-5-6 --effort high
+```
+
 In building, default dispatch selects Builder. In verifying, it selects
 Verifier, even with a failing check. Retry integration or use
 `dispatch --role observer` to investigate outstanding checks.
 
 Default dispatch continues an eligible Builder or Verifier conversation within
-the run. A correction for a missing or malformed report can continue its
+the run if the requested settings are the same. A correction for a missing or malformed report can continue its
 conversation if the preceding turn is known and reusable. Explicit
 `--role builder` or `--role verifier` starts fresh. Observer always starts
 fresh. A definite pre-start resume refusal can trigger fresh dispatch with a
 new opening and invocation. Each fresh Verifier follows the initial scenario
 procedure in [the Verifier role](../roles/verifier.md).
 
-Verifier and Observer openings reference a local `review.diff`, comparing
-the run baseline with the review candidate or dispatch checkout. A Verifier
+Verifier and Observer openings reference a local `review.diff`. It covers every
+commit since the branch left local `main`, including work from before the run
+started, up to the review candidate or dispatch checkout. A Verifier
 gets the names, execution IDs, outcomes and output paths of
 the latest required checks. The Verifier consults the diff after deriving
 initial scenarios. A continued Verifier uses its earlier findings and checks
@@ -1068,26 +1089,22 @@ A Verifier report is a JSON object with `verdict`, `omissions` and `findings`.
 The Factory compares its own record of the reviewed candidate, inputs and check
 results. A Builder report can take any form. Reports are claims. Configured
 checks have separate capture paths. Requested settings and runtime observations are recorded separately, with missing
-observations unknown. An observed settings mismatch disqualifies the report.
+observations unknown. The result, handoff and completion show any difference. It
+does not disqualify the report.
 
-### Reconcile an interrupted invocation
+### After an interrupted invocation
 
-`resume` identifies any outstanding invocation and its observed outcome. If the
-terminal capture finished but registration was interrupted, use
-`dispatch --recover ID`. Recovery validates the original capture and report,
-then registers the report or records the reason it cannot qualify. Repeating
-recovery returns the recorded result. If the capture lacks a trustworthy
-terminal outcome, wait for any live worker. Once you have confirmed the
-worker stopped and accounted for its effects, use `dispatch --abandon ID`.
-The helper preserves the available files. An abandoned invocation cannot
-register a delayed report, and an abandoned or failed newer review cannot
-restore an earlier pass.
+`resume` identifies any outstanding invocation and its observed outcome:
+`running`, `finished` or `stopped`. If a worker ended and its launcher could not
+record it, the next `dispatch`, `integrate`, `repair`, `amend` or `complete`
+does. It validates the original capture and report, then registers the report or
+records why it does not count. A worker that stopped without a trustworthy
+result is recorded as lost, and its files stay. A lost or failed newer review
+cannot restore an earlier pass.
 
-Both commands operate on the exact invocation in the active run. A checkout
-lease protects a running Builder, and the durable reservation blocks initial
-integration until settlement. Use the saved diagnostic if a launch setting
-fails. To change settings, account for workers, cancel the old run and link
-it in the replacement assignment with the reason.
+The Factory checks its own lock to see if a worker still runs. A running Builder
+blocks initial integration and another Builder. Use the saved diagnostic if a
+launch setting fails, and choose other settings for the next dispatch if needed.
 
 ### Select factory tracing for a checkout
 

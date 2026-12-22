@@ -164,8 +164,7 @@ class RepairTests(FactoryCase):
         source = cwd / "code.py"
         source.write_text("# implementation\n")
         self.config["checks"][0]["cwd"] = cwd.name
-        original = json.dumps(self.config)
-        self.config_path.write_text(original)
+        self.config_path.write_text(json.dumps(self.config))
         commit(self.root)
         self.start()
         self.report(verdict="fail")
@@ -175,12 +174,6 @@ class RepairTests(FactoryCase):
 
         self.assignment.write_text("Restore src as part of a revised assignment.")
         recovery = ("repair", str(self.assignment))
-        self.config["checks"][0]["cwd"] = "different-missing-directory"
-        self.config_path.write_text(json.dumps(self.config))
-        self.assertIn("Required checks differ", self.call(*recovery, expected=2).stderr)
-        self.config_path.write_text(original)
-        self.assertEqual(self.state(), pinned)
-
         revised = self.call(*recovery)
         state = self.state()
         self.assertEqual(revised["phase"], "building")
@@ -221,7 +214,7 @@ class RepairTests(FactoryCase):
 
         fingerprint = progress.accepted_input_fingerprint
         result = evidence.run_check("unit", progress, read_candidate(self.root), fingerprint, save,
-                                        lambda _checkout: ([], fingerprint))
+                                        lambda _checkout: fingerprint)
         self.assertEqual(events, ["check-running", "check-finished"])
         self.assertEqual(result["outcome"], "unavailable")
         self.assertFalse(result["eligible"])

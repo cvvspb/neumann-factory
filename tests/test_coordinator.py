@@ -114,7 +114,7 @@ class CoordinatorTests(FactoryCase):
             self.assertIsNone(self.state()["review"]["report"])
             self.assertEqual(self.state()["run_repairs"], 2)
 
-    def test_mismatched_helper_cannot_take_over_the_active_run(self):
+    def test_uncommitted_factory_changes_cannot_change_the_active_run(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
         original, replacement = (str(uuid.uuid4()) for _ in range(2))
         with patch.dict(os.environ, {"CODEX_THREAD_ID": original}):
@@ -126,13 +126,13 @@ class CoordinatorTests(FactoryCase):
         module.write_bytes(module.read_bytes() + b"\n# Mismatched helper.\n")
         with patch.dict(os.environ, {"CODEX_THREAD_ID": replacement}):
             refused = self.call("resume", "--takeover", expected=2)
-            self.assertIn("Helper differs from selected Factory revision " + state["framework_revision"], refused.stderr)
+            self.assertIn("uncommitted changes: neumann_factory/role.py", refused.stderr)
             self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
             inspected = self.call("resume")
             self.assertEqual(inspected["run_id"], self.run_id)
             self.assertEqual(inspected["framework_revision"], state["framework_revision"])
             self.assertEqual(inspected["role_settings"], state["role_settings"])
-            self.assertIn("Helper differs", inspected["mismatches"][0])
+            self.assertIn("uncommitted changes", inspected["mismatches"][0])
             self.assertEqual(record.read_bytes(), before[0])
         with patch.dict(os.environ, {"CODEX_THREAD_ID": original}):
             self.call("cancel")
@@ -185,13 +185,10 @@ class CoordinatorTests(FactoryCase):
         with patch.dict(os.environ, second):
             handoff = self.call("resume", "--takeover")
             self.assertEqual(handoff["unresolved_invocations"][0]["invocation_id"], invocation)
-            self.assertIn("awaiting reconciliation", self.call("complete", expected=2).stderr)
         with patch.dict(os.environ, first):
-            self.assertIn("different Coordinator", self.call("dispatch", "--recover", invocation, expected=2).stderr)
+            self.assertIn("different Coordinator", self.call("complete", expected=2).stderr)
         with patch.dict(os.environ, second):
-            recovered = self.call("dispatch", "--recover", invocation)
-            self.assertEqual(recovered["outcome"], "registered")
-            self.assertEqual(self.call("complete")["verifier_report"], recovered["report_id"])
+            self.assertEqual(self.call("complete")["verifier_report"], "verifier-" + invocation)
 
     def test_takeover_during_a_worker_turn_still_registers_its_report(self):
         with patch.dict(os.environ, {"CODEX_THREAD_ID": str(uuid.uuid4())}):

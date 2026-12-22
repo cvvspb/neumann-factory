@@ -57,7 +57,7 @@ def write_run(root, *, project, config, base, candidate, phase="complete", agree
         "run": {"run_id": root.name, "project_id": config["project_id"], "checkout_root": str(project),
                 "created_at": "recorded", "updated_at": "recorded", "framework_revision": base,
                 "accepted_input_fingerprint": fingerprint, "inputs": inputs, "config": config,
-                "required_check_ids": sorted(names), "starting_commit": base, "candidate": pin,
+                "starting_commit": base, "candidate": pin,
                 "phase": phase, "assignments": [assignment], "run_repairs": 0,
                 "role_settings": dict.fromkeys(RUN_ROLES, settings),
                 "history": [{"at": "recorded", "event": "integrate", "reason": "fixture"}]},

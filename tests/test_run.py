@@ -3,7 +3,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 from unittest.mock import patch
+import uuid
 
 from factory_case import commit, FactoryCase, git, read_run, run_record
 
@@ -122,7 +124,7 @@ class RunLifecycleTests(FactoryCase):
         for command, phase in (("integrate", "building"), ("repair", "verifying"), ("cancel", "building")):
             for field, missing in (("starting_commit", None), ("candidate", None), ("candidate", "commit"),
                                    ("assignments", "path"), ("assignments", "attempt"),
-                                   ("required_check_ids", None), ("role_settings", None), ("history", None),
+                                   ("config", None), ("role_settings", None), ("history", None),
                                    ("reports", None)):
                 with self.subTest(command=command, field=field, missing=missing):
                     state = json.loads(json.dumps(building if phase == "building" else verifying))
@@ -344,6 +346,65 @@ class RunLifecycleTests(FactoryCase):
         record.write_text(run_record(before))
         self.call("cancel")
 
+    def test_an_amendment_in_the_users_words_joins_the_agreement(self):
+        words = "Yes, R2 can replace the last part of R1."
+        amendment = self.area / "amendment.md"
+        self.start()
+        self.report()
+        before = self.state()
+        original = (self.directory / "assignments/001.md").read_bytes()
+        self.call("amend", str(amendment), expected=2)
+        amendment.write_text("R2 replaces the last part of R1.")
+        self.call("amend", str(amendment), expected=2)
+        self.assertIn("Quote the user's words", self.call("amend", str(amendment), "--approval", " ", expected=2).stderr)
+        self.assertEqual(self.state(), before)
+        amended = self.call("amend", str(amendment), "--approval", words)
+        shown = [{"path": "amendments/001.md", "approval": words, "text": amendment.read_text()}]
+        self.assertEqual(amended["amendments"], shown)
+        self.assertEqual((amended["phase"], amended["candidate"]), ("building", None))
+        self.assertEqual(amended["repairs"]["used"], 0)
+        state = self.state()
+        self.assertFalse(state["checks"][0]["eligible"])
+        self.assertIsNone(state["review"]["report"])
+        self.assertNotEqual(state["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
+        self.assertEqual((self.directory / "assignments/001.md").read_bytes(), original)
+
+        saved = self.directory / "amendments/001.md"
+        saved.write_text("R2 replaces all of R1.")
+        for command in (("integrate",), ("repair",), ("dispatch",)):
+            self.assertIn("Agreement amendment altered or missing", self.call(*command, expected=2).stderr)
+        saved.write_text(amendment.read_text())
+        self.assertEqual(len(self.call("integrate")["checks"]), 1)
+        self.fixture_executable("claude")
+        reviewed = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
+        prompt = (Path(reviewed["capture_directory"]) / "prompt.md").read_text()
+        self.assertIn(f"Agreement amendment: {saved.resolve()}, approved by the user with the words", prompt)
+        self.assertIn(words, prompt)
+        self.assertIn(words, (self.directory / "handoff.md").read_text())
+        self.assertEqual(self.call("complete")["amendments"], shown)
+
+    def test_only_the_coordinator_of_the_run_can_amend_its_agreement(self):
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": str(uuid.uuid4())}):
+            self.create_run()
+        before = self.state()
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": str(uuid.uuid4())}):
+            refused = self.call("amend", str(self.assignment), "--approval", "Yes.", expected=2)
+        self.assertIn("different Coordinator", refused.stderr)
+        self.assertEqual(self.state(), before)
+
+    def test_a_worker_that_started_before_an_amendment_cannot_report_for_it(self):
+        self.start()
+        executable = self.fixture_executable("claude")
+        shebang, fixture = executable.read_text().split("\n", 1)
+        amend = (sys.executable, str(self.framework / "neumann-factory"), "amend", str(self.assignment),
+                 "--approval", "Yes.")
+        executable.write_text(f"{shebang}\nimport subprocess, sys\nif sys.argv[1] == '-p':\n"
+                              f"    subprocess.run({amend!r}, check=True, capture_output=True)\n" + fixture)
+        result = json.loads(self.dispatch(expected=2, env=self.worker_env()).stdout)
+        self.assertIn("stale", result["return_problem"])
+        self.assertEqual(self.state()["reports"], [])
+        self.assertEqual(result["run"]["phase"], "building")
+
     def test_malformed_check_status_blocks_selection_dispatch_and_replacement(self):
         self.start()
         state = self.state()
@@ -374,12 +435,6 @@ class RunLifecycleTests(FactoryCase):
         self.assertEqual(list(self.runs.glob("*/")), [self.directory])
         self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
         self.assertIn("invalid saved status", self.call("resume", expected=2).stderr)
-        record.write_text(run_record(state | {"phase": "cancelled"}))
-        for args in (("resume",), self.start_args()):
-            error = self.call(*args, expected=2).stderr
-            self.assertIn("unfinished checks", error)
-            self.assertIn(self.run_id, error)
-        self.assertEqual(handoff.read_bytes(), original_handoff)
         record.write_text(run_record(state))
         self.assertTrue(self.call("resume")["unfinished_checks"])
         self.call("cancel")

@@ -92,7 +92,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertFalse(fb.storage(clone).exists())
         (self.root / ".agent/runs/broken").mkdir(parents=True)
         with self.assertRaisesRegex(Refused, "Missing or invalid run record"):
-            Run.open(self.root, None)
+            Run.open(self.root)
         fb.enable(linked, False)
         self.assertFalse(fb.enabled(self.root))
 

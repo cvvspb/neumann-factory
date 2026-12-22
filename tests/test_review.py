@@ -37,7 +37,7 @@ class ReviewTests(FactoryCase):
             record = self.call("dispatch", "--role", "observer")
         diff = (Path(record["capture_directory"]) / "review.diff").read_text()
         committed, working_tree = diff.split("Tracked working-tree changes relative to dispatch HEAD")
-        self.assertIn(f"from run start {base} to dispatch HEAD {head}", committed)
+        self.assertIn(f"Committed changes from {base} to dispatch HEAD {head}", committed)
         self.assertIn("+print('committed')", committed)
         self.assertIn("-print('committed')", working_tree)
         self.assertIn("+print('working tree')", working_tree)
@@ -52,7 +52,7 @@ class ReviewTests(FactoryCase):
             record = self.call("dispatch", "--role", "observer")
         capture = Path(record["capture_directory"])
         diff = (capture / "review.diff").read_text()
-        self.assertIn(f"from run start {base} to pinned candidate {head}", diff)
+        self.assertIn(f"Committed changes from {base} to pinned candidate {head}", diff)
         self.assertIn("+print('committed')", diff)
         self.assertNotIn("Tracked working-tree changes", diff)
         self.assertIn(f"Pinned candidate: {head}\n", (capture / "prompt.md").read_text())
@@ -122,6 +122,23 @@ class ReviewTests(FactoryCase):
         self.assertEqual(self.state()["checks"], before["checks"])
         self.assertIn("Pinned candidate", self.state()["invocations"][-1]["settlement"]["return_problem"])
 
+    def test_review_diff_includes_work_committed_before_the_run(self):
+        base = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "switch", "-qc", "feature")
+        (self.root / "code.py").write_text("print('before the run')\n")
+        commit(self.root)
+        self.create_run()
+        (self.root / "later.py").write_text("print('during the run')\n")
+        commit(self.root)
+        head = git(self.root, "rev-parse", "HEAD")
+        self.call("integrate")
+        self.fixture_executable("claude")
+        record = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
+        diff = (Path(record["capture_directory"]) / "review.diff").read_text()
+        self.assertIn(f"Committed changes from {base} to pinned candidate {head}", diff)
+        self.assertIn("+print('before the run')", diff)
+        self.assertIn("+print('during the run')", diff)
+
     def test_review_dispatch_preserves_drift_detected_on_worker_return(self):
         self.start()
         executable = self.fixture_executable("claude")
@@ -142,8 +159,7 @@ class ReviewTests(FactoryCase):
         capture = Path(result["capture_directory"])
         outcome = json.loads((capture / "events.jsonl").read_text().splitlines()[-1])
         self.assertIn("Pinned candidate", outcome["review_problem"])
-        settled = self.call("dispatch", "--recover", result["dispatch_id"])
-        self.assertIn("Pinned candidate", settled["return_problem"])
+        self.assertIn("Pinned candidate", result["return_problem"])
         self.assertIsNone(self.state()["review"]["report"])
 
     def test_claude_verifier_continues_after_repair_and_revised_assignment(self):
@@ -208,15 +224,11 @@ class ReviewTests(FactoryCase):
         self.assertNotEqual(fresh["claude_session_id"], initial["claude_session_id"])
         self.hold_checkout_lock_on_return(self.area / "claude")
         unknown = json.loads(self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2).stdout)
-        self.assertTrue(unknown["recoverable_capture"])
+        self.assertFalse(unknown["recorded"])
         self.assertEqual(unknown["claude_session_id"], fresh["claude_session_id"])
         self.wait_for_fixture_lock()
         self.assertIsNone(self.state()["review"]["report"])
-        self.assertIn("awaiting reconciliation", self.call("complete", expected=2).stderr)
-        self.assertIn("unresolved invocation", self.dispatch(env=self.worker_env(), expected=2).stderr)
-        recovered = self.call("dispatch", "--recover", unknown["dispatch_id"])
-        self.assertEqual(recovered["session_id"], fresh["claude_session_id"])
-        self.call("complete")
+        self.assertEqual(self.call("complete")["verifier_report"], "verifier-" + unknown["dispatch_id"])
 
     def test_claude_verifier_isolates_conversations_by_run_checkout_and_role(self):
         selection = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
@@ -231,7 +243,6 @@ class ReviewTests(FactoryCase):
         self.assertEqual(first["claude_session_id"], second["claude_session_id"])
         self.call("cancel")
         self.start()
-        self.assertIn("does not belong", self.call("dispatch", "--recover", first["dispatch_id"], expected=2).stderr)
         replacement = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
 
         other = self.area / "other"
@@ -276,7 +287,7 @@ class ReviewTests(FactoryCase):
         self.assertFalse(marker.exists())
         self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
 
-    def test_claude_saved_arguments_and_observations_block_the_same_result_until_fresh_dispatch(self):
+    def test_claude_uses_saved_arguments_and_shows_what_it_observed(self):
         self.start()
         self.fixture_executable("claude")
         env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "FACTORY_FIXTURE_EXIT": "0",
@@ -284,19 +295,16 @@ class ReviewTests(FactoryCase):
         launch = ("--role", "verifier")
         with patch.dict(os.environ, env):
             with patch.dict(os.environ, {"FACTORY_RESPONSE_MODEL": "claude-sonnet-5", "FACTORY_OBSERVED_EFFORT": "low"}):
-                failure = self.dispatch(*launch, expected=2)
-            first = json.loads(failure.stdout)
-            self.assertIn("reported a settings mismatch", failure.stderr)
+                first = json.loads(self.dispatch(*launch, expected=0).stdout)
             self.assertEqual(first["exit_status"], 0)
             self.assertEqual(first["observed"], {
                 "runtime": "claude-code", "model": "claude-sonnet-5", "effort": "low",
             })
-            self.assertIn("reported a settings mismatch", first["return_problem"])
+            self.assertEqual(first["mismatches"], ["model: requested claude-opus-5-5, observed claude-sonnet-5",
+                                                   "effort: requested high, observed low"])
+            self.assertEqual(self.state()["review"]["report"], first["report_id"])
             self.assertEqual(self.state()["invocations"][-1]["requested"], first["requested"])
             self.assertEqual(self.state()["invocations"][-1]["observed"], first["observed"])
-            recovered = self.call("dispatch", "--recover", first["dispatch_id"])
-            self.assertIn("reported a settings mismatch", recovered["return_problem"])
-            self.assertIsNone(self.state()["review"]["report"])
             with patch.dict(os.environ, {"FACTORY_OBSERVED_EFFORT": "high"}):
                 matched = json.loads(self.dispatch(*launch, expected=0).stdout)
             self.assertEqual(matched["observed"], matched["requested"])

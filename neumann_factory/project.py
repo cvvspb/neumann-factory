@@ -1,4 +1,5 @@
 """Read the project, its Git candidate and the selected Factory revision."""
+import functools
 import hashlib
 from io import BytesIO
 import json
@@ -9,7 +10,7 @@ import re
 from stat import S_ISREG
 import uuid
 
-from .common import FACTORY_ROOT, Refused, atomic, digest, encoded, git, local, read_json, require, slug
+from .common import FACTORY_ROOT, Refused, atomic, checkout, digest, encoded, git, local, read_json, require, slug
 from .role import RUN_ROLES, validate_entries
 
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
@@ -220,33 +221,39 @@ def read_pinned_helper(framework, revision, *, definitions=False):
     return sources
 
 
-def verify_run_sources(framework_revision, inputs):
-    """Check the running CLI and package against the run, even outside a Factory checkout."""
-    recorded = {entry["source"]: entry["sha256"] for entry in inputs
-                if entry["role"] == "framework"}
-    for path in HELPER_SOURCES:
-        require(digest(local(FACTORY_ROOT, path).read_bytes()) == recorded.get(path),
-                f"Helper differs from selected Factory revision {framework_revision} ({path}).",
-                "Use the matching Factory checkout for this run.")
+@functools.cache
+def _running_sources():
+    """Hash the running code once. Its files can change while a worker runs."""
+    return {path: digest(local(FACTORY_ROOT, path).read_bytes()) for path in HELPER_SOURCES}
+
+
+@functools.cache
+def _running_commit():
+    """Return the Factory commit that contains the running code."""
+    try:
+        root = checkout(FACTORY_ROOT)
+    except Refused as error:
+        raise Refused("The running Factory differs from the version that started the run "
+                      f"and is not a Git checkout: {FACTORY_ROOT}") from error
+    commit = resolve_commit(root, "HEAD")
+    changed = [path for path, sha256 in _running_sources().items()
+               if digest(_read_commit_file(root, path, commit, allow_missing=True) or b"") != sha256]
+    require(not changed, "The running Factory has uncommitted changes: " + ", ".join(changed))
+    return commit
+
+
+def running_revision(started_with, inputs):
+    """Return the revision of the running code. Any version can continue a run if it is committed."""
+    recorded = {entry["source"]: entry["sha256"] for entry in inputs if entry["role"] == "framework"}
+    if all(recorded.get(path) == sha256 for path, sha256 in _running_sources().items()):
+        return started_with
+    return _running_commit()
 
 
 def read_project_configuration(root, *, require_documents=True, require_check_directories=True):
     raw = local(root, ".agent/project.json").read_bytes()
     return validate_config(root, json.loads(raw), require_documents=require_documents,
                            require_check_directories=require_check_directories), raw
-
-
-def read_run_configuration(root, run, saved, inputs):
-    """Validate current definitions separately from directory availability."""
-    config, raw = read_project_configuration(root, require_documents=False, require_check_directories=False)
-    if config.get("roles", {}) != saved.get("roles", {}):
-        current_fields = {key: value for key, value in config.items() if key != "roles"}
-        saved_fields = {key: value for key, value in saved.items() if key != "roles"}
-        if encoded(current_fields) == encoded(saved_fields):
-            snapshot = next((item for item in inputs if item["role"] == "configuration"), None)
-            require(snapshot is not None, "Saved project configuration snapshot is missing.")
-            return saved, local(run, snapshot["path"]).read_bytes()
-    return config, raw
 
 
 def read_project_inputs(root, configuration=None, *, guide_problems=None):
@@ -285,15 +292,39 @@ def read_inputs(root, framework, revision, configuration=None, *, guide_problems
     return config, entries
 
 
-def require_committed_document_changes(root, commit, entries, snapshot):
-    """Ensure updated project guide snapshots come from the candidate commit."""
-    before = {item["source"]: item["sha256"] for item in snapshot if item["role"] == "document"}
-    current = {path: data for role, path, data in entries if role == "document"}
+def require_committed_input_changes(root, commit, entries, snapshot):
+    """Ensure updated snapshots of guides and configuration come from the candidate commit."""
+    before = {item["source"]: item["sha256"] for item in snapshot if item["role"] != "framework"}
+    current = {path: data for _, path, data in entries}
     for path in sorted(before.keys() | current.keys()):
         data = current.get(path)
         if data is None or digest(data) != before.get(path):
             require(data == _read_commit_file(root, path, commit, allow_missing=True),
-                    "Project document change must be committed in the candidate: " + path)
+                    "Project input change must be committed in the candidate: " + path)
+
+
+def describe_configuration_changes(before, after):
+    """Show each check and setting that differs, with its old and new value."""
+    def items(config):
+        checks = {f"check {check['id']}": effective_check(check) for check in config["checks"]}
+        return {**{key: value for key, value in config.items() if key != "checks"}, **checks}
+
+    def shown(value):
+        return "none" if value is None else json.dumps(value, sort_keys=True)
+
+    old, new = items(before), items(after)
+    return [f"{name}: {shown(old.get(name))} -> {shown(new.get(name))}"
+            for name in sorted(old.keys() | new.keys()) if old.get(name) != new.get(name)]
+
+
+def review_base(root, starting_commit, candidate):
+    """Return where the reviewed work begins, including commits made before the run started.
+
+    That is where the candidate left local main. Work done on main itself begins at the run.
+    """
+    shared = git(root, "merge-base", "refs/heads/main", candidate, ok=False)
+    base = shared.stdout.decode().strip()
+    return base if shared.returncode == 0 and base != candidate else starting_commit
 
 
 def save_snapshot(run, entries):

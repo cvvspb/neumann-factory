@@ -524,7 +524,7 @@ def supervisor_evidence(run, path, attempt):
 def checked_results(run, evidence):
     captures = evidence.get("captures")
     require(isinstance(captures, list) and captures, "Landing requires captured candidate check results.")
-    checks = {item["id"]: effective_check(item) for item in run.facts.config["checks"]}
+    checks = {item["id"]: effective_check(item) for item in run.progress.config["checks"]}
     covered, receipts = set(), {}
     for relative in captures:
         file = local(run.directory / "artifacts", relative)
@@ -546,7 +546,7 @@ def checked_results(run, evidence):
         receipts[relative] = {"capture_sha256": digest(raw), "output_sha256": outputs}
         if check and all(capture[key] == check[key] for key in ("argv", "cwd", "timeout_seconds")):
             covered.add(capture["id"])
-    require(covered == set(run.facts.required_check_ids), "Landing lacks captured configured checks.")
+    require(covered == set(run.progress.required_check_ids), "Landing lacks captured configured checks.")
     return receipts
 
 
@@ -593,7 +593,7 @@ def checked_landing(root, run, args):
 def outcome(root, args):
     from .run import Run
 
-    run = Run.read(root, args.run) if args.run else Run.open(root, None)
+    run = Run.read(root, args.run) if args.run else Run.open(root)
     run.sessions.require_current_coordinator()
     kind, progress, run_id = args.kind, run.progress, run.facts.run_id
     commit = (progress.candidate or {}).get("commit")

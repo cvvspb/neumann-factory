@@ -65,7 +65,7 @@ mandatory, block the dependent step and continue independent work.
    Resolve `roles coordinator` before opening a fresh
    Coordinator. When using one-run overrides, pass the same raw caller file
    to `start ASSIGNMENT --overrides FILE`. Startup resolves current defaults
-   and fixes the selection for that run. An existing chat can start directly and
+   and saves the selection as that run's default. An existing chat can start directly and
    resume without confirmation. The helper records available
    Coordinator identity at `start`. Use `resume --takeover` on replacement.
    Continue if the chat's settings are unknown or differ from the saved choices.
@@ -75,25 +75,26 @@ mandatory, block the dependent step and continue independent work.
    a historical starting commit and no pinned candidate. Its handoff includes
    the saved original agreement and dispatch instructions.
 3. Use [worker dispatch](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime)
-   to launch the Builder with its saved runtime, settings and pinned opening.
+   to launch the Builder with its settings and pinned opening. Choose others for
+   one turn with `--model`, `--effort` or `--runtime`.
    Each worker writes a report at its invocation's assigned path. Only the
    Coordinator writes run state. After interruption, run `resume` and consider
-   any mismatches. Use `dispatch --recover ID` for a terminal capture. If the
-   terminal outcome is unavailable, confirm the worker stopped, account for
-   its effects and use `dispatch --abandon ID`.
+   any mismatches. The next delivery command records a worker that ended
+   without its launcher recording it.
 4. Follow [the Coordinator role](../roles/coordinator.md) for delivery decisions.
    Review and commit authorised work. During building, run independent
    diagnostics directly and update implementation and ordinary guides as
    needed. `resume` shows the observed checkout separately from the pin.
-   Restore changed protected inputs. For an approved revised agreement, cancel
-   and start a linked run with a new original assignment. Retain
-   the old evidence.
-5. After any Builder has stopped and its invocation is settled, use
+   Restore an altered agreement. When the user changes the agreement, use
+   `amend FILE --approval TEXT` with their words. The original stays as it is
+   and earlier checks and reviews stop counting.
+5. After any Builder has stopped, use
    `integrate` to pin the clean reviewed commit and capture every configured
-   check. Reviewed direct Coordinator work and work with a settled failed
+   check. It adopts committed changes to guides and configuration and shows each
+   configuration change. Reviewed direct Coordinator work and work with a failed
    Builder handoff can both be integrated. When safety and the pin allow,
-   repeat `integrate` to capture only the failed, missing or altered results. Account
-   for stopped check workers and descendants before retrying or cancelling.
+   repeat `integrate` to capture only the failed, missing or altered results. The
+   Factory records an interrupted check itself and refuses while it still runs.
    Dispatch a Verifier for the pinned candidate. The first review
    derives scenarios independently before inspecting the implementation.
    Continue a usable Verifier conversation for repairs and revised assignments.
@@ -102,9 +103,8 @@ mandatory, block the dependent step and continue independent work.
    If a Verifier diagnostic reaches a concrete blocker, the Coordinator handles
    the access, environment or project decision it needs. When the prerequisite
    is available, request a new review on the current candidate and evidence.
-   The Verifier resumes or rechecks the diagnostic and owns the verdict. Use
-   the existing agreement and integration procedure for any change to
-   configured checks.
+   The Verifier resumes or rechecks the diagnostic and owns the verdict. Commit
+   any change to configured checks and integrate it after a `repair`.
 6. Use `repair` to release the pin and start another attempt. This also lets
    the Coordinator recover from checkout drift. It and Builder dispatch go
    ahead and list the known problems. Restore unavailable ordinary
@@ -120,12 +120,12 @@ mandatory, block the dependent step and continue independent work.
    findings alongside the saved original agreement. Have the Builder inspect
    the checkout before editing and return
    a new report. The Coordinator may choose a fresh
-   Builder with the saved settings. Account for outstanding work before
-   replacement, especially after an interruption or uncertain result.
+   Builder. Look at what an interrupted worker left before you replace it.
    Integrate the reviewed repair and obtain a new verdict, including for
    the attempt started by the tenth repair.
 7. Use `complete` to validate the candidate, inputs, required check results,
-   their output hashes and the Verifier verdict. Use `cancel` after accounting
+   their output hashes and the Verifier verdict. Tell the user of the amendments
+   and configuration changes it lists and which model verified the work. Use `cancel` after accounting
    for surviving workers if delivery must end. History is automatic. An optional
    explanation on `cancel [REASON]` stays local. Link replacement runs to the
    previous run in the new assignment. Keep an OpenSpec change active across
@@ -297,9 +297,8 @@ gives direction.
 
 Correct an already landed change through a new change. For a revised agreement
 after handoff, keep the same owner and require a new recap and go. If the run
-started, the Coordinator accounts for workers, cancels and follows step 4
-with a new accepted revision, a linked run, fresh checks and a fresh verdict.
-Preserve the old inputs and evidence and honour the repair limit.
+started, the Coordinator amends the agreement in it as in step 4 and obtains
+fresh checks and a fresh verdict.
 
 ### Act on Observer feedback
 

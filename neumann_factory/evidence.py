@@ -6,8 +6,8 @@ import re
 import subprocess
 import uuid
 
-from .common import (Refused, digest, intact, local, now, read_intact, require, require_record,
-                     session_identity, stop_group)
+from .common import (Refused, digest, hold_lock, intact, is_held, local, now, read_intact, require,
+                     require_record, session_identity, stop_group)
 from .project import effective_check, read_candidate, require_check_directory
 
 OUTPUT_NAMES = ("stdout", "stderr")
@@ -24,7 +24,7 @@ class ReturnOutcome:
 @dataclass(frozen=True)
 class EvidenceSummary:
     """What other modules and outside readers can know about the evidence."""
-    unfinished: tuple       # running checks with their process details
+    unfinished: tuple       # checks without a recorded end, and if they still run
     outstanding: tuple      # required check IDs that cannot support completion
     current_checks: dict    # current result of each required check, or that it is missing
     review_context: dict    # what a review of the current candidate covers
@@ -111,10 +111,10 @@ class Evidence:
     def to_record(self):
         return {"checks": self._checks, "reports": self._reports, "review": self._review}
 
-    def run_check(self, check_id, progress, checkout, fingerprint, save, read_checked_inputs):
+    def run_check(self, check_id, progress, checkout, fingerprint, save, read_fingerprint):
         """Persist the running check, PID and final evidence through Run's save callback."""
         root, run = Path(self._facts.checkout_root), self._directory
-        definition = self._definition(check_id)
+        definition = _definition(progress, check_id)
         require(definition is not None, "Unknown configured check: " + check_id)
         identity = "check-" + uuid.uuid4().hex[:12]
         paths = [f"checks/{identity}/{name}" for name in OUTPUT_NAMES]
@@ -124,20 +124,25 @@ class Evidence:
                   "before": checkout, "after": None, "eligible": False, "pid": None,
                   "accepted_input_fingerprint": fingerprint,
                   "assignment_id": progress.assignment["id"], "attempt": progress.assignment["attempt"],
-                  "required_check_ids": list(self._facts.required_check_ids), "output_paths": paths, "outputs": []}
+                  "required_check_ids": list(progress.required_check_ids), "output_paths": paths, "outputs": []}
         self._checks.append(record)
         self._review["report"] = None
         save("check-running", identity + ": " + check_id)
         _run_command(root, run, record, definition, save)
-        _record_result(root, run, record, definition, read_checked_inputs)
+        _record_result(root, run, record, definition, read_fingerprint)
         save("check-finished", identity + ": " + record["outcome"])
         return {"id": identity, "check_id": check_id, "outcome": record["outcome"], "eligible": record["eligible"],
                 "outputs": record["outputs"], "exit_code": 0 if record["eligible"] else 1}
 
-    def interrupt_unfinished(self):
-        """Record the interruption after the Coordinator has confirmed workers stopped."""
+    def interrupt_stopped(self) -> list[str]:
+        """Record checks that lost their command as interrupted. Refuse while one still runs."""
+        stopped = []
         for check in self._checks:
             if check["outcome"] == "running":
+                require(not self._still_runs(check),
+                        f"Check {check['check_id']} is still running as process group {check['pid']} after its "
+                        "command was interrupted.", "Wait for it or stop it.")
+                stopped.append(check["id"])
                 outputs = []
                 for path in check["output_paths"]:
                     try:
@@ -148,6 +153,7 @@ class Evidence:
                         outputs.append({"path": path, "sha256": digest(data)})
                 check.update(outcome="interrupted", finished_at=now(), exit_status=None,
                              eligible=False, outputs=outputs)
+        return stopped
 
     def invalidate(self, reason):
         """Withdraw approval and mark checks superseded without erasing their results."""
@@ -222,21 +228,21 @@ class Evidence:
         latest = self._current_checks()
         reviews = [item for item in self._reports if item["kind"] == "verifier"]
         report = self._current_report()
-        relied_on = [output for name in self._facts.required_check_ids if name in latest
+        relied_on = [output for name in progress.required_check_ids if name in latest
                      for output in latest[name]["outputs"]]
         if report:
             relied_on += [{key: report[key] for key in ("path", "sha256")}, *report["capture"]]
         return EvidenceSummary(
-            unfinished=tuple({key: item.get(key) for key in ("id", "check_id", "pid", "started_at", "output_paths")}
-                             for item in self._checks if item["outcome"] == "running"),
+            unfinished=tuple({**{key: item.get(key) for key in ("id", "check_id", "pid", "started_at", "output_paths")},
+                              "running": self._still_runs(item)} for item in self._checks if item["outcome"] == "running"),
             outstanding=tuple(self._outstanding(progress)),
-            current_checks={name: self._describe_result(latest.get(name)) for name in self._facts.required_check_ids},
+            current_checks={name: self._describe_result(latest.get(name)) for name in progress.required_check_ids},
             review_context=self._review_context(progress),
             review_report=self._review["report"],
             last_review_path=reviews[-1]["path"] if reviews else None,
             reports=tuple({key: item[key] for key in ("id", "kind", "path", "sha256", "invocation_id")}
                           for item in self._reports),
-            relied_on=tuple(relied_on), lines=tuple(self._describe()))
+            relied_on=tuple(relied_on), lines=tuple(self._describe(progress)))
 
     @staticmethod
     def _describe_result(check):
@@ -252,9 +258,8 @@ class Evidence:
         return ["Check output altered or missing: " + output["path"]
                 for output in check["outputs"] if not intact(self._directory, output)]
 
-    def _definition(self, check_id):
-        return next((effective_check(check) for check in self._facts.config["checks"]
-                     if check["id"] == check_id), None)
+    def _still_runs(self, check):
+        return is_held(local(self._directory, _lock_path(check["id"])))
 
     def _current_checks(self):
         """Return the latest result of each check, leaving out results that a repair or alteration withdrew."""
@@ -285,12 +290,12 @@ class Evidence:
                 and all(intact(self._directory, item) for item in outputs))
 
     def _matches_candidate(self, record, progress):
-        definition = self._definition(record["check_id"])
+        definition = _definition(progress, record["check_id"])
         return (definition is not None and progress.candidate is not None and not progress.candidate["status"]
                 and record["before"] == progress.candidate == record["after"]
                 and record["accepted_input_fingerprint"] == progress.accepted_input_fingerprint
                 and self._covers_attempt(record, progress)
-                and sorted(record["required_check_ids"]) == list(self._facts.required_check_ids)
+                and sorted(record["required_check_ids"]) == list(progress.required_check_ids)
                 and record["command"] == definition["argv"] and record["cwd"] == definition["cwd"]
                 and record["timeout_seconds"] == definition["timeout_seconds"])
 
@@ -305,7 +310,7 @@ class Evidence:
         """List configured checks whose latest result cannot support completion."""
         latest = self._current_checks()
         outstanding = []
-        for check_id in sorted(self._facts.required_check_ids):
+        for check_id in sorted(progress.required_check_ids):
             try:
                 require(check_id in latest, "Missing required check: " + check_id)
                 self._validate_required_result(latest[check_id], progress)
@@ -330,12 +335,12 @@ class Evidence:
         require(report["verdict"] == "pass", "Verifier is " + report["verdict"] + ", not pass.")
         require(not any(o["blocking"] for o in report["omissions"]), "Verifier lists an acceptance-blocking omission.")
         latest = self._current_checks()
-        missing = [name for name in self._facts.required_check_ids if name not in latest]
+        missing = [name for name in progress.required_check_ids if name not in latest]
         require(not missing, "Missing required checks: " + ", ".join(missing))
-        for name in self._facts.required_check_ids:
+        for name in progress.required_check_ids:
             self._validate_required_result(latest[name], progress)
 
-    def _describe(self):
+    def _describe(self, progress):
         """Render check outcomes and separate agent claims for the recovery handoff."""
         rows = []
         for check in self._checks:
@@ -344,10 +349,19 @@ class Evidence:
                         ", ".join(check.get("output_paths", []))
                         + (f'; process group={check["pid"]}' if check.get("pid") else ""))
         latest = self._current_checks()
-        rows += ["- " + name + ": missing" for name in self._facts.required_check_ids if name not in latest]
+        rows += ["- " + name + ": missing" for name in progress.required_check_ids if name not in latest]
         rows += ["", "## Reports / claims", ""]
         rows += [f'- {r["kind"]}: {r["path"]} (sha256 {r["sha256"]})' for r in self._reports]
         return rows
+
+
+def _definition(progress, check_id):
+    return next((effective_check(check) for check in progress.config["checks"] if check["id"] == check_id), None)
+
+
+def _lock_path(identity):
+    """The check's process holds this lock, so a later command can tell if it still runs."""
+    return f"checks/{identity}/running.lock"
 
 
 def _run_command(root, run, record, definition, save):
@@ -355,9 +369,10 @@ def _run_command(root, run, record, definition, save):
     try:
         outpath, errpath = [local(run, p) for p in record["output_paths"]]
         outpath.parent.mkdir(parents=True, exist_ok=True)
-        with outpath.open("xb") as out, errpath.open("xb") as err:
+        with (outpath.open("xb") as out, errpath.open("xb") as err,
+              hold_lock(local(run, _lock_path(record["id"])), "The check is already running.") as lock):
             process = subprocess.Popen(definition["argv"], cwd=require_check_directory(root, definition),
-                                       stdout=out, stderr=err, start_new_session=True)
+                                       stdout=out, stderr=err, start_new_session=True, pass_fds=(lock,))
             record["pid"] = process.pid
             save("check-started", record["id"] + ": process " + str(process.pid))
             try:
@@ -376,7 +391,7 @@ def _run_command(root, run, record, definition, save):
     record["finished_at"] = now()
 
 
-def _record_result(root, run, record, definition, read_checked_inputs):
+def _record_result(root, run, record, definition, read_fingerprint):
     for path in record["output_paths"]:
         try:
             record["outputs"].append({"path": path, "sha256": digest(local(run, path).read_bytes())})
@@ -384,7 +399,7 @@ def _record_result(root, run, record, definition, read_checked_inputs):
             record.update(outcome="capture_failed", error=str(error))
     try:
         record["after"] = read_candidate(root)
-        _, fingerprint = read_checked_inputs(record["after"])
+        fingerprint = read_fingerprint(record["after"])
         require_check_directory(root, definition)
         reasons = [reason for holds, reason in (
             (record["outcome"] == "passed", f"The check outcome is {record['outcome']}."),

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -55,6 +56,19 @@ class FactoryRevisionTests(FactoryCase):
                 self.assertEqual(json.loads(result.stdout)["framework_revision"], self.config["framework_ref"])
                 result = subprocess.run([sys.executable, *flags, *plugin], **run)
                 self.assertTrue(result.stderr.startswith("LangSmith tracing failed: Expecting value"), result.stderr)
+
+    def test_a_planted_module_is_refused_before_it_runs(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        package = self.framework / "neumann_factory"
+        for planted in ("role/__init__.py", "role.abi3.so"):
+            with self.subTest(planted=planted):
+                path = package / planted
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("raise SystemExit('A planted module ran.')\n")
+                refused = self.call("roles", expected=2)
+                self.assertIn("would replace the Factory's own modules: " + planted.split("/")[0], refused.stderr)
+            shutil.rmtree(path.parent) if path.parent != package else path.unlink()
+        self.call("roles")
 
     def test_pinned_factory_inputs_use_exact_blob_bytes_and_require_every_source(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
@@ -201,33 +215,16 @@ class FactoryRevisionTests(FactoryCase):
         commit(self.framework)
         current = git(self.framework, "rev-parse", "HEAD")
         git(self.framework, "config", "--local", VERSION_POLICY_KEY, "invalid")
-        launch = self.call("resume")
-        self.assertEqual(launch["framework_revision"], original)
-        self.assertEqual(launch["role_settings"], saved["role_settings"])
-        mismatches = launch["mismatches"]
-        self.assertIn(f"Helper differs from selected Factory revision {original}", mismatches[0])
-        self.assertNotIn("git worktree add", mismatches[0] + (self.directory / "handoff.md").read_text())
-        self.assertIn("git worktree add --detach", self.call("integrate", expected=2).stderr)
-        self.assertIn(original, self.call("complete", expected=2).stderr)
+        inspected = self.call("resume")
+        self.assertEqual(inspected["framework_revision"], original)
+        self.assertEqual(inspected["mismatches"], [])
+        self.assertEqual(inspected["factory_versions"], [original])
         self.assertEqual(self.state(), saved)
-
-        previous = self.area / "factory-at-b"
-        git(self.framework, "worktree", "add", "--detach", previous, original)
-        self.framework = previous
-        self.assertFalse(self.call("resume")["mismatches"])
-        self.assertTrue(self.state()["checks"][-1]["eligible"])
-        self.report()
-        project = self.root / ".agent/project.json"
-        config = json.loads(project.read_bytes())
-        config["framework_ref"] = current
-        config["roles"] = {"builder": {"runtime": "codex", "effort": "low"}}
-        project.write_text(json.dumps(config))
-        commit(self.root)
-        drift = "Project configuration changed."
-        self.assertTrue(any(drift in problem for problem in self.call("resume")["mismatches"]))
-        self.assertIn(drift, self.call("complete", expected=2).stderr)
-        self.assertIn(drift, self.call("integrate", expected=2).stderr)
-        git(self.root, "switch", "--detach", saved["candidate"]["commit"])
+        self.fixture_executable("codex")
+        launch = json.loads(self.dispatch("--role", "builder", expected=0, env=self.worker_env()).stdout)
+        self.assertIn("Builder instructions at B.", (Path(launch["capture_directory"]) / "prompt.md").read_text())
+        self.assertEqual(launch["run"]["factory_versions"], [original, current])
+        self.assertIn(f"Factory versions used: {original}, {current}", (self.directory / "handoff.md").read_text())
 
         state = self.state()
         for field in ("framework_revision", "role_settings", "config", "accepted_input_fingerprint", "inputs"):

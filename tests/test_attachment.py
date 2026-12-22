@@ -114,7 +114,7 @@ class AttachmentTests(FactoryCase):
         self.assertEqual(self.config_path.read_bytes(), raw)
         self.report()
         policy.write_text("Changed.\n")
-        self.assertIn("Project guide inputs differ from the pinned verification inputs.",
+        self.assertIn("Project guides or configuration differ from the pinned verification inputs.",
                       self.call("complete", expected=2).stderr)
 
     def test_attachment_rejects_invalid_documents_checks_and_overrides_before_start(self):

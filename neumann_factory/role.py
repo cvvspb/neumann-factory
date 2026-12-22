@@ -120,11 +120,16 @@ def resolve_for_project(config, path, roles=RUN_ROLES):
     return resolve_roles(config.get("roles", {}), caller, roles)
 
 
-def select_worker(phase, role_settings, requested_role):
-    """Select a named delivery role and use the run's saved settings."""
+def select_worker(phase, role_settings, requested_role, choices):
+    """Select a delivery role. Its settings are the run's own unless this dispatch chooses others."""
     role_name = requested_role or {"building": "builder", "verifying": "verifier"}.get(phase)
     require(role_name in REPORT_ROLES, f"Select a worker role with --role in the {phase} phase.")
-    return role_name, role_settings[role_name]
+    saved = get_requested_settings(role_settings[role_name])
+    if choices:
+        validate_entries({role_name: choices}, "dispatch")
+    if choices.get("runtime", saved["runtime"]) != saved["runtime"]:
+        require({"model", "effort"} <= choices.keys(), "Choosing another runtime also needs --model and --effort.")
+    return role_name, {**saved, **choices}
 
 
 def read_instructions(run, inputs, role):
