@@ -25,7 +25,6 @@ dispatch_id = opening(b"Current invocation ID: ")
 capture = Path(opening(b"Assigned report path: ")).parent
 role = opening(b"Factory role: ")
 builder_id = dispatch_id if role == "builder" else None
-review_id = dispatch_id if role == "verifier" else None
 dispatch, = map(json.loads, (capture / "events.jsonl").read_text().splitlines())
 assert dispatch["event"] == "worker_dispatched" and dispatch["claude_session_id"] == session
 assert dispatch["run_id"] == run_id
@@ -115,25 +114,14 @@ activity("user", {"type": "tool_result", "tool_use_id": "call_fixture",
          tool_use_result={"file": {"content": "PRIVATE_FIXTURE_FILE",
                                     "numLines": 3, "startLine": 2}})
 if role == "builder":
-    report = dict(invocation_id=dispatch_id, summary="PRIVATE_FIXTURE_RESULT", changes=[], checks=[],
-                  requirement_references=["requirements.md"], unresolved_issues=[])
+    report = dict(summary="PRIVATE_FIXTURE_RESULT")
 elif role == "observer":
     report = dict(invocation_id=dispatch_id, observed_discrepancy="PRIVATE_FIXTURE_RESULT",
                   evidence_references=[], suspected_cause="", alternative_explanation="",
                   proposed_bounded_correction="", expected_check="", uncertainty="")
 else:
-    record = json.loads(Path(run_path.decode()).read_bytes())
-    state = record["run"]
-    candidate = state["candidate"]
-    latest = {record["check_id"]: record["id"] for record in record["evidence"]["checks"]}
     report = {
         "verdict": os.environ.get("FACTORY_FIXTURE_VERDICT", "pass"),
-        "review_id": review_id,
-        "candidate_commit": candidate["commit"],
-        "accepted_input_fingerprint": state["accepted_input_fingerprint"],
-        "required_check_ids": state["required_check_ids"],
-        "evidence_ids": [latest[key] for key in state["required_check_ids"] if key in latest],
-        "requirement_references": [state["assignments"][0]["path"]],
         "omissions": [],
         "findings": "PRIVATE_FIXTURE_RESULT",
     }

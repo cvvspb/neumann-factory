@@ -39,8 +39,7 @@ class Producer:
 @dataclass(frozen=True)
 class SessionSummary:
     """What other modules and outside readers can know about the sessions."""
-    generation: int         # changes with each Coordinator takeover
-    invocations: tuple      # identity, settlement or observed state, and next step
+    invocations: tuple      # identity and settlement or observed state
 
     @property
     def unsettled(self):
@@ -115,9 +114,10 @@ class Sessions:
                 f"Active run {self._facts.run_id} records a different Coordinator. "
                 "Inspect with resume, then explicitly take over with resume --takeover.")
 
-    def begin_dispatch(self, role, progress, evidence, checkout, *, fresh, fallback=None):
+    def begin_dispatch(self, role, progress, evidence, checkout, *, fresh, problems, fallback=None):
         """Reserve the role's slot and create its capture directory.
 
+        `problems` are observed differences the worker needs to know about.
         `fallback` is the refused resume that this fresh launch replaces.
         """
         pending = [item["id"] for item in self._invocations if item["role"] == role and not item.get("settlement")]
@@ -144,7 +144,7 @@ class Sessions:
         directory.mkdir()
         (directory / "worker.lock").touch(exist_ok=False)
         self._invocations.append(invocation)
-        return Dispatch(self._directory, self._facts, progress, evidence, invocation)
+        return Dispatch(self._directory, self._facts, progress, evidence, tuple(problems), invocation)
 
     def require_current(self, invocation_id, progress, evidence, checkout):
         """Check that an invocation still owns its role's return slot in the same context."""
@@ -152,7 +152,7 @@ class Sessions:
         require(not invocation.get("settlement") and self._latest(invocation["role"]) is invocation,
                 "Invocation is stale: it no longer owns the worker return slot.")
         require(self._context(invocation["role"], progress, evidence.review_context, checkout) == invocation["context"],
-                "Invocation is stale for the current Coordinator, assignment or verification context.")
+                "Invocation is stale for the current assignment or verification context.")
 
     def accept_capture(self, invocation_id, revalidate) -> Producer:
         """Read a finished capture and check its outcome, currency, identity and report file.
@@ -165,8 +165,10 @@ class Sessions:
         try:
             record, artifact = _read_terminal(self._directory, invocation)
         except PROBLEMS as error:
-            guidance = self.status(invocation_id)["next_action"]
-            raise Refused(f"Invocation {invocation_id} has no trustworthy terminal outcome. {guidance}") from error
+            state = self.status(invocation_id)["outcome"]
+            raise Refused(f"Invocation {invocation_id} has no trustworthy terminal outcome. "
+                          + ("Its worker is still running." if state == "active" else
+                             f"Confirm the worker stopped before dispatch --abandon {invocation_id}.")) from error
         report, data, problem = record.get("report"), None, None
         try:
             problem = _terminal_problem(record)
@@ -210,7 +212,7 @@ class Sessions:
             }
 
     def status(self, invocation_id):
-        """Return the settlement, or observe an unsettled invocation and name the next step."""
+        """Return the settlement, or observe an unsettled invocation."""
         invocation = self._find(invocation_id)
         result = {"invocation_id": invocation_id, "role": invocation["role"]}
         if invocation.get("settlement"):
@@ -222,14 +224,11 @@ class Sessions:
                 with _lease(self._directory, invocation):
                     pass
             except Refused:
-                return {**result, "outcome": "active", "next_action": "Wait for the worker to stop."}
+                return {**result, "outcome": "active"}
             except OSError as lock_error:
                 error = lock_error
-            return {**result, "outcome": "unknown", "capture_problem": str(error),
-                    "next_action": f"Confirm the worker stopped and account for its effects, then run "
-                                   f"`dispatch --abandon {invocation_id}`."}
-        return {**result, "outcome": "terminal", "exit_status": record["exit_status"],
-                "next_action": f"Run `dispatch --recover {invocation_id}`."}
+            return {**result, "outcome": "unknown", "capture_problem": str(error)}
+        return {**result, "outcome": "terminal", "exit_status": record["exit_status"]}
 
     def problem(self, role, progress):
         """Return the latest return problem for a role in the current assignment attempt."""
@@ -244,7 +243,7 @@ class Sessions:
                 if item.get("settlement") and item["settlement"].get("report_id")}
 
     def summary(self) -> SessionSummary:
-        return SessionSummary(len(self._coordinators), tuple(
+        return SessionSummary(tuple(
             {**self.status(item["id"]), "settled": bool(item.get("settlement")),
              "recovered": item.get("recovered", False)} for item in self._invocations))
 
@@ -265,8 +264,7 @@ class Sessions:
                 "original_assignment_sha256": facts.original_assignment["sha256"]}
 
     def _context(self, role, progress, review_context, checkout):
-        context = {"identity": self._identity(progress), "phase": progress.phase,
-                   "coordinator_generation": len(self._coordinators)}
+        context = {"identity": self._identity(progress), "phase": progress.phase}
         if role in REVIEW_ROLES:
             context.update(review_context=review_context, checkout=checkout)
         return context
@@ -328,6 +326,7 @@ class Dispatch:
     _facts: RunFacts
     _progress: Progress
     _evidence: EvidenceSummary
+    _problems: tuple
     _invocation: dict
 
     @property
@@ -337,10 +336,6 @@ class Dispatch:
     @property
     def directory(self):
         return local(self._run, _capture_directory(self._invocation))
-
-    @property
-    def generation(self):
-        return self._invocation["context"]["coordinator_generation"]
 
     def lease(self):
         """Hold the worker lease. A worker that inherits the descriptor keeps it held."""
@@ -368,19 +363,12 @@ class Dispatch:
         ).encode()
         if role_name == "verifier":
             checks = {name: evidence.latest_checks.get(name) for name in facts.required_check_ids}
-            captured = [item for item in checks.values() if item]
-            citations = {"required_check_ids": list(checks), "evidence_ids": [item["id"] for item in captured]}
-            results = {name: item and item["id"] for name, item in checks.items()}
-            outputs = {item["id"]: [str(run / path) for path in item["output_paths"]] for item in captured}
+            results = {name: item and {"id": item["id"], "outcome": item["outcome"],
+                                       "outputs": [str(run / path) for path in item["output_paths"]]}
+                       for name, item in checks.items()}
             context += (
-                f"Current review ID: {dispatch_id}\n"
                 f"Assignment {current['id']}, attempt {current['attempt']}\n"
-                f"Accepted input fingerprint: {self._progress.accepted_input_fingerprint}\n"
-                "Copy these two arrays into the matching fields of report.json. "
-                "The first lists configured check IDs. The second lists the latest captured execution IDs.\n"
-                f"Report check citations: {json.dumps(citations)}\n"
-                f"Current required check results: {json.dumps(results)}\n"
-                f"Check capture paths: {json.dumps(outputs)}\n"
+                f"Latest result of each required check: {json.dumps(results)}\n"
             ).encode()
             context += (b"Follow the recheck scenario procedure.\n" if self._invocation["resume_session"]
                         else b"Follow the initial independent review procedure.\n")
@@ -397,6 +385,9 @@ class Dispatch:
                 context += f"Prior Verifier findings: {run / evidence.last_review_path}\n".encode()
             if self._progress.phase == "verifying":
                 context += b"Preserve the pinned candidate. Use this invocation for investigation.\n"
+            if self._problems:
+                context += ("Known problems in this checkout:\n"
+                            + "".join(f"- {problem}\n" for problem in self._problems)).encode()
         if brief is not None:
             task = brief
             if role_name == "builder":

@@ -69,12 +69,13 @@ _Avoid_: chat, session when referring to the whole delivery effort.
 A brief for the work within a **Run**. The original assignment is the saved agreement for the run, including its outcome and any authoritative requirement references. A later assignment gives revised execution instructions within that agreement.
 
 **Run handoff**:
-The current account of a **Run** for a returning **Coordinator**. It identifies the observed checkout, any pinned **Candidate**, completed work, outstanding checks, delivery constraints and next action.
+The current account of a **Run** for a returning **Coordinator**. It identifies the observed checkout, any pinned **Candidate**, completed work, outstanding checks and delivery constraints.
 
 **Repair cycle**:
 A further attempt within a **Run** to correct a failed or inconclusive result.
-A new run allows ten repair cycles across all assignments. Starting a revised
-**Assignment** at attempt one uses one repair.
+A new run allows ten repair cycles across all assignments, and more only when
+the user approves them. Starting a revised **Assignment** at attempt one uses
+one repair.
 
 ### What counts for completion
 

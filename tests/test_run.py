@@ -35,7 +35,7 @@ class RunLifecycleTests(FactoryCase):
         self.assertEqual(resumed["phase"], "building")
         prior = linked / ".agent/runs" / earlier
         self.assertEqual(read_run(prior)["phase"], "cancelled")
-        self.assertIn("Run cancelled", (prior / "handoff.md").read_text())
+        self.assertIn("Phase: cancelled", (prior / "handoff.md").read_text())
         self.assertEqual(self.invoke("--project", str(self.root), "resume", cwd=nested)["run_id"], self.run_id)
         self.assertEqual(self.state()["phase"], "verifying")
 
@@ -60,7 +60,6 @@ class RunLifecycleTests(FactoryCase):
             self.assertEqual(state["phase"], phase)
             handoff = prior / "handoff.md"
             contents = handoff.read_bytes()
-            self.assertIn(state["next_action"], contents.decode())
             self.assertIn("unrecognized arguments: --run", self.call("resume", "--run", run_id, expected=2).stderr)
             self.assertEqual(handoff.read_bytes(), contents)
             for check in state["checks"]:
@@ -185,8 +184,6 @@ class RunLifecycleTests(FactoryCase):
         state_file = self.directory / "run.json"
         before = state_file.read_bytes()
         initial = Path(started["handoff"]).read_bytes()
-        self.assertIn(b"Run `dispatch`", initial)
-        self.assertIn(b"work produced by the Coordinator", initial)
         resumed = self.call("resume")
         self.assertEqual(resumed["run_id"], started["run_id"])
         self.assertEqual(resumed["phase"], "building")
@@ -207,7 +204,6 @@ class RunLifecycleTests(FactoryCase):
         self.assertNotIn("repair_limit", state)
         self.assertEqual((self.directory / saved["path"]).read_bytes(), assignment)
         self.assertEqual([entry["event"] for entry in state["history"]], ["start"])
-        self.assertEqual(state["next_action"], resumed["next_action"])
         coordinator, = state["coordinators"]
         self.assertEqual(coordinator["observed"]["runtime"], "codex")
         self.assertFalse((self.directory / "artifacts").exists())
@@ -250,7 +246,7 @@ class RunLifecycleTests(FactoryCase):
         self.assignment.unlink()
         self.call("resume", "--takeover")
         self.call("integrate")
-        self.report(requirement_references=[f"{accepted}:{spec.name}#R1"])
+        self.report()
         self.call("complete")
 
     def test_revised_agreement_requires_linked_run_and_fresh_evidence(self):
@@ -268,30 +264,25 @@ class RunLifecycleTests(FactoryCase):
         prior = read_run(old)
         for key in ("assignments", "checks", "inputs", "reports"):
             self.assertEqual(prior[key], before[key])
-        self.report(requirement_references=[state["assignments"][0]["path"]])
+        self.report()
         self.call("complete")
 
     def test_resume_is_read_only_and_reconstructs_after_restart(self):
         self.start()
         state_path = self.directory / "run.json"
-        # A saved instruction is never used to derive current guidance.
-        state_path.write_text(run_record(self.state() | {"next_action": "Dispatch again from stale guidance"}))
         before = (self.directory / "run.json").read_bytes()
         (self.directory / "handoff.md").unlink()
         result = self.call("resume")
         self.assertEqual(before, (self.directory / "run.json").read_bytes())
         text = (self.directory / "handoff.md").read_text()
-        for expected in ("Implement R1", "unit passed", result["next_action"], "requirements.md"):
+        for expected in ("Implement R1", "unit passed", "Missing current Verifier report", "requirements.md"):
             self.assertIn(expected, text)
-        self.assertIn("Obtain a fresh Verifier review", result["next_action"])
-        self.assertNotIn("Dispatch again", text)
         self.assertFalse(result["mismatches"])
         requirements = self.directory / self.state()["assignments"][0]["path"]
         original = requirements.read_bytes()
         requirements.write_text("Changed requirements.")
         drift = self.call("resume")
         self.assertTrue(drift["mismatches"])
-        self.assertIn("Restore protected inputs", drift["next_action"])
         self.assertEqual(before, (self.directory / "run.json").read_bytes())
         old_paths = [x["path"] for x in self.state()["inputs"]]
         self.assertIn("Original assignment altered or missing", self.call("integrate", expected=2).stderr)
@@ -299,7 +290,6 @@ class RunLifecycleTests(FactoryCase):
         restored = self.call("resume")
         self.assertTrue(all((self.directory / p).exists() for p in old_paths))
         self.assertFalse(restored["mismatches"])
-        self.assertIn("Obtain a fresh Verifier review", restored["next_action"])
 
     def test_resume_refuses_run_record_copied_from_another_checkout(self):
         self.start()
@@ -328,14 +318,12 @@ class RunLifecycleTests(FactoryCase):
                 self.assertIsNone(resumed["candidate"])
                 self.assertTrue(resumed["checkout"]["status"])
                 self.assertIn("Original assignment altered or missing: assignments/001.md", resumed["mismatches"])
-                self.assertNotIn("Run `dispatch`", resumed["next_action"])
                 self.assertEqual(self.state(), before)
         self.assertIn("Original assignment altered or missing", self.call("integrate", expected=2).stderr)
         saved.write_bytes(original)
         self.call("resume")
         resumed = self.call("resume")
         self.assertFalse(resumed["mismatches"])
-        self.assertIn("Run `dispatch`", resumed["next_action"])
 
     def test_tampered_original_assignment_metadata_cannot_redefine_the_agreement(self):
         self.create_run()
@@ -391,7 +379,7 @@ class RunLifecycleTests(FactoryCase):
             self.assertIn(self.run_id, error)
         self.assertEqual(handoff.read_bytes(), original_handoff)
         record.write_text(run_record(state))
-        self.assertIn("unfinished", self.call("resume")["next_action"].lower())
+        self.assertTrue(self.call("resume")["unfinished_checks"])
         self.call("cancel")
         self.assertEqual(self.state()["checks"][-1]["outcome"], "interrupted")
 
@@ -444,14 +432,13 @@ class RunLifecycleTests(FactoryCase):
                       "invocations"):
             self.assertEqual(self.state()[field], before[field], field)
         self.assertIn("Cancelled the run.", self.state()["history"][-1]["reason"])
-        self.assert_next_action("Run cancelled", result=cancelled)
         self.call("integrate", expected=2)
         (self.root / "requirements.md").write_text("Changed after cancellation.")
         handoff = self.directory / "handoff.md"
         saved = handoff.read_bytes()
         self.assertIn("No active run", self.call("resume", expected=2).stderr)
         self.assertEqual(handoff.read_bytes(), saved)
-        self.assertIn(cancelled["next_action"], saved.decode())
+        self.assertIn("Phase: cancelled", saved.decode())
 
     def test_delivery_uses_records_without_format_markers(self):
         attached = json.loads((self.root / ".agent/project.json").read_text())

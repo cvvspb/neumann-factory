@@ -163,19 +163,6 @@ class ReviewTests(FactoryCase):
         self.call("report", "verifier", str(earlier_report), "--session-id", first["claude_session_id"], expected=2)
         self.assertEqual(self.call("complete")["verifier_report"], third["report_id"])
 
-    def test_claude_verifier_rejects_old_report_from_the_right_conversation(self):
-        self.start()
-        self.fixture_executable("claude")
-        first = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        previous = (self.directory / self.state()["reports"][-1]["path"]).read_text()
-        replay = json.loads(self.dispatch(env=self.worker_env(FACTORY_FIXTURE_RESULT=previous), expected=2).stdout)
-        self.assertEqual(replay["claude_session_id"], first["claude_session_id"])
-        self.assertIn("review ID does not match", replay["return_problem"])
-        self.call("complete", expected=2)
-        fresh = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
-        self.assertEqual(fresh["claude_session_id"], first["claude_session_id"])
-        self.call("complete")
-
     def test_claude_verifier_missing_conversation_falls_back_and_explicit_role_starts_fresh(self):
         self.start()
         self.fixture_executable("claude")
@@ -224,7 +211,6 @@ class ReviewTests(FactoryCase):
         self.fixture_executable("claude")
         builder = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         self.call("integrate")
-        self.assertIn("different worker session", self.report(session_id=builder["claude_session_id"], expected=2).stderr)
         first = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         observer = json.loads(self.dispatch("--role", "observer", env=self.worker_env(), expected=0).stdout)
         second = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
@@ -321,12 +307,15 @@ class ReviewTests(FactoryCase):
         finally:
             helper.write_bytes(original)
 
-    def test_verifier_dispatch_refuses_report_without_evidence_ids(self):
+    def test_verifier_report_needs_only_a_verdict_and_omissions(self):
         self.start()
         self.fixture_executable("claude")
-        path = self.area / "claude"
-        path.write_text(path.read_text().replace('report.update(json.loads', 'report.pop("evidence_ids")\nreport.update(json.loads'))
-        result = self.dispatch(env=self.worker_env(), expected=2)
-        self.assertIn("Missing/invalid verifier evidence_ids", result.stderr)
-        self.assertEqual(self.state()["reports"], [])
-        self.assertTrue(self.state()["checks"][-1]["eligible"])
+        for report, problem in (({"omissions": []}, "Invalid verifier verdict"),
+                                ({"verdict": "pass"}, "Missing verifier omissions array")):
+            with self.subTest(report=report):
+                env = self.worker_env(FACTORY_FIXTURE_RESULT=json.dumps(report))
+                self.assertIn(problem, self.dispatch(env=env, expected=2).stderr)
+                self.assertEqual(self.state()["reports"], [])
+        env = self.worker_env(FACTORY_FIXTURE_RESULT=json.dumps({"verdict": "pass", "omissions": []}))
+        self.dispatch(env=env, expected=0)
+        self.call("complete")

@@ -112,7 +112,7 @@ class AttachmentTests(FactoryCase):
             output = self.directory / evidence["outputs"][0]["path"]
             self.assertEqual(output.read_text().strip(), str((self.root / cwd).resolve()))
         self.assertEqual(self.config_path.read_bytes(), raw)
-        self.report(requirement_references=["docs/policy.md", "AGENTS.md"])
+        self.report()
         policy.write_text("Changed.\n")
         self.assertIn("Project guide inputs differ from the pinned verification inputs.",
                       self.call("complete", expected=2).stderr)

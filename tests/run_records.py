@@ -47,9 +47,7 @@ def write_run(root, *, project, config, base, candidate, phase="complete", agree
             "review_context": {"candidate": pin, "integration": 1, "accepted_input_fingerprint": fingerprint,
                                "checks": {name: name for name in names}},
             **write(f"{folder}/report.json", json.dumps({
-                "review_id": REVIEW, "verdict": "pass", "candidate_commit": candidate,
-                "accepted_input_fingerprint": fingerprint, "required_check_ids": names, "evidence_ids": names,
-                "requirement_references": ["R1"], "omissions": []})),
+                "verdict": "pass", "omissions": [], "findings": "R1 holds."})),
         }]
         invocations = [{"id": REVIEW, "role": "verifier", "context": {}, "requested": {}, "settlement": {
             "outcome": "registered", "report_id": "review"}}, *invocations]

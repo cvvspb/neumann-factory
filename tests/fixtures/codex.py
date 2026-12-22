@@ -33,21 +33,13 @@ print(json.dumps({"type": "thread.started", "thread_id": session, "model": model
                   "reasoning_effort": os.environ.get("FACTORY_OBSERVED_EFFORT", effort)}), flush=True)
 print(json.dumps({"type": "turn.started"}), flush=True)
 if role == "builder":
-    report = dict(invocation_id=invocation, summary="Builder fixture", changes=[], checks=[],
-                  requirement_references=["requirements.md"], unresolved_issues=[])
+    report = dict(summary="Builder fixture")
 elif role == "observer":
     report = dict(invocation_id=invocation, observed_discrepancy="Observer fixture",
                   evidence_references=[], suspected_cause="", alternative_explanation="",
                   proposed_bounded_correction="", expected_check="", uncertainty="")
 else:
-    record = json.loads(Path(field("Run and evidence: ")).read_bytes())
-    state = record["run"]
-    latest = {check["check_id"]: check["id"] for check in record["evidence"]["checks"]}
-    report = dict(verdict="pass", review_id=invocation, candidate_commit=state["candidate"]["commit"],
-                  accepted_input_fingerprint=state["accepted_input_fingerprint"],
-                  required_check_ids=state["required_check_ids"],
-                  evidence_ids=[latest[key] for key in state["required_check_ids"] if key in latest],
-                  omissions=[], requirement_references=["requirements.md"], findings="Verifier fixture")
+    report = dict(verdict="pass", omissions=[], findings="Verifier fixture")
 report.update(json.loads(os.environ.get("FACTORY_FIXTURE_REPORT_FIELDS", "{}")))
 if not os.environ.get("FACTORY_FIXTURE_MISSING"):
     report_path.write_text(os.environ.get("FACTORY_FIXTURE_RESULT", json.dumps(report)))

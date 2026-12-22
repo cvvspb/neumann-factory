@@ -77,8 +77,8 @@ mandatory, block the dependent step and continue independent work.
 3. Use [worker dispatch](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime)
    to launch the Builder with its saved runtime, settings and pinned opening.
    Each worker writes a report at its invocation's assigned path. Only the
-   Coordinator writes run state. After interruption, run `resume` and resolve
-   mismatches. Use `dispatch --recover ID` for a terminal capture. If the
+   Coordinator writes run state. After interruption, run `resume` and consider
+   any mismatches. Use `dispatch --recover ID` for a terminal capture. If the
    terminal outcome is unavailable, confirm the worker stopped, account for
    its effects and use `dispatch --abandon ID`.
 4. Follow [the Coordinator role](../roles/coordinator.md) for delivery decisions.
@@ -87,19 +87,18 @@ mandatory, block the dependent step and continue independent work.
    needed. `resume` shows the observed checkout separately from the pin.
    Restore changed protected inputs. For an approved revised agreement, cancel
    and start a linked run with a new original assignment. Retain
-   the old evidence and obtain the user's scope decision before replacement
-   work at the repair limit.
+   the old evidence.
 5. After any Builder has stopped and its invocation is settled, use
    `integrate` to pin the clean reviewed commit and capture every configured
    check. Reviewed direct Coordinator work and work with a settled failed
    Builder handoff can both be integrated. When safety and the pin allow,
-   repeat `integrate` to capture only the failed or missing results. Account
+   repeat `integrate` to capture only the failed, missing or altered results. Account
    for stopped check workers and descendants before retrying or cancelling.
-   Dispatch a Verifier after the required checks qualify. The first review
+   Dispatch a Verifier for the pinned candidate. The first review
    derives scenarios independently before inspecting the implementation.
    Continue a usable Verifier conversation for repairs and revised assignments.
-   A fresh Verifier uses the initial review procedure. Each review uses its
-   own ID, current evidence and assigned report path.
+   A fresh Verifier uses the initial review procedure. Each review uses
+   current evidence and its own report path.
    If a Verifier diagnostic reaches a concrete blocker, the Coordinator handles
    the access, environment or project decision it needs. When the prerequisite
    is available, request a new review on the current candidate and evidence.
@@ -107,18 +106,20 @@ mandatory, block the dependent step and continue independent work.
    the existing agreement and integration procedure for any change to
    configured checks.
 6. Use `repair` to release the pin and start another attempt. This also lets
-   the Coordinator recover from checkout drift. Restore unavailable ordinary
+   the Coordinator recover from checkout drift. It and Builder dispatch go
+   ahead and list the known problems. Restore unavailable ordinary
    guides and configured check directories before integrating. Use
-   `repair FILE` to start a materially revised brief within the
+   `repair FILE` to start a revised brief within the
    agreement at attempt one. Each successful command uses one of the run's
-   ten repairs. Stop earlier when progress stalls. An advisory Observer can
-   investigate repeated failures or conflicting evidence using the saved
+   ten repairs. Stop earlier when progress stalls. Only the user can allow more
+   in the same run. Quote their words with `repair --approval TEXT`.
+   An advisory Observer can investigate repeated failures or conflicting evidence using the saved
    settings. Its report grants no approval.
    Continue an available Builder conversation by default after confirming
    its previous turn has ended. Supply the current assignment and repair
    findings alongside the saved original agreement. Have the Builder inspect
    the checkout before editing and return
-   a new report with the current ID. The Coordinator may choose a fresh
+   a new report. The Coordinator may choose a fresh
    Builder with the saved settings. Account for outstanding work before
    replacement, especially after an interruption or uncertain result.
    Integrate the reviewed repair and obtain a new verdict, including for
@@ -152,7 +153,8 @@ mandatory, block the dependent step and continue independent work.
 When resuming, read the pinned Coordinator role and run `resume` in the
 worktree. Read the generated handoff, applicable instructions and canonical
 documents. Use `resume --takeover` when replacing the Coordinator. The helper
-derives guidance from recorded progress and current observations. Investigate
+reports recorded progress and current observations, and you decide what to do
+next. Investigate
 interrupted work before continuing. `run.json` is authoritative, and
 `handoff.md` is a regenerated view. Checks run trusted local commands.
 Ignored output is local and needs explicit backup.

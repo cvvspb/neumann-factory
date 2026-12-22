@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
+from textwrap import dedent
 from unittest.mock import patch
 import uuid
 
@@ -79,7 +81,7 @@ class CoordinatorTests(FactoryCase):
                     self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
                     resumed = self.call("resume")
                     self.assertEqual(resumed["run_id"], self.run_id)
-                    self.assertIn("resume --takeover", resumed["next_action"])
+                    self.assertTrue(any("resume --takeover" in item for item in resumed["constraints"]))
                     self.assertEqual(state_file.read_bytes(), before)
                     self.call("resume", "--takeover")
                     session = self.state()["coordinators"][-1]
@@ -99,7 +101,7 @@ class CoordinatorTests(FactoryCase):
         (self.root / "code.py").write_text("# uncommitted repair\n")
         with patch.dict(os.environ, {"CODEX_THREAD_ID": str(uuid.uuid4())}):
             resumed = self.call("resume")
-            self.assertIn("resume --takeover", resumed["next_action"])
+            self.assertTrue(any("resume --takeover" in item for item in resumed["constraints"]))
             self.assertTrue(resumed["mismatches"])
             self.assertIn("different Coordinator", self.call("repair", expected=2).stderr)
             self.call("resume", "--takeover")
@@ -170,29 +172,42 @@ class CoordinatorTests(FactoryCase):
         self.assertEqual(self.call("complete")["phase"], "complete")
         self.assertEqual(self.state()["role_settings"], selection["role_settings"])
 
-    def test_takeover_keeps_new_review_pending_and_can_settle_stale_capture(self):
-        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    def test_takeover_keeps_a_finished_worker_report_usable(self):
+        first, second = {"CODEX_THREAD_ID": str(uuid.uuid4())}, {"CODEX_THREAD_ID": str(uuid.uuid4())}
         executable = self.fixture_executable("claude")
         self.hold_checkout_lock_on_return(executable)
-        with patch.dict(os.environ, {"CODEX_THREAD_ID": first}):
+        with patch.dict(os.environ, first):
             self.start()
-            earlier = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
             returned = json.loads(self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2).stdout)
         self.wait_for_fixture_lock()
         invocation = returned["dispatch_id"]
-        with patch.dict(os.environ, {"CODEX_THREAD_ID": second}):
+        with patch.dict(os.environ, second):
             handoff = self.call("resume", "--takeover")
             self.assertEqual(handoff["unresolved_invocations"][0]["invocation_id"], invocation)
             self.assertIn("awaiting reconciliation", self.call("complete", expected=2).stderr)
-        with patch.dict(os.environ, {"CODEX_THREAD_ID": first}):
+        with patch.dict(os.environ, first):
             self.assertIn("different Coordinator", self.call("dispatch", "--recover", invocation, expected=2).stderr)
-        with patch.dict(os.environ, {"CODEX_THREAD_ID": second}):
-            failed = self.call("dispatch", "--recover", invocation)
-            self.assertIn("stale", failed["return_problem"])
-            self.assertIsNone(self.state()["review"]["report"])
-            self.assertEqual([r["id"] for r in self.state()["reports"]], [earlier["report_id"]])
-            fresh = json.loads(self.dispatch("--role", "verifier", env=self.worker_env(), expected=0).stdout)
-            saved = self.state()
-            self.assertEqual(self.call("dispatch", "--recover", invocation)["outcome"], "failed")
-            self.assertEqual(self.state(), saved)
-            self.assertEqual(self.call("complete")["verifier_report"], fresh["report_id"])
+        with patch.dict(os.environ, second):
+            recovered = self.call("dispatch", "--recover", invocation)
+            self.assertEqual(recovered["outcome"], "registered")
+            self.assertEqual(self.call("complete")["verifier_report"], recovered["report_id"])
+
+    def test_takeover_during_a_worker_turn_still_registers_its_report(self):
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": str(uuid.uuid4())}):
+            self.start()
+            executable = self.fixture_executable("claude")
+            shebang, fixture = executable.read_text().split("\n", 1)
+            takeover = [sys.executable, str(self.framework / "neumann-factory"), "resume", "--takeover"]
+            executable.write_text(shebang + "\n" + dedent(f"""\
+                import os
+                import subprocess
+                import sys
+                if sys.argv[1] == '-p':
+                    subprocess.run({takeover!r}, check=True, capture_output=True,
+                                   env=os.environ | {{"CODEX_THREAD_ID": {str(uuid.uuid4())!r}}})
+                """) + fixture)
+            returned = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+        state = self.state()
+        self.assertEqual(len(state["coordinators"]), 2)
+        self.assertEqual(state["review"]["report"], returned["report_id"])
+        self.assertEqual(self.call("complete")["phase"], "complete")

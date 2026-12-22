@@ -23,15 +23,14 @@ diagnostics. If the runtime denies required access, report the limitation and
 continue independent work. Report what you observed so the Coordinator can
 capture the required checks separately.
 
-Write one JSON object at the assigned `report.json` path. Copy the current ID
-to `invocation_id`. Include a `summary` and arrays for `changes`, `checks`
-actually executed with their outcomes, `requirement_references` and
-`unresolved_issues`. Give the Coordinator the next useful action in the
-summary or unresolved issues. If you know your native runtime session ID,
-include it as a top-level `session_id` string. Note the runtime and model in
-your summary, using `unknown` for unavailable details. Factory captures the
-runtime session separately and registers this file as a claim. The Coordinator
-captures verification evidence during integration.
+The Factory lists known problems in your opening, such as a missing guide or
+check directory. Consider them before you start.
+
+Write your report at the assigned `report.json` path in whatever form serves the
+Coordinator. Cover what you changed, the checks you actually ran with their
+outcomes, the requirements you worked from and anything unresolved. Factory
+registers this file as a claim. The Coordinator captures verification evidence
+during integration.
 
 When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),
 continue the user's ordinary request within this role's authority. A separate

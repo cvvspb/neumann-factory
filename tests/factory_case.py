@@ -152,23 +152,6 @@ class FactoryCase(unittest.TestCase):
         self.create_run(*extra)
         self.call("integrate")
 
-    def assert_next_action(self, expected, *, result=None):
-        record = self.directory / "run.json"
-        before = record.read_bytes()
-        saved = self.state()["next_action"]
-        self.assertIn(expected, saved)
-        if result is not None:
-            self.assertEqual(result["next_action"], saved)
-        handoff = self.directory / "handoff.md"
-        self.assertIn("\n" + saved + "\n", handoff.read_text())
-        if self.state()["phase"] in {"complete", "cancelled"}:
-            self.assertIn("No active run", self.call("resume", expected=2).stderr)
-        else:
-            self.assertEqual(self.call("resume")["next_action"], saved)
-        self.assertIn("\n" + saved + "\n", handoff.read_text())
-        self.assertEqual(record.read_bytes(), before)
-        return saved
-
     def report(self, *, expected=0, **overrides):
         self.fixture_executable("claude")
         process = self.dispatch("--role", "verifier", expected=expected,

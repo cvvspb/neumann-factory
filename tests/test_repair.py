@@ -23,8 +23,6 @@ class RepairTests(FactoryCase):
                 resumed = self.call("resume")
                 missing = "Missing configured project guide: readme.md"
                 self.assertIn(missing, resumed["mismatches"])
-                self.assertIn("repair", resumed["next_action"])
-                self.assertIn("repair FILE", resumed["next_action"])
                 self.assertIn(missing, self.call("integrate", expected=2).stderr)
                 agreement = self.directory / pinned["assignments"][0]["path"]
                 accepted = agreement.read_bytes()
@@ -40,8 +38,8 @@ class RepairTests(FactoryCase):
                 self.assertIsNone(building["review"]["report"])
                 self.assertFalse(building["checks"][-1]["eligible"])
                 self.assertEqual(building["inputs"], pinned["inputs"])
-                self.assert_next_action("Restore regular files at the configured project guide paths",
-                                        result=recovered)
+                self.assertIn(missing, recovered["known_problems"])
+                self.assertIn(missing, recovered["constraints"])
 
                 commit(self.root)
                 self.assertIn(missing, self.call("integrate", expected=2).stderr)
@@ -55,7 +53,6 @@ class RepairTests(FactoryCase):
                 integrated = self.call("integrate")
                 self.assertEqual(integrated["phase"], "verifying")
                 self.assertEqual(self.state()["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
-                self.assert_next_action("Obtain a fresh Verifier review", result=integrated)
 
     def test_unavailable_guide_allows_bounded_recovery_with_protected_inputs_intact(self):
         guide = self.root / "guide.md"
@@ -81,15 +78,8 @@ class RepairTests(FactoryCase):
                 problem = "Unavailable configured project guide: guide.md"
                 resumed = self.call("resume")
                 self.assertTrue(any(message.startswith(problem) for message in resumed["mismatches"]))
-                self.assertIn("repair", resumed["next_action"])
-                self.assertIn("repair FILE", resumed["next_action"])
                 self.assertIn(problem, self.call("integrate", expected=2).stderr)
 
-                evidence = self.directory / pinned["checks"][-1]["outputs"][0]["path"]
-                original = evidence.read_bytes()
-                evidence.write_bytes(b"altered")
-                self.assertIn("Check output altered", self.call(*recovery, expected=2).stderr)
-                evidence.write_bytes(original)
                 saved_assignment = self.directory / pinned["assignments"][0]["path"]
                 original = saved_assignment.read_bytes()
                 saved_assignment.write_bytes(b"altered")
@@ -97,7 +87,11 @@ class RepairTests(FactoryCase):
                 saved_assignment.write_bytes(original)
                 self.assertEqual(self.state(), pinned)
 
-                self.call(*recovery)
+                evidence = self.directory / pinned["checks"][-1]["outputs"][0]["path"]
+                evidence.write_bytes(b"altered")
+                known = self.call(*recovery)["known_problems"]
+                self.assertTrue(any(message.startswith(problem) for message in known))
+                self.assertIn("Check output altered or missing: " + pinned["checks"][-1]["outputs"][0]["path"], known)
                 recovered = self.state()
                 self.assertEqual(recovered["phase"], "building")
                 self.assertIsNone(recovered["candidate"])
@@ -134,7 +128,6 @@ class RepairTests(FactoryCase):
         resumed = self.call("resume")
         self.assertEqual(resumed["checkout"], pinned["candidate"])
         self.assertTrue(any(message.startswith(problem) for message in resumed["mismatches"]))
-        self.assertIn("`repair`", resumed["next_action"])
         self.assertEqual(self.state(), pinned)
         self.assertIn(problem, self.call("complete", expected=2).stderr)
         repaired = self.call("repair")
@@ -143,7 +136,7 @@ class RepairTests(FactoryCase):
         self.assertEqual(self.state()["reports"], pinned["reports"])
         self.assertIsNone(self.state()["review"]["report"])
         self.assertFalse(any(c["eligible"] for c in self.state()["checks"]))
-        self.assertIn("original configured check paths", repaired["next_action"])
+        self.assertTrue(any(message.startswith(problem) for message in repaired["constraints"]))
 
         before = (self.directory / "run.json").read_bytes()
         self.assertIn(problem, self.call("integrate", expected=2).stderr)
@@ -175,18 +168,12 @@ class RepairTests(FactoryCase):
         self.config_path.write_text(original)
         commit(self.root)
         self.start()
-        self.assertIn("`repair FILE`", self.report(verdict="fail")["next_action"])
+        self.report(verdict="fail")
         pinned = self.state()
         source.unlink()
         cwd.rmdir()
 
-        resumed = self.call("resume")
-        guidance = resumed["next_action"]
-        self.assertIn("Restore the pinned candidate", guidance)
-        self.assertIn(guidance, Path(resumed["handoff"]).read_text())
-        self.assertIn("`repair FILE`", guidance)
-        self.assertIn("`repair`", guidance)
-        self.assignment.write_text("Restore src as part of a materially revised assignment.")
+        self.assignment.write_text("Restore src as part of a revised assignment.")
         recovery = ("repair", str(self.assignment))
         self.config["checks"][0]["cwd"] = "different-missing-directory"
         self.config_path.write_text(json.dumps(self.config))
@@ -202,7 +189,13 @@ class RepairTests(FactoryCase):
         self.assertEqual(state["reports"], pinned["reports"])
         self.assertEqual(state["run_repairs"], 1)
         self.assertEqual(state["assignments"][-1]["attempt"], 1)
-        self.assertIn("original configured check paths", revised["next_action"])
+        self.assertTrue(any("Unavailable check working directory" in item for item in revised["constraints"]))
+        self.fixture_executable("codex")
+        self.fixture_executable("claude")
+        builder = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+        problem, = builder["known_problems"]
+        self.assertIn("Unavailable check working directory", problem)
+        self.assertIn(problem, (Path(builder["capture_directory"]) / "prompt.md").read_text())
 
     def test_check_cwd_replaced_before_spawn_finishes_as_unavailable(self):
         from neumann_factory.project import read_candidate
@@ -250,8 +243,7 @@ class RepairTests(FactoryCase):
         self.assertIsNone(self.state()["candidate"])
         self.assertFalse(self.state()["checks"][0]["eligible"])
         candidate = self.call("integrate")
-        self.assertNotEqual(candidate["candidate_commit"], before["candidate"]["commit"])
-        self.assertIn("candidate is stale", self.report(candidate_commit=stale, expected=2).stderr)
+        self.assertNotEqual(candidate["candidate_commit"], stale)
         self.report()
         self.call("complete")
 
@@ -290,9 +282,7 @@ class RepairTests(FactoryCase):
                 self.assertEqual(self.state(), before)
         original.write_bytes(agreement)
         self.call("integrate")
-        self.assertIn("Verifier must reference authoritative requirements",
-                      self.report(requirement_references=[" "], expected=2).stderr)
-        result = self.report(requirement_references=["assignments/001.md"])
+        result = self.report()
         original.unlink()
         self.assertIn("Original assignment altered or missing", self.call("complete", expected=2).stderr)
         original.write_bytes(agreement)
@@ -300,17 +290,13 @@ class RepairTests(FactoryCase):
 
     def test_repair_allowance_spans_assignments_and_final_attempt_can_complete(self):
         self.create_run()
-        initial = self.state()
-        self.assertIn("Repair requires verification", self.call("repair", expected=2).stderr)
-        self.assertEqual(initial, self.state())
         self.call("integrate")
         for used in range(1, 4):
-            repaired = self.call("repair")
-            self.assertIn("Run `dispatch`", repaired["next_action"])
+            self.call("repair")
             state = self.state()
             assignment, = state["assignments"]
             self.assertEqual((state["run_repairs"], assignment["id"], assignment["attempt"]), (used, 1, used + 1))
-            self.assertIn("Obtain a fresh Verifier review", self.call("integrate")["next_action"])
+            self.call("integrate")
         self.report()
         previous = self.state()
         stale_evidence = previous["checks"][-1]["id"]
@@ -321,10 +307,8 @@ class RepairTests(FactoryCase):
         revise = ("repair", str(self.assignment))
         self.assignment.unlink()
         self.assertIn("Expected a readable assignment file", self.call(*revise, expected=2).stderr)
-        self.assignment.write_text("  " + original_brief)
-        self.assertIn("materially differ", self.call(*revise, expected=2).stderr)
         self.assertEqual(self.state(), previous)
-        self.assignment.write_text("Materially revised assignment for same requirement.")
+        self.assignment.write_text(original_brief)
         revised = self.call(*revise)
         self.assertIsNone(revised["candidate"])
         state = self.state()
@@ -338,17 +322,8 @@ class RepairTests(FactoryCase):
         self.assertTrue(all(not entry["eligible"] and entry["invalidated_reason"] for entry in state["checks"]))
         self.assertIn(stale_evidence, handoff.read_text())
         self.assertIn(previous["reports"][-1]["path"], handoff.read_text())
-        self.assignment.write_text(original_brief)
-        self.assertIn("materially differ", self.call(*revise, expected=2).stderr)
-        self.assertEqual(self.state(), state)
         self.call("integrate")
-        integrated = self.state()
         prior = previous["reports"][-1]
-        review_id = prior["invocation_id"]
-        self.assertIn("review ID does not match", self.report(review_id=review_id, expected=2,
-        ).stderr)
-        self.assertIn("latest result", self.report(evidence_ids=[stale_evidence], expected=2).stderr)
-        self.assertEqual(self.state()["checks"], integrated["checks"])
         fresh = self.report()
         self.assertNotEqual(fresh["report_id"], prior["id"])
         self.assertEqual(self.state()["review"]["report"], fresh["report_id"])
@@ -361,8 +336,8 @@ class RepairTests(FactoryCase):
         final_attempt = self.state()
         self.assertEqual(final_attempt["assignments"][-1]["attempt"], 7)
         self.assertIn("Repairs used: 10/10", handoff.read_text())
-        self.assignment.write_text("Another materially revised assignment for the same requirement.")
-        limit = "Seek a human scope decision before replacement work."
+        self.assignment.write_text("Another revised assignment for the same requirement.")
+        limit = "Only the user can allow more."
         for command in (("repair",), revise):
             self.assertIn(limit, self.call(*command, expected=2).stderr)
             self.assertEqual(self.state(), final_attempt)
@@ -380,12 +355,8 @@ class RepairTests(FactoryCase):
         source = self.root / "code.py"
         pinned_source = source.read_bytes()
         source.write_text("# Drift on the final attempt.\n")
-        drift = self.call("resume")["next_action"]
-        self.assertIn("Restore the pinned candidate", drift)
-        self.assertIn(limit, drift)
-        self.assertNotIn("`repair FILE`", drift)
-        self.assertNotIn("`repair`", drift)
-        self.assertIn(drift, handoff.read_text())
+        self.assertTrue(any(limit in item for item in self.call("resume")["constraints"]))
+        self.assertIn(limit, handoff.read_text())
         self.assertEqual(self.state(), pinned)
         source.write_bytes(pinned_source)
         self.report()
@@ -404,6 +375,27 @@ class RepairTests(FactoryCase):
         self.assertEqual(self.call("cancel", "Exhausted repair allowance")["phase"], "cancelled")
         self.assertEqual(self.state()["run_repairs"], 10)
         self.assertEqual(self.state()["assignments"], before["assignments"])
+
+    def test_quoted_user_approval_allows_more_repairs_in_the_same_run(self):
+        words = "Yes, carry on with this run."
+        self.create_run()
+        self.assertIn("still has repairs left", self.call("repair", "--approval", words, expected=2).stderr)
+        for _ in range(10):
+            self.call("repair")
+        stopped = self.state()
+        self.assertIn("Quote the user's words", self.call("repair", "--approval", " ", expected=2).stderr)
+        self.assertEqual(self.state(), stopped)
+        allowed = self.call("repair", "--approval", words)
+        self.assertEqual(allowed["repairs"], {"used": 11, "allowed": 20, "approvals": [words]})
+        handoff = Path(allowed["handoff"]).read_text()
+        self.assertIn("Repairs used: 11/20", handoff)
+        self.assertIn("More repairs approved: " + words, handoff)
+        for _ in range(9):
+            self.call("repair")
+        self.assertIn("used all 20 repairs", self.call("repair", expected=2).stderr)
+        self.call("integrate")
+        self.report()
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_repair_from_failed_builder_clears_the_attempt_constraint(self):
         self.project_roles({"builder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}})

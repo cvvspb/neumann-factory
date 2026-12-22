@@ -246,28 +246,17 @@ class RoleSettingsTests(FactoryCase):
                 self.assertIn("invalid choice", self.dispatch("--role", role, expected=2).stderr)
                 self.assertEqual(self.call("roles", role)["role_settings"][role]["effort"], "low")
         self.assertEqual(self.state(), state)
-        for role in STANDALONE_ROLES:
-            refused = self.call("roles", role, "--run", self.run_id, expected=2)
-            self.assertIn("unrecognized arguments: --run", refused.stderr)
         resumed = self.call("resume")
         self.assertEqual(resumed["role_settings"], selection["role_settings"])
         self.assertFalse(resumed["mismatches"])
         self.assertEqual(self.state(), state)
 
-    def test_roles_lookup_rejects_obsolete_invalid_and_conflicting_inputs(self):
+    def test_roles_lookup_rejects_invalid_inputs(self):
         self.start()
         state = self.state()
         handoff = self.directory / "handoff.md"
         handoff.write_text("Unchanged by lookup")
-        cli = [sys.executable, str(self.framework / "neumann-factory")]
-        self.assertNotIn("role-settings", subprocess.check_output([*cli, "--help"], text=True))
-        lookup = subprocess.check_output([*cli, "roles", "--help"], text=True)
-        self.assertNotIn("--role", lookup)
-        self.assertNotIn("--run", lookup)
-        for args in (("role-settings",), ("roles", "--role", "builder"), ("roles", "unknown"),
-                     ("roles", "builder", "verifier"), ("roles", "--run", self.run_id),
-                     ("roles", "verifier", "--run", self.run_id),
-                     ("roles", "verifier", "--run", self.run_id, "--overrides", "choices.json")):
+        for args in (("roles", "unknown"), ("roles", "builder", "verifier")):
             with self.subTest(args=args):
                 self.assertIn("usage:", self.call(*args, expected=2).stderr)
         self.assertEqual(self.state(), state)
@@ -367,7 +356,10 @@ class RoleSettingsTests(FactoryCase):
         candidate_drift = "Pinned candidate HEAD or working-tree contents changed."
         self.assertEqual(self.call("resume")["mismatches"], [candidate_drift])
         self.assertIn(candidate_drift, self.call("integrate", expected=2).stderr)
-        self.assertIn(candidate_drift, self.dispatch("--role", "builder", expected=2).stderr)
+        self.assertIn(candidate_drift, self.dispatch("--role", "verifier", expected=2).stderr)
+        self.fixture_executable("claude")
+        investigated = json.loads(self.dispatch("--role", "builder", expected=0, env=self.worker_env()).stdout)
+        self.assertEqual(investigated["known_problems"], [candidate_drift])
 
         valid_config = self.config_path.read_bytes()
         changed = json.loads(valid_config)

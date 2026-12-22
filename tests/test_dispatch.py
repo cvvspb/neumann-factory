@@ -94,16 +94,9 @@ class DispatchTests(FactoryCase):
                 opening = (Path(fallback["capture_directory"]) / "prompt.md").read_text()
                 self.assertIn("initial independent review", opening)
                 self.assertIn(fallback["dispatch_id"], opening)
-                citations = json.loads(next(
-                    line.removeprefix("Report check citations: ")
-                    for line in opening.splitlines() if line.startswith("Report check citations: ")
-                ))
-                checks = self.state()["checks"]
-                self.assertEqual(citations, {
-                    "required_check_ids": ["unit"],
-                    "evidence_ids": [checks[-1]["id"]],
-                })
-                self.assertNotIn(checks[0]["id"], citations["evidence_ids"])
+                first_check, latest = (check["id"] for check in self.state()["checks"])
+                self.assertIn(latest, opening)
+                self.assertNotIn(first_check, opening)
                 observer = json.loads(self.dispatch("--role", "observer", env=self.worker_env(), expected=0).stdout)
                 self.assertNotEqual(observer["session_id"], fallback["session_id"])
                 state = self.state()
@@ -125,7 +118,7 @@ class DispatchTests(FactoryCase):
         executable = self.fixture_executable("codex")
         self.hold_checkout_lock_on_return(executable)
         for report_env, outcome in (({}, "registered"), ({"FACTORY_FIXTURE_EXIT": "17"}, "failed"),
-                                    ({"FACTORY_FIXTURE_RESULT": "{invalid"}, "failed"),
+                                    ({"FACTORY_FIXTURE_RESULT": "Plain text."}, "registered"),
                                     ({"FACTORY_FIXTURE_MISSING": "1"}, "failed")):
             with self.subTest(report_env=report_env):
                 self.create_run()
@@ -256,38 +249,18 @@ class DispatchTests(FactoryCase):
         self.assertEqual(replacement["reports"], [])
         self.assertEqual(len(replacement["coordinators"]), 1)
 
-    def test_dispatch_refuses_removed_inputs_before_launch(self):
-        chat = "00000000-0000-4000-8000-000000000001"
-        env = {"PATH": str(self.area) + os.pathsep + os.environ["PATH"], "CODEX_THREAD_ID": chat}
-        claude = self.area / "claude"
-        marker = self.area / "called"
-        claude.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
-        claude.chmod(0o700)
-        with patch.dict(os.environ, env):
-            self.start()
-            state_file = self.directory / "run.json"
-            before = state_file.read_bytes()
-            settings = self.state()["role_settings"]["verifier"]
-            for flag, value in (("--model", settings["model"]), ("--effort", settings["effort"]),
-                                ("--model", "claude-sonnet-5"), ("--effort", "low"),
-                                ("--coordinator-chat-id", chat), ("--tools", "Read"),
-                                ("--allowed-tools", "Read")):
-                with self.subTest(flag=flag, value=value):
-                    refused = self.dispatch(flag, value, expected=2)
-                    self.assertIn("unrecognized arguments: " + flag, refused.stderr)
-                    self.assertEqual(refused.stdout, "")
-            obsolete = self.call("launch", expected=2)
-            self.assertIn("invalid choice: 'launch'", obsolete.stderr)
-            worker = self.dispatch("--role", "worker", expected=2)
-            self.assertIn("invalid choice: 'worker'", worker.stderr)
-            for args in (("--role", "coordinator"), ("--role", "designer"), ("--recover", chat, "--role", "builder"),
-                         ("--abandon", chat, "--brief", str(self.assignment)), ("--recover", chat, "--abandon", chat)):
+    def test_dispatch_refuses_conflicting_inputs_before_launch(self):
+        self.start()
+        before = (self.directory / "run.json").read_bytes()
+        invocation = "00000000-0000-4000-8000-000000000001"
+        for args in (("--role", "worker"), ("--role", "coordinator"), ("--role", "designer"),
+                     ("--recover", invocation, "--role", "builder"),
+                     ("--abandon", invocation, "--brief", str(self.assignment)),
+                     ("--recover", invocation, "--abandon", invocation)):
+            with self.subTest(args=args):
                 self.dispatch(*args, expected=2)
-            self.call("integrate", "--report", str(self.assignment), expected=2)
-            self.call("report", "builder", str(self.assignment), expected=2)
-            self.assertEqual(state_file.read_bytes(), before)
-            self.assertFalse(marker.exists())
-            self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
+        self.assertEqual((self.directory / "run.json").read_bytes(), before)
+        self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
 
     def test_dispatch_requires_intact_agreement_snapshots_and_allows_recovery(self):
         self.create_run()
@@ -342,8 +315,7 @@ class DispatchTests(FactoryCase):
                  for role in ("builder", "designer", "observer", "coordinator")}
         started = self.create_run(*self.start_settings(roles))
         handoff = Path(started["handoff"]).read_text()
-        self.assertIn("Run `dispatch`", handoff)
-        self.assertIn("integrate", handoff)
+        self.assertIn("Phase: building", handoff)
         self.fixture_executable("claude")
         # Launch from just the CLI and package, without a Factory checkout or live roles.
         helper = self.copy_helper(self.area / "standalone")

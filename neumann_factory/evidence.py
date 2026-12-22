@@ -6,8 +6,7 @@ import re
 import subprocess
 import uuid
 
-from .common import (Refused, digest, intact, local, now, read_intact, require, require_record,
-                     session_identity, stop_group)
+from .common import Refused, digest, intact, local, now, read_intact, require, require_record, stop_group
 from .project import effective_check, read_candidate, require_check_directory
 
 OUTPUT_NAMES = ("stdout", "stderr")
@@ -26,11 +25,10 @@ class EvidenceSummary:
     """What other modules and outside readers can know about the evidence."""
     unfinished: tuple       # running checks with their process details
     outstanding: tuple      # required check IDs that cannot support completion
-    latest_checks: dict     # execution ID and output paths by check ID
+    latest_checks: dict     # execution ID, outcome and output paths by check ID
     review_context: dict    # what a review of the current candidate covers
     review_report: str | None
     last_review_path: str | None
-    builder_returned: bool  # an intact Builder report covers the current attempt
     reports: tuple          # registered claims with their invocation and artifact
     relied_on: tuple        # files behind the current review and required results
     lines: tuple            # handoff lines
@@ -166,11 +164,11 @@ class Evidence:
         if self._review["pending"] == invocation_id:
             self._review["pending"] = None
 
-    def accept_return(self, producer, progress):
+    def accept_return(self, producer):
         """Register a worker's report by path and hash, or say why it cannot count."""
         try:
             require(not producer.problem, producer.problem)
-            self._validate_return(producer, progress)
+            _validate_return(producer)
         except PROBLEMS as error:
             self.end_review(producer.invocation_id)
             return ReturnOutcome(problem=str(error))
@@ -186,15 +184,26 @@ class Evidence:
             self._review.update(pending=None, report=identity)
         return ReturnOutcome(report_id=identity)
 
-    def integrity_problems(self) -> list[str]:
-        """Inspect every eligible check output, then the current review if present."""
-        problems = ["Check output altered or missing: " + output["path"]
-                    for check in self._checks if check["eligible"]
-                    for output in check["outputs"] if not intact(self._directory, output)]
+    def altered_outputs(self) -> list[str]:
+        """Name every altered output of a check that could still count."""
+        return [problem for check in self._checks if check["eligible"] for problem in self._output_problems(check)]
+
+    def withdraw_altered_checks(self) -> list[str]:
+        """Stop counting checks with altered outputs, so that integration runs them again."""
+        withdrawn = []
+        for check in self._checks:
+            problems = self._output_problems(check) if check["eligible"] else []
+            if problems:
+                check.update(eligible=False, invalidated_reason=" ".join(problems))
+                self._review["report"] = None
+                withdrawn.append(check["id"])
+        return withdrawn
+
+    def report_problems(self) -> list[str]:
+        """Say whether the current review was altered."""
         report = self._current_report()
-        if report and not intact(self._directory, report):
-            problems.append("Verifier report altered or missing: " + report["path"])
-        return problems
+        return (["Verifier report altered or missing: " + report["path"]]
+                if report and not intact(self._directory, report) else [])
 
     def completion_problems(self, progress) -> list[str]:
         """Explain why the current review cannot complete the run. Empty means it can."""
@@ -220,15 +229,19 @@ class Evidence:
             unfinished=tuple({key: item.get(key) for key in ("id", "check_id", "pid", "started_at", "output_paths")}
                              for item in self._checks if item["outcome"] == "running"),
             outstanding=tuple(self._outstanding(progress)),
-            latest_checks={name: {"id": item["id"], "output_paths": item.get("output_paths", [])}
+            latest_checks={name: {"id": item["id"], "outcome": item["outcome"],
+                                  "output_paths": item.get("output_paths", [])}
                            for name, item in latest.items()},
             review_context=self._review_context(progress),
             review_report=self._review["report"],
             last_review_path=reviews[-1]["path"] if reviews else None,
-            builder_returned=self._builder_returned(progress),
             reports=tuple({key: item[key] for key in ("id", "kind", "path", "sha256", "invocation_id")}
                           for item in self._reports),
             relied_on=tuple(relied_on), lines=tuple(self._describe()))
+
+    def _output_problems(self, check):
+        return ["Check output altered or missing: " + output["path"]
+                for output in check["outputs"] if not intact(self._directory, output)]
 
     def _definition(self, check_id):
         return next((effective_check(check) for check in self._facts.config["checks"]
@@ -246,35 +259,6 @@ class Evidence:
     def _current_report(self):
         return next((item for item in self._reports if item["id"] == self._review["report"]), None)
 
-    def _validate_return(self, producer, progress):
-        """Parse a role claim and bind it to this invocation."""
-        kind = producer.role
-        report = json.loads(producer.data, object_pairs_hook=_unique_report_fields)
-        require(isinstance(report, dict), "Worker report must be a JSON object.")
-        if kind == "verifier":
-            require(progress.phase == "verifying", "Record Verifier reports during verification.")
-            _validate_verifier_report(report)
-            require(report["review_id"] == producer.invocation_id, "Verifier review ID does not match its invocation.")
-            self._validate_review_evidence(report, progress)
-        else:
-            require(report.get("invocation_id") == producer.invocation_id, "Report invocation ID does not match its worker.")
-            if kind == "builder":
-                require(isinstance(report.get("summary"), str) and report["summary"].strip(),
-                        "Builder report needs a summary.")
-                require(all(isinstance(report.get(key), list) for key in
-                            ("changes", "checks", "requirement_references", "unresolved_issues")),
-                        "Builder report needs changes, checks, requirement references and unresolved issues arrays.")
-            else:
-                require(isinstance(report.get("evidence_references"), list)
-                        and all(isinstance(report.get(key), str) for key in
-                                ("observed_discrepancy", "suspected_cause", "alternative_explanation",
-                                 "proposed_bounded_correction", "expected_check", "uncertainty")),
-                        "Observer report needs evidence references and diagnostic findings.")
-        for claimed in (report.get("session_id"), report.get("session", {}).get("session_id")):
-            require(claimed in (None, "unknown") or
-                    (isinstance(claimed, str) and session_identity(claimed) == session_identity(producer.session_id)),
-                    "Report claims a different worker session.")
-
     def _covers_attempt(self, report, progress):
         return (report["assignment_id"], report["attempt"]) == (progress.assignment["id"],
                                                                 progress.assignment["attempt"])
@@ -288,10 +272,6 @@ class Evidence:
         data = read_intact(self._directory, manifest) if manifest["path"] == path else None
         return (data is not None and bool(outputs) and json.loads(data).get("capture_outputs") == outputs
                 and all(intact(self._directory, item) for item in outputs))
-
-    def _builder_returned(self, progress):
-        return any(report["kind"] == "builder" and self._covers_attempt(report, progress)
-                   and intact(self._directory, report) and self._capture_intact(report) for report in self._reports)
 
     def _matches_candidate(self, record, progress):
         definition = self._definition(record["check_id"])
@@ -336,25 +316,13 @@ class Evidence:
         require(data is not None, "Verifier report hash mismatch.")
         report = json.loads(data, object_pairs_hook=_unique_report_fields)
         _validate_verifier_report(report)
-        require(report["review_id"] == metadata["invocation_id"],
-                "Verifier review ID does not match the recorded producer.")
         require(report["verdict"] == "pass", "Verifier is " + report["verdict"] + ", not pass.")
         require(not any(o["blocking"] for o in report["omissions"]), "Verifier lists an acceptance-blocking omission.")
-        self._validate_review_evidence(report, progress)
-
-    def _validate_review_evidence(self, report, progress):
-        require(report["candidate_commit"] == progress.candidate["commit"], "Verifier candidate is stale.")
-        require(report["accepted_input_fingerprint"] == progress.accepted_input_fingerprint,
-                "Verifier inputs are stale.")
-        required = set(self._facts.required_check_ids)
-        require(set(report["required_check_ids"]) == required, "Verifier required-check set differs.")
-        latest = {name: check for name, check in self._latest_checks().items() if name in required}
-        require(set(latest) == required, "Missing required checks: " + ", ".join(sorted(required - set(latest))))
-        require(set(report["evidence_ids"]) == {c["id"] for c in latest.values()},
-                "Verifier evidence must identify the latest result for every required check.")
-        if report["verdict"] == "pass":
-            for record in latest.values():
-                self._validate_required_result(record, progress)
+        latest = self._latest_checks()
+        missing = [name for name in self._facts.required_check_ids if name not in latest]
+        require(not missing, "Missing required checks: " + ", ".join(missing))
+        for name in self._facts.required_check_ids:
+            self._validate_required_result(latest[name], progress)
 
     def _describe(self):
         """Render check outcomes and separate agent claims for the recovery handoff."""
@@ -425,22 +393,26 @@ def _unique_report_fields(pairs):
     return report
 
 
+def _validate_return(producer):
+    """Read what the Factory uses from a report. The Coordinator reads a Builder report as written."""
+    if producer.role == "builder":
+        return
+    report = json.loads(producer.data, object_pairs_hook=_unique_report_fields)
+    require(isinstance(report, dict), "Worker report must be a JSON object.")
+    if producer.role == "verifier":
+        _validate_verifier_report(report)
+    else:
+        require(report.get("invocation_id") == producer.invocation_id, "Report invocation ID does not match its worker.")
+        require(isinstance(report.get("evidence_references"), list)
+                and all(isinstance(report.get(key), str) for key in
+                        ("observed_discrepancy", "suspected_cause", "alternative_explanation",
+                         "proposed_bounded_correction", "expected_check", "uncertainty")),
+                "Observer report needs evidence references and diagnostic findings.")
+
+
 def _validate_verifier_report(report):
     require(isinstance(report, dict), "Verifier report must be an object.")
     require(report.get("verdict") in {"pass", "fail", "inconclusive"}, "Invalid verifier verdict.")
-    review_id = report.get("review_id")
-    require(isinstance(review_id, str) and re.fullmatch(
-        r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", review_id),
-        "Missing/invalid Verifier review ID.")
-    for name in ("candidate_commit", "accepted_input_fingerprint"):
-        require(isinstance(report.get(name), str) and re.fullmatch(r"[0-9a-f]{40,64}", report[name]),
-                "Missing/invalid verifier " + name)
-    for name in ("required_check_ids", "evidence_ids", "requirement_references"):
-        value = report.get(name)
-        require(isinstance(value, list) and all(isinstance(x, str) and x for x in value)
-                and len(value) == len(set(value)), "Missing/invalid verifier " + name)
-    require(report["requirement_references"] and all(ref.strip() for ref in report["requirement_references"]),
-            "Verifier must reference authoritative requirements.")
     require(isinstance(report.get("omissions"), list), "Missing verifier omissions array.")
     for omission in report["omissions"]:
         require(isinstance(omission, dict) and isinstance(omission.get("description"), str)

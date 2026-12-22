@@ -46,11 +46,33 @@ class EvidenceTests(FactoryCase):
         output = self.directory / before["checks"][0]["outputs"][0]["path"]
         original_output = output.read_bytes()
         output.write_text("Altered evidence.")
-        self.assertIn("Check output altered or missing", self.call("integrate", expected=2).stderr)
+        problem = "Check output altered or missing: " + before["checks"][0]["outputs"][0]["path"]
+        self.assertIn(problem, self.call("resume")["mismatches"])
+        self.assertIn(problem, self.report(expected=2).stderr)
         self.assertEqual(self.state(), before)
         output.write_bytes(original_output)
         self.assertEqual(self.call("integrate")["checks"], [])
         self.assertEqual(self.state(), before)
+
+    def test_integrate_reruns_a_check_with_altered_output(self):
+        self.add_second_check()
+        self.start()
+        self.report()
+        altered, sibling = self.state()["checks"]
+        output = self.directory / altered["outputs"][0]["path"]
+        output.write_text("Altered evidence.")
+        self.assertIn("Check output altered", self.call("complete", expected=2).stderr)
+        rerun, = self.call("integrate")["checks"]
+        self.assertEqual(rerun["check_id"], altered["check_id"])
+        state = self.state()
+        self.assertFalse(state["checks"][0]["eligible"])
+        self.assertIn("Check output altered", state["checks"][0]["invalidated_reason"])
+        self.assertEqual(state["checks"][1], sibling)
+        self.assertIsNone(state["review"]["report"])
+        self.assertEqual(state["run_repairs"], 0)
+        self.assertEqual(output.read_text(), "Altered evidence.")
+        self.report()
+        self.call("complete")
 
     def test_initial_integration_reobserves_checkout_and_inputs_after_preparation(self):
         from neumann_factory import run as delivery
@@ -146,23 +168,24 @@ class EvidenceTests(FactoryCase):
         failure.touch()
         return failure
 
-    def test_next_action_follows_builder_return_checks_and_current_review(self):
+    def test_a_verifier_can_review_failing_checks_without_unlocking_completion(self):
         failure = self.start_toggleable_evidence_check()
-        self.fixture_executable("codex")
-        returned = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
-        self.assert_next_action("Review the Builder's changes", result=returned)
-        first = json.loads(self.call("integrate", expected=1).stdout)
-        self.assert_next_action("retry with integrate", result=first)
-        self.assertIsNone(self.state()["review"]["report"])
+        self.call("integrate", expected=1)
+        self.fixture_executable("claude")
+        reviewed = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
+        self.assertEqual(reviewed["worker_role"], "verifier")
+        prompt = (Path(reviewed["capture_directory"]) / "prompt.md").read_text()
+        latest = json.loads(next(line.partition(": ")[2] for line in prompt.splitlines()
+                                 if line.startswith("Latest result of each required check: ")))
+        self.assertEqual({name: item["outcome"] for name, item in latest.items()},
+                         {"second": "passed", "unit": "failed"})
+        self.assertIn("failed, unfinished or ineligible", self.call("complete", expected=2).stderr)
+        self.assertEqual(self.call("resume")["outstanding_checks"], ["unit"])
         failure.unlink()
-        integrated = self.call("integrate")
-        self.assert_next_action("Obtain a fresh Verifier review", result=integrated)
-        failing = self.report(verdict="fail")
-        self.assert_next_action("Inspect the current Verifier report", result=failing)
-        reviewed = self.report()
-        self.assert_next_action("Run `complete`", result=reviewed)
-        completed = self.call("complete")
-        self.assert_next_action("Accepted result verified", result=completed)
+        self.call("integrate")
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+        self.report()
+        self.call("complete")
 
     def test_evidence_validation_retries_only_failed_checks_and_noops_after_pass(self):
         failure = self.start_toggleable_evidence_check()
@@ -188,18 +211,6 @@ class EvidenceTests(FactoryCase):
         before = self.state()
         self.assertEqual(self.call("integrate")["checks"], [])
         self.assertEqual(self.state(), before)
-        self.call("complete")
-
-    def test_evidence_validation_refuses_superseded_citation_at_return(self):
-        failure = self.start_toggleable_evidence_check()
-        self.call("integrate", expected=1)
-        stale = self.state()["checks"][-1]["id"]
-        failure.unlink()
-        self.call("integrate")
-        before = self.state()
-        self.assertIn("latest result", self.report(verdict="fail", evidence_ids=[stale], expected=2).stderr)
-        self.assertEqual(self.state()["reports"], before["reports"])
-        self.report()
         self.call("complete")
 
     def test_evidence_validation_reports_check_output_and_report_tampering(self):
@@ -395,8 +406,6 @@ class EvidenceTests(FactoryCase):
         self.call("integrate")
         state = self.state()
         self.assertEqual(len(state["checks"]), 2)
-        self.assertIn("required-check set differs", self.report(expected=2, required_check_ids=["unit"]).stderr)
-        self.assertIn("latest result", self.report(expected=2, evidence_ids=[state["checks"][0]["id"]]).stderr)
         self.report()
         self.call("complete")
 
@@ -442,7 +451,8 @@ class EvidenceTests(FactoryCase):
         self.assertEqual({check["check_id"]: check["outcome"] for check in checks},
                          {"missing": "unavailable", "unit": "timeout"})
         self.assertTrue(all(not check["eligible"] for check in checks))
-        self.assertIn("ineligible", self.report(expected=2).stderr)
+        self.report()
+        self.assertIn("ineligible", self.call("complete", expected=2).stderr)
         time.sleep(1.1)
         self.assertFalse((self.root / "escaped").exists())
 
@@ -474,7 +484,7 @@ class EvidenceTests(FactoryCase):
             before = self.state()
             result = self.call("resume")
             self.assertEqual(result["unfinished_checks"][0]["pid"], child)
-            self.assertIn("Unfinished checks need investigation", result["next_action"])
+            self.assertTrue(any("Unfinished checks" in item for item in result["constraints"]))
             self.assertEqual(self.state(), before)
             self.assertIn("Unfinished checks", self.call("repair", expected=2).stderr)
             self.assertIn("Unfinished checks", self.call("complete", expected=2).stderr)
@@ -514,7 +524,7 @@ class EvidenceTests(FactoryCase):
         check.update(outcome="running", eligible=False, exit_status=None, finished_at=None, outputs=[])
         record = self.directory / "run.json"
         record.write_text(run_record(state))
-        self.assertIn("or cancel", self.call("resume")["next_action"])
+        self.assertEqual(self.call("resume")["unfinished_check_ids"], [check["id"]])
         self.assertEqual(self.state(), state)
         cancelled = self.call("cancel", "Confirmed worker stopped")
         self.assertEqual(cancelled["phase"], "cancelled")

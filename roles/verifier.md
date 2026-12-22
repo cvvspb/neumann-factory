@@ -96,25 +96,19 @@ not proof of independent reasoning.
 
 Leave product code, tests, acceptance rules, framework policy, shared run state
 and captured evidence untouched. Return repair findings to the Coordinator.
-In `requirement_references`, cite only authoritative sources. Use project-relative
-paths to the authoritative project requirements or the saved original
-assignment's run-relative path. Include revision and section identifiers when
-needed to locate the agreed text.
-Keep delivery-checklist references in `findings`. State omissions explicitly.
+In `findings`, cite the authoritative requirements behind each conclusion: the
+project's requirements by project-relative path, or the saved original
+assignment. Include revision and section identifiers when needed to locate the
+agreed text. State omissions explicitly.
 
-Return JSON with `verdict` (`pass`, `fail`, `inconclusive`),
-`review_id` (copy the current review ID supplied with this request),
-`candidate_commit`, `accepted_input_fingerprint`, `required_check_ids`,
-`evidence_ids` (captured check record IDs), `requirement_references`, `omissions`
-(objects with `description` and boolean `blocking`), and `findings`.
-If you know your native runtime session ID, include it as a top-level
-`session_id` string. Note the runtime and model in your findings, using
-`unknown` for unavailable details. Factory captures the runtime session separately.
-Copy the opening's `required_check_ids` array of configured check IDs and its
-`evidence_ids` array of captured execution IDs into their matching report fields.
-Review the latest captured result for each configured check.
-Write this single JSON object at the assigned `report.json` path. Use the
-final chat response for a short status.
+Review the latest captured result for each configured check. A check can still
+be failing when you start. Completion needs every one to pass.
+
+Write a single JSON object at the assigned `report.json` path with `verdict`
+(`pass`, `fail`, `inconclusive`), `omissions` (objects with `description` and
+boolean `blocking`) and `findings`. The Factory already records which candidate,
+inputs and check results this review covers. Use the final chat response for a
+short status.
 
 When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),
 continue the user's ordinary request within this role's authority. A separate

@@ -915,11 +915,13 @@ directly.
 Each configured check writes under `checks/check-<execution-id>/`. Its record
 includes the command, before and after checkout, inputs, attempt, output paths
 and hashes. If a check fails, restore any drift and retry `integrate` on the
-same candidate for failed or missing results. Running another check withdraws
+same candidate for failed or missing results. It also reruns a check whose saved
+output was altered. The altered result never counts. Running another check withdraws
 previous review approval.
 
-After current checks qualify, use `dispatch` for the Verifier, then
-`complete` after a qualifying pass. Completion checks the registered report
+Use `dispatch` for the Verifier. It can start while a check fails and sees the
+latest results. Use `complete` once every check has passed and the review of
+those results is a pass. Completion checks the registered report
 at its original path together with its recorded hash and evidence.
 
 ## Pause, resume and repair
@@ -969,8 +971,9 @@ The active handoff explains outstanding checks, input and evidence drift,
 repairs used and review eligibility. Use `resume --takeover` to record
 replacement ownership of the active run before issuing delivery commands.
 The pin, settings, evidence and pending invocations carry through takeover.
-Reconcile pending invocations by ID before continuing delivery. An earlier
-Verifier approval remains ineligible while a newer review is pending.
+A worker that is still running can return its report as usual. Reconcile pending
+invocations by ID before continuing delivery. An earlier Verifier approval
+remains ineligible while a newer review is pending.
 
 An unfinished check shows its evidence ID and available process details.
 Investigate side effects and ensure the process and descendants have stopped.
@@ -987,18 +990,27 @@ runs capture fresh checks and require fresh verification.
 
 When the pinned checkout drifts, restore the candidate and guide inputs, or
 use `repair` to release the pin and start another attempt within the current
-assignment. Use `repair FILE` for a materially revised brief
+assignment. Use `repair FILE` for a revised brief
 within the accepted agreement. The new assignment starts at attempt one.
 Each successful repair uses one of the run's ten repairs, preserves history
 and withdraws previous verification. Retrying a check, inspecting a run,
 taking over or submitting a refused request leaves the count unchanged.
-Restore unavailable ordinary guides and check working directories before
-reintegrating. A missing or unsafe directory cannot redirect a check to the
-project root. It does not prevent an otherwise valid repair.
+A moved candidate, a missing guide or check directory and altered check output
+stop integration, a Verifier review and completion. `repair` and Builder
+dispatch go ahead and list them under `known_problems`. An altered agreement or
+changed project configuration stops both. Restore unavailable guides and
+directories before reintegrating. A missing or unsafe directory cannot redirect
+a check to the project root.
 
 The attempt started by the tenth repair can still be integrated, verified and
-completed. If replacement work is needed at the limit, obtain a human scope
-decision before proceeding. Stop earlier when progress stalls. Use
+completed. After that, only the user can allow more repairs in the same run.
+Quote their words, and the run allows ten more:
+
+```sh
+python3 "$FACTORY/neumann-factory" repair --approval "Yes, carry on with this run."
+```
+
+The history and handoff keep the quote. Stop earlier when progress stalls. Use
 `dispatch --role observer --brief FILE` for an advisory investigation. The Coordinator
 decides how to act on it.
 
@@ -1014,7 +1026,7 @@ a cancellation message. Integration and repair record their own history.
 the installed Codex or Claude Code CLI. It sends the pinned role, original
 agreement and assignment. A focused task can be supplied with `--brief FILE`.
 In building, default dispatch selects Builder. In verifying, it selects
-Verifier once all required check results qualify. Retry integration or use
+Verifier, even with a failing check. Retry integration or use
 `dispatch --role observer` to investigate outstanding checks.
 
 Default dispatch continues an eligible Builder or Verifier conversation within
@@ -1027,7 +1039,7 @@ procedure in [the Verifier role](../roles/verifier.md).
 
 Verifier and Observer openings reference a local `review.diff`, comparing
 the run baseline with the review candidate or dispatch checkout. A Verifier
-gets the current review ID and the names, execution IDs and output paths of
+gets the names, execution IDs, outcomes and output paths of
 the latest required checks. The Verifier consults the diff after deriving
 initial scenarios. A continued Verifier uses its earlier findings and checks
 the current evidence. Factory revalidates the checkout and inputs before
@@ -1052,13 +1064,15 @@ Each invocation gets an ignored
 the exact `prompt.md`, raw `stdout.jsonl` and `stderr.log`, lifecycle events
 and `invocation.json`. The worker creates `report.json` there. Factory records
 the original report's path and hash after a successful, attributable turn.
-Reports are claims. Configured checks have separate capture paths. Requested
-settings and runtime observations are recorded separately, with missing
+A Verifier report is a JSON object with `verdict`, `omissions` and `findings`.
+The Factory compares its own record of the reviewed candidate, inputs and check
+results. A Builder report can take any form. Reports are claims. Configured
+checks have separate capture paths. Requested settings and runtime observations are recorded separately, with missing
 observations unknown. An observed settings mismatch disqualifies the report.
 
 ### Reconcile an interrupted invocation
 
-`resume` identifies any outstanding invocation and the next action. If the
+`resume` identifies any outstanding invocation and its observed outcome. If the
 terminal capture finished but registration was interrupted, use
 `dispatch --recover ID`. Recovery validates the original capture and report,
 then registers the report or records the reason it cannot qualify. Repeating

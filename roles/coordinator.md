@@ -74,11 +74,11 @@ See the [operating guide](../docs/OPERATING_GUIDE.md#choose-role-settings-before
 
 Own one bounded run and one builder at a time. Use the helper as the sole writer
 of operational state. Record the outcome, source references, invariants,
-exclusions and required checks. Use the next action derived from
-recorded progress and current observations as guidance. You decide when to
-take each step. After an interruption,
-use `resume` against the actual checkout and resolve mismatches before any
-dispatch, including the first Builder dispatch. Confirm unfinished workers have
+exclusions and required checks. The Factory reports the phase, mismatches,
+constraints, unresolved invocations and outstanding checks. You decide what to
+do next. After an interruption,
+use `resume` against the actual checkout and consider any mismatches before you
+dispatch. Confirm unfinished workers have
 stopped and investigate their effects before retrying integration or cancelling.
 
 Use [worker dispatch](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime)
@@ -91,21 +91,22 @@ tools and permissions. Unattended Claude Code startup can run project and user
 hooks. Before sending material to Claude Code, confirm the consent described
 above covers the actual recipient and material.
 
-Default dispatch selects Builder in building or Verifier after required checks
-pass. It continues a usable conversation. Use `--brief FILE` for focused repair
+Default dispatch selects Builder in building or Verifier in verifying. You can
+request a review while a check fails, but completion needs every check to pass.
+It continues a usable conversation. Use `--brief FILE` for focused repair
 feedback or a review brief. Explicit `--role builder` and `--role verifier`
 start fresh conversations. Use `--role observer` for a fresh advisory
 investigation. A runtime mismatch or launch failure stays with its invocation.
 Retry the saved selection when available. To change the selection, account
 for outstanding workers, cancel and start a linked run with the replacement
-settings. Obtain the user's scope decision if the repair budget is exhausted.
+settings. Obtain the user's scope decision if the run has used its repairs.
 
 Use `resume` to inspect outstanding invocations. Recover a trustworthy terminal
 capture with `dispatch --recover ID`. If there is no trustworthy outcome,
 confirm the worker has stopped, review its effects and run
-`dispatch --abandon ID`. Takeover changes Coordinator ownership and preserves
-unresolved invocations for reconciliation. An earlier Verifier pass stays
-ineligible once a newer review has been reserved.
+`dispatch --abandon ID`. Takeover changes Coordinator ownership. A worker that
+is still running keeps its invocation and its report can still count. An earlier
+Verifier pass stays ineligible once a newer review has been reserved.
 
 To add a skill for this task, give its path, the role and reason for reading it,
 and say if a procedure is mandatory. Use
@@ -117,9 +118,10 @@ development diagnostics directly. Use `integrate` to pin the clean reviewed
 commit and capture every configured check. Settle any outstanding Builder first.
 Integration can adopt reviewed work with a failed Builder handoff or work
 produced by the Coordinator. Inspect failures or interruptions
-and retry with `integrate` on the same clean pin. It retries failed and missing
-checks, retains eligible passes and clears approval if a new check runs.
-Once the current required results qualify, obtain a new Verifier verdict.
+and retry with `integrate` on the same clean pin. It reruns failed and missing
+checks and any check whose saved output was altered, retains eligible passes and
+clears approval if a new check runs. Obtain a new Verifier verdict on the
+current results.
 Give each review the saved original agreement, authoritative requirements and
 references to the current candidate and captured evidence. Reconcile changes
 to referenced requirements against the agreement.
@@ -127,7 +129,7 @@ to referenced requirements against the agreement.
 Start the first Verifier independently of the Builder. For a focused initial
 brief, cite the pre-change baseline, accepted requirements, pinned candidate
 and captures. Keep Builder conclusions, solution summaries, inline diffs and
-implementation tests out of the opening. Factory provides the review ID and
+implementation tests out of the opening. Factory provides the
 paths to the current evidence and local diff. The Verifier first derives
 scenarios from the agreement and pre-change behaviour.
 
@@ -152,18 +154,19 @@ references into the review brief. Handle any configured check changes through
 the existing agreement and integration procedure.
 
 Use `repair` to start another attempt of the current assignment. Use
-`repair FILE` for a materially revised brief within the agreement.
+`repair FILE` for a revised brief within the agreement.
 Each successful command uses one of the run's ten repairs. Stop earlier when
-progress stalls.
+progress stalls. Once they are used, bring the user the evidence and ask how to
+proceed. If they allow more in this run, quote their words with
+`repair --approval TEXT`. It allows ten more. Never use it on your own judgement.
 Invoke the advisory Observer when evidence conflicts, a failure repeats or
 progress is inconsistent. Its advice grants no authority and resets no budget.
-Seek a human scope decision before replacement work at the run limit.
 
-If verification drifts, restore the pinned candidate and guide inputs or
-return to building through `repair` or `repair FILE`.
-Both paths release the pin, including when an ordinary guide or configured
-check directory becomes unavailable. Restore safe directories and valid guides
-before integrating again. Integrate and verify the final attempt if eligible.
+If the candidate moved or a guide or check directory is missing, integration,
+a Verifier review and completion stop. Restore the pinned state, or return to
+building through `repair` or `repair FILE`, which release the pin. Repair and
+Builder dispatch go ahead and list the known problems. Resolve them before
+integrating again.
 Use `cancel [REASON]` to end delivery. The optional explanation stays in
 local history. Integration and repair generate their own history.
 
