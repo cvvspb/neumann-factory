@@ -410,6 +410,11 @@ saved `framework_revision` and `role_settings` as top-level fields.
 - **AND** the diagnostic distinguishes no active run from multiple active runs, identifying conflicting run IDs or a problematic record when applicable
 - **AND** a fresh dispatch uses the selected snapshot without holding the Coordinator write lock for the worker's lifetime
 
+#### Scenario: Another file sits beside the runs
+
+- **WHEN** `.agent/runs/` holds a file that is no run, such as `.DS_Store`
+- **THEN** every command works as it does without that file and leaves it in place
+
 #### Scenario: A Coordinator returns after replacement
 
 - **WHEN** a delayed command targets the active run from a known different Coordinator thread or independently identifiable session
@@ -510,8 +515,10 @@ A registered report SHALL identify its producer by invocation ID.
 
 #### Scenario: Pass over a finished earlier record
 
-- **WHEN** the checkout holds a completed or cancelled run recorded without the three sections
+- **WHEN** the checkout holds a run whose record says that it completed or was cancelled, in this or an earlier format, even if the rest of the record is damaged
 - **THEN** it does not block starting or selecting another run, and stays unchanged
+- **AND** a run folder whose phase cannot be read is refused by name, because it could be the active run
+- **AND** the active run is still validated in full
 
 ### Requirement: Report the state of a run as facts
 
@@ -554,6 +561,20 @@ SHALL agree for the same state. `resume` SHALL leave the run record unchanged.
 
 - **WHEN** a known different Coordinator runs `resume`
 - **THEN** the response alone adds that the run belongs to another Coordinator, and the shared handoff does not
+
+#### Scenario: Read the state while another command works
+
+- **WHEN** the Coordinator runs `resume` while another command holds the checkout, such as `integrate` running its checks
+- **THEN** it returns the last saved state with the present observations and says that another command is running
+- **AND** it does not describe a check of that command as interrupted
+- **AND** it changes no file, including the handoff
+- **AND** every other delivery command, including `resume --takeover`, still refuses
+
+#### Scenario: Observe an untracked Git repository
+
+- **WHEN** the project contains an untracked Git repository
+- **THEN** the observed checkout lists it as an untracked path and is not clean
+- **AND** starting, resuming, repairing and dispatching a Builder work as with any untracked file, and integration refuses
 
 ### Requirement: Amend the agreement within a run
 
