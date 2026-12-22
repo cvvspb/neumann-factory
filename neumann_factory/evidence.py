@@ -1,6 +1,7 @@
 """Capture checks, record claims and decide what can count towards completion."""
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -259,7 +260,7 @@ class Evidence:
                 for output in check["outputs"] if not intact(self._directory, output)]
 
     def _still_runs(self, check):
-        return is_held(local(self._directory, _lock_path(check["id"])))
+        return is_held(local(self._directory, _lock_path(check["id"]))) or _outlives_leader(check.get("pid"))
 
     def _current_checks(self):
         """Return the latest result of each check, leaving out results that a repair or alteration withdrew."""
@@ -414,6 +415,28 @@ def _record_result(root, run, record, definition, read_fingerprint):
             record["ineligible_reason"] = " ".join(reasons)
     except (OSError, ValueError, KeyError, TypeError, Refused) as error:
         record.update(eligible=False, ineligible_reason=str(error))
+
+
+def _outlives_leader(group):
+    """Say if a check's process group is still alive after the process that led it.
+
+    A child can lose the check's lock. No new process can get this ID while the group exists, so a
+    group without its leader is the check's own. A living leader without the lock belongs to other work.
+    """
+    if group is None:
+        return False
+    try:
+        os.kill(group, 0)
+        return False
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        return False
+    try:
+        os.killpg(group, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
 
 
 def _unique_report_fields(pairs):

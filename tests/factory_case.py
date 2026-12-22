@@ -116,6 +116,10 @@ class FactoryCase(unittest.TestCase):
         isolated = self.isolated_home(home)
         isolated.start()
         self.addCleanup(isolated.stop)
+        # Tests that call the package directly load it from this checkout, which can hold uncommitted work.
+        direct = patch("neumann_factory.project._committed_files", return_value=None)
+        direct.start()
+        self.addCleanup(direct.stop)
         self.user_defaults = home / ".config/neumann-factory/role-defaults.json"
         self.root = shutil.copytree(self.project_seed, self.area / "project")
         self.assignment = self.area / "assignment.md"

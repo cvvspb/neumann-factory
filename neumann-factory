@@ -100,14 +100,13 @@ def parser():
 
 
 def execute_record_command(args, root):
-    framework = checkout(FACTORY_ROOT)
     if args.command == "init":
-        return initialize(root, framework)
+        return initialize(root, checkout(FACTORY_ROOT))
     if args.command == "roles":
-        return lookup_role_settings(args, root, framework)
+        return lookup_role_settings(args, root, checkout(FACTORY_ROOT))
     with lock_checkout(root):
         if args.command == "start":
-            return Run.create(root, framework, args)
+            return Run.create(root, checkout(FACTORY_ROOT), args)
         run = Run.open(root)
         if args.command == "resume" and not args.takeover:
             return run.refresh_handoff()

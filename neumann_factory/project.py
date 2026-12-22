@@ -228,26 +228,29 @@ def _running_sources():
 
 
 @functools.cache
-def _running_commit():
-    """Return the Factory commit that contains the running code."""
+def _committed_files():
+    """Return the running Factory's own commit and the hashes of its files there. None outside Git."""
     try:
         root = checkout(FACTORY_ROOT)
-    except Refused as error:
-        raise Refused("The running Factory differs from the version that started the run "
-                      f"and is not a Git checkout: {FACTORY_ROOT}") from error
+    except Refused:
+        return None
     commit = resolve_commit(root, "HEAD")
-    changed = [path for path, sha256 in _running_sources().items()
-               if digest(_read_commit_file(root, path, commit, allow_missing=True) or b"") != sha256]
-    require(not changed, "The running Factory has uncommitted changes: " + ", ".join(changed))
-    return commit
+    return commit, {path: digest(_read_commit_file(root, path, commit, allow_missing=True) or b"")
+                    for path in (*HELPER_SOURCES, *DEFINITIONS)}
 
 
 def running_revision(started_with, inputs):
-    """Return the revision of the running code. Any version can continue a run if it is committed."""
+    """Return the revision of the running Factory. Any version can continue a run if it is committed."""
     recorded = {entry["source"]: entry["sha256"] for entry in inputs if entry["role"] == "framework"}
-    if all(recorded.get(path) == sha256 for path, sha256 in _running_sources().items()):
+    running, committed = _running_sources(), _committed_files()
+    if committed is None:
+        require(all(recorded.get(path) == sha256 for path, sha256 in running.items()),
+                f"The running Factory differs from the version that started the run and is not a Git checkout: {FACTORY_ROOT}")
         return started_with
-    return _running_commit()
+    commit, files = committed
+    changed = [path for path, sha256 in running.items() if files[path] != sha256]
+    require(not changed, "The running Factory has uncommitted changes: " + ", ".join(changed))
+    return started_with if files == recorded else commit
 
 
 def read_project_configuration(root, *, require_documents=True, require_check_directories=True):
@@ -293,12 +296,10 @@ def read_inputs(root, framework, revision, configuration=None, *, guide_problems
 
 
 def require_committed_input_changes(root, commit, entries, snapshot):
-    """Ensure updated snapshots of guides and configuration come from the candidate commit."""
+    """Ensure updated snapshots come from the candidate commit. A guide that is no longer listed needs none."""
     before = {item["source"]: item["sha256"] for item in snapshot if item["role"] != "framework"}
-    current = {path: data for _, path, data in entries}
-    for path in sorted(before.keys() | current.keys()):
-        data = current.get(path)
-        if data is None or digest(data) != before.get(path):
+    for _, path, data in sorted(entries):
+        if digest(data) != before.get(path):
             require(data == _read_commit_file(root, path, commit, allow_missing=True),
                     "Project input change must be committed in the candidate: " + path)
 

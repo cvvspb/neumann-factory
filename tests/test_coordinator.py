@@ -202,7 +202,8 @@ class CoordinatorTests(FactoryCase):
                 import sys
                 if sys.argv[1] == '-p':
                     subprocess.run({takeover!r}, check=True, capture_output=True,
-                                   env=os.environ | {{"CODEX_THREAD_ID": {str(uuid.uuid4())!r}}})
+                                   env=os.environ | {{"CODEX_THREAD_ID": {str(uuid.uuid4())!r},
+                                                      "NEUMANN_FACTORY_WORKER_RUN": ""}})
                 """) + fixture)
             returned = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         state = self.state()

@@ -11,8 +11,8 @@ import uuid
 
 from . import tracing
 from .agents import RUNTIMES, NotStarted, Turn, current_chat, read_turn
-from .common import (FACTORY_ROOT, Progress, Refused, RunFacts, atomic, digest, git, hold_lock, is_held, local, now,
-                     read_intact, require, require_record, session_identity)
+from .common import (FACTORY_ROOT, WORKER_RUN_ENV, Progress, Refused, RunFacts, atomic, digest, git, hold_lock, is_held,
+                     local, now, read_intact, require, require_record, session_identity)
 from .evidence import EvidenceSummary
 from .project import review_base
 from .role import REPORT_ROLES, REVIEW_ROLES, find_setting_mismatches, get_requested_settings
@@ -90,7 +90,14 @@ class Sessions:
             "requested": get_requested_settings(selection), "observed": observed,
             "mismatches": find_setting_mismatches(selection, observed)})
 
+    def refuse_workers(self):
+        """Keep a worker that this run launched from changing the run, even if its own identity is unknown."""
+        require(os.environ.get(WORKER_RUN_ENV) != self._facts.run_id,
+                f"This session is a worker of run {self._facts.run_id}. Only the Coordinator can change the run.",
+                "Say in your report what should change.")
+
     def require_current_coordinator(self):
+        self.refuse_workers()
         problem = self.coordinator_problem()
         require(not problem, problem, "Inspect with resume, then explicitly take over with resume --takeover.")
 
@@ -402,6 +409,7 @@ class Dispatch:
         requested = invocation["requested"]
         resumed = invocation["resume_session"]
         turn = Turn(requested, project, resumed)
+        turn.env[WORKER_RUN_ENV] = self._facts.run_id
         context = tracing.coordinator_context()
         originator = context.pop("originator", None)
         identity = {**invocation["context"]["identity"], **context, "dispatch_id": invocation["id"],

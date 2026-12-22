@@ -405,6 +405,7 @@ class Run:
         Refuse while a check still runs. A worker that still runs keeps its invocation.
         """
         self.sessions.require_current_coordinator()
+        self._running_revision()
         self._interrupt_stopped_checks()
         for item in self.sessions.summary().unsettled:
             if item["outcome"] == "finished":
@@ -422,9 +423,9 @@ class Run:
 
     def prepare_dispatch(self, requested_role, choices):
         """Select the worker and its settings and observe the checkout and the inputs it will use."""
+        worker, selection = role.select_worker(self.progress.phase, self.facts.role_settings, requested_role, choices)
         self._begin()
         progress = self.progress
-        worker, selection = role.select_worker(progress.phase, self.facts.role_settings, requested_role, choices)
         checkout = read_candidate(self.root)
         inputs = self.read_worker_inputs(worker, checkout)
         if worker == "verifier":
@@ -534,10 +535,13 @@ class Run:
 
     def amend(self, *, amendment, approval):
         """Add to the agreement in the user's words. The original stays as it is and the work is judged again."""
-        self._begin()
-        problems = self._read_protected_inputs().drift
         require(approval.strip(), "Quote the user's words approving the amendment.")
         data, state = _read_assignment(amendment), self._state
+        self._begin()
+        inputs = self._read_protected_inputs()
+        require(state["candidate"] is None or not describe_configuration_changes(state["config"], inputs.config),
+                "The project configuration changed after integration.",
+                "Restore it, or use repair to take the change in before you amend.")
         path = f"amendments/{len(self.progress.agreement):03d}.md"
         atomic(local(self.directory, path), data)
         state["history"].append({"at": now(), "event": AMENDMENT, "reason": approval.strip(),
@@ -546,23 +550,25 @@ class Run:
             state, map(_input_identity, state["inputs"])))
         description = f"Amended the agreement with {path}."
         self.evidence.invalidate(description)
-        return {**self._save("amend", description), "known_problems": problems}
+        return {**self._save("amend", description), "known_problems": inputs.drift}
 
     def repair(self, *, assignment=None, approval=None):
         """Start a new attempt or revised assignment, releasing the pin.
 
         `approval` quotes the user allowing more repairs after the run has stopped.
         """
-        self._begin()
-        problems = self._read_protected_inputs().drift
         exhausted = self._repair_limit_problem()
         if approval is None:
             require(not exhausted, exhausted, "Quote their words with repair --approval.")
         else:
             require(approval.strip(), "Quote the user's words allowing more repairs.")
             require(exhausted, "This run still has repairs left. Approval applies once they are used.")
+        brief = _read_assignment(assignment) if assignment else None
+        self._begin()
+        problems = self._read_protected_inputs().drift
+        if approval is not None:
             self._state["history"].append({"at": now(), "event": REPAIR_APPROVAL, "reason": approval.strip()})
-        description = self._advance_assignment(new_assignment=assignment)
+        description = self._advance_assignment(brief)
         self.evidence.invalidate(description)
         return {**self._save("repair", " ".join([description, *problems])), "known_problems": problems}
 
@@ -579,21 +585,21 @@ class Run:
 
     def takeover(self):
         """Record the new Coordinator without transferring or repeating work."""
+        self.sessions.refuse_workers()
         self._running_revision()
         self.sessions.take_over(self.progress)
         return self._save("takeover", "Recorded explicit Coordinator takeover.")
 
-    def _advance_assignment(self, *, new_assignment=None):
+    def _advance_assignment(self, brief):
         run, state = self.directory, self._state
-        if new_assignment:
-            assignment = _read_assignment(new_assignment)
-            state["assignments"].append(_save_assignment(run, assignment, len(state["assignments"]) + 1))
+        if brief is not None:
+            state["assignments"].append(_save_assignment(run, brief, len(state["assignments"]) + 1))
         else:
             state["assignments"][-1]["attempt"] += 1
         state["run_repairs"] += 1
         state.update(phase="building", candidate=None)
         current = state["assignments"][-1]
-        if new_assignment:
+        if brief is not None:
             return f"Started new assignment {current['id']} in building."
         return f"Started repair attempt {current['attempt']} for assignment {current['id']} in building."
 
@@ -648,7 +654,8 @@ class Run:
                 "framework_revision": state["framework_revision"], "role_settings": state["role_settings"],
                 "unfinished_check_ids": [item["id"] for item in captured.unfinished],
                 "unfinished_checks": list(captured.unfinished),
-                "outstanding_checks": list(captured.outstanding), "repairs": self._repairs(),
+                "outstanding_checks": list(captured.outstanding), "required_checks": captured.current_checks,
+                "repairs": self._repairs(),
                 "constraints": self._constraints(problems, captured),
                 "handoff": str(run / "handoff.md")}
 

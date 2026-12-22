@@ -995,8 +995,10 @@ The original stays as it is. The run saves the amendment under `amendments/`
 with its hash and goes back to building. Earlier checks and reviews stop
 counting, and no repair is used. Workers read the original with every amendment,
 and the Verifier judges the candidate against both. The handoff and `complete`
-show each amendment with the quoted words. Only the Coordinator can amend. A
-worker who finds the agreement wrong says so in its report.
+show each amendment with the quoted words. Only the Coordinator can amend. The
+Factory refuses run changes from a worker's session, and a worker who finds the
+agreement wrong says so in its report. If the project configuration changed after
+integration, use `repair` before you amend.
 
 ### Repair or restore a drifted checkout
 

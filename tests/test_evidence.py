@@ -212,7 +212,10 @@ class EvidenceTests(FactoryCase):
         (self.directory / "leave-file").touch()
         self.call("integrate", expected=1)
         (self.root / "leftover").unlink()
-        self.assertEqual(self.call("resume")["outstanding_checks"], ["second", "unit"])
+        resumed = self.call("resume")
+        self.assertEqual(resumed["outstanding_checks"], ["second", "unit"])
+        self.assertEqual({name: check["outcome"] for name, check in resumed["required_checks"].items()},
+                         {"second": "passed", "unit": "missing"})
         self.fixture_executable("claude")
         reviewed = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
         results = self.opening_results((Path(reviewed["capture_directory"]) / "prompt.md").read_text())
@@ -489,6 +492,24 @@ class EvidenceTests(FactoryCase):
         self.assertIn(unit, (Path(reviewed["capture_directory"]) / "prompt.md").read_text())
         self.assertEqual(self.call("complete")["configuration_changes"], [extra, unit])
 
+    def test_a_guide_can_leave_the_configuration_and_stay_in_the_project(self):
+        self.create_run()
+        self.config_path.write_text(json.dumps(self.config | {"documents": ["code.py"]}))
+        commit(self.root)
+        change, = self.call("integrate")["configuration_changes"]
+        self.assertEqual(change, 'documents: ["requirements.md"] -> ["code.py"]')
+
+    def test_an_amendment_does_not_take_in_a_configuration_change_made_after_integration(self):
+        self.start()
+        self.config_path.write_text(json.dumps(self.config | {"checks": [
+            {"id": "replacement", "argv": [sys.executable, "-c", "pass"]}]}))
+        commit(self.root)
+        amend = ("amend", str(self.assignment), "--approval", "Yes.")
+        self.assertIn("configuration changed after integration", self.call(*amend, expected=2).stderr)
+        self.assertEqual(self.call("repair")["repairs"]["used"], 1)
+        self.call(*amend)
+        self.assertEqual(self.call("integrate")["outstanding_checks"], [])
+
     def test_integration_reruns_with_a_check_removed_and_accepts_formatting(self):
         self.add_second_check()
         self.create_run()
@@ -601,6 +622,41 @@ class EvidenceTests(FactoryCase):
             if worker.poll() is None:
                 worker.kill()
             worker.communicate()
+
+    def test_a_child_that_outlives_its_check_still_blocks_delivery(self):
+        # subprocess.run closes the inherited lock, so only the process group shows that the child is alive.
+        self.change_command("import subprocess, sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(30)'])",
+                            timeout=45)
+        self.create_run()
+        with subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root),
+                               "integrate"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as worker:
+            deadline = time.monotonic() + 8
+            leader = None
+            while not leader or len(self.group_members(leader)) < 2:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+                leader = next((check["pid"] for check in self.state()["checks"]), None)
+            worker.kill()
+            worker.wait()
+        try:
+            os.kill(leader, signal.SIGKILL)
+            while leader in self.group_members(leader):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            self.assertTrue(self.call("resume")["unfinished_checks"][0]["running"])
+            self.assertIn(f"still running as process group {leader}", self.call("repair", expected=2).stderr)
+        finally:
+            os.killpg(leader, signal.SIGKILL)
+        while self.call("resume")["unfinished_checks"][0]["running"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        self.assertEqual(self.call("repair")["phase"], "building")
+        self.assertEqual(self.state()["checks"][0]["outcome"], "interrupted")
+
+    @staticmethod
+    def group_members(group):
+        listed = subprocess.check_output(["ps", "-A", "-o", "pid=,pgid="], text=True)
+        return [int(pid) for pid, members in map(str.split, listed.splitlines()) if int(members) == group]
 
     def test_cancel_accounts_for_interrupted_checks_and_preserves_evidence(self):
         self.start()

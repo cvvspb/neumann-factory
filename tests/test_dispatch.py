@@ -174,6 +174,35 @@ class DispatchTests(FactoryCase):
         self.assertTrue((self.directory / "artifacts" / ("builder-" + invocation) / "report.json").is_file())
         self.assertEqual(self.state()["reports"], [])
 
+    def test_invalid_input_changes_nothing_while_a_lost_worker_awaits_its_record(self):
+        self.create_run()
+        self.fixture_executable("codex")
+        marker = self.area / "live"
+        with subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "dispatch"], cwd=self.root,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              env=self.worker_env(FACTORY_FIXTURE_PAUSE=str(marker))) as launch:
+            deadline = time.monotonic() + 8
+            while not marker.exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            launch.kill()
+            launch.wait()
+            marker.unlink()
+        while self.call("resume")["unresolved_invocations"][0]["outcome"] == "running":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        saved = (self.directory / "run.json").read_bytes()
+        for args in (("dispatch", "--model", "unknown"), ("amend", str(self.assignment), "--approval", " "),
+                     ("repair", str(self.area / "absent.md")), ("repair", "--approval", "More.")):
+            with self.subTest(args=args):
+                self.call(*args, expected=2)
+                self.assertEqual((self.directory / "run.json").read_bytes(), saved)
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        module = self.framework / "neumann_factory/role.py"
+        module.write_bytes(module.read_bytes() + b"\n# local change\n")
+        self.assertIn("uncommitted changes: neumann_factory/role.py", self.call("repair", expected=2).stderr)
+        self.assertEqual((self.directory / "run.json").read_bytes(), saved)
+
     def test_recording_rejects_changed_report_and_completion_detects_missing_original(self):
         self.start()
         executable = self.fixture_executable("claude")
@@ -259,9 +288,11 @@ class DispatchTests(FactoryCase):
         cancel = (sys.executable, str(self.framework / "neumann-factory"), "cancel")
         start = (sys.executable, str(self.framework / "neumann-factory"), *self.start_args())
         executable.write_text(shebang + "\n" + dedent(f"""\
+            import os
             import subprocess
             import sys
             if sys.argv[1] == '-p':
+                os.environ["NEUMANN_FACTORY_WORKER_RUN"] = ""  # The Coordinator runs these commands.
                 subprocess.run({cancel!r}, check=True, capture_output=True)
                 subprocess.run({start!r}, check=True, capture_output=True)
             """) + fixture)

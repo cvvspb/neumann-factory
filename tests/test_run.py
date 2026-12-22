@@ -398,9 +398,17 @@ class RunLifecycleTests(FactoryCase):
         shebang, fixture = executable.read_text().split("\n", 1)
         amend = (sys.executable, str(self.framework / "neumann-factory"), "amend", str(self.assignment),
                  "--approval", "Yes.")
-        executable.write_text(f"{shebang}\nimport subprocess, sys\nif sys.argv[1] == '-p':\n"
-                              f"    subprocess.run({amend!r}, check=True, capture_output=True)\n" + fixture)
+        # The worker's own attempt is refused. The same command succeeds from outside the worker, as a Coordinator.
+        executable.write_text(f"""{shebang}
+import os, subprocess, sys
+if sys.argv[1] == '-p':
+    refused = subprocess.run({amend!r}, capture_output=True, text=True)
+    assert refused.returncode == 2 and "This session is a worker of run" in refused.stderr, refused.stderr
+    env = {{key: value for key, value in os.environ.items() if key != "NEUMANN_FACTORY_WORKER_RUN"}}
+    subprocess.run({amend!r}, check=True, capture_output=True, env=env)
+""" + fixture)
         result = json.loads(self.dispatch(expected=2, env=self.worker_env()).stdout)
+        self.assertEqual(len(result["run"]["amendments"]), 1)
         self.assertIn("stale", result["return_problem"])
         self.assertEqual(self.state()["reports"], [])
         self.assertEqual(result["run"]["phase"], "building")

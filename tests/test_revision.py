@@ -199,6 +199,35 @@ class FactoryRevisionTests(FactoryCase):
         self.assertFalse(resumed["mismatches"])
         self.assertEqual(self.state()["framework_revision"], self.config["framework_ref"])
 
+    def test_the_run_records_the_factory_commit_even_if_its_code_matches_the_start(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        module = self.framework / "neumann_factory/role.py"
+        original = module.read_bytes()
+        self.start()
+        first = self.state()["framework_revision"]
+        (self.framework / "roles/builder.md").write_text("Changed Builder instructions.\n")
+        commit(self.framework)
+        second = git(self.framework, "rev-parse", "HEAD")
+        self.assertEqual(self.call("resume")["factory_versions"], [first])
+        self.assertEqual(self.call("repair")["factory_versions"], [first, second])
+        module.write_bytes(original + b"\n# Third version\n")
+        commit(self.framework)
+        third = git(self.framework, "rev-parse", "HEAD")
+        self.assertEqual(self.call("repair")["factory_versions"], [first, second, third])
+        module.write_bytes(original)
+        problem = "uncommitted changes: neumann_factory/role.py"
+        self.assertIn(problem, self.call("resume")["mismatches"][0])
+        self.assertIn(problem, self.call("integrate", expected=2).stderr)
+
+    def test_a_copy_outside_git_continues_a_run_of_the_same_factory(self):
+        self.create_run()
+        self.framework = self.area / "standalone"
+        helper = Path(self.copy_helper(self.framework))
+        self.assertEqual(self.call("resume")["mismatches"], [])
+        self.assertEqual(self.call("integrate")["phase"], "verifying")
+        helper.write_text(helper.read_text() + "\n# Another version\n")
+        self.assertIn("is not a Git checkout", self.call("repair", expected=2).stderr)
+
     def test_latest_run_survives_new_main_and_retains_project_drift_checks(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
         role = "roles/builder.md"
