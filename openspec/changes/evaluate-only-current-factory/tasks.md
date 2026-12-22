@@ -1,7 +1,7 @@
 ## 1. Remove support for older revisions
 
 - [x] 1.1 Remove the native worker route from the driver, runtime evidence and
-  attempt records, and refuse revisions before the current run records.
+  attempt records, and refuse revisions with other run records.
 - [x] 1.2 Remove the cutover comparison and its two options.
 - [x] 1.3 Read the exported modules from the pinned tree.
 

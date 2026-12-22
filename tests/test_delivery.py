@@ -15,19 +15,31 @@ from unittest.mock import patch
 from evaluation import delivery, grading, pilot, runner_resources as resources
 from neumann_factory.project import PACKAGE_SOURCES
 
+RUN_RECORDS = b'SECTIONS = {"run", "evidence", "sessions"}\n'
 FACTORY_FILES = (*delivery.FACTORY_DEFINITIONS, *sorted(PACKAGE_SOURCES))
 
 
 class SupportedRevisionTests(unittest.TestCase):
-    def test_only_revisions_with_readable_run_records_are_evaluated(self):
-        source = Path(__file__).resolve().parents[1]
-        head = delivery.git(source, "rev-parse", "HEAD").decode().strip()
-        self.assertEqual(delivery.resolve_factories(source, ["HEAD"], False), [head])
-        self.assertEqual(delivery.resolve_factories(source, [delivery.FIRST_FACTORY], False), [delivery.FIRST_FACTORY])
-        for label, revision in (("no dispatch", "97833d3"), ("native Codex workers", "7407427"),
-                                ("earlier run records", delivery.FIRST_FACTORY + "^")):
-            with self.subTest(label), self.assertRaisesRegex(delivery.EvaluationError, "cannot be evaluated"):
-                delivery.resolve_factories(source, [revision], False)
+    def test_a_revision_is_judged_by_the_run_records_it_saves(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        source = Path(folder.name) / "factory.git"
+        delivery.git(Path(folder.name), "clone", "--quiet", "--shared", "--bare",
+                     str(Path(__file__).resolve().parents[1]), str(source))
+
+        def resolve(revision):
+            return delivery.resolve_factories(source, [revision], False)
+
+        for revision in ("HEAD", "1495a23"):
+            self.assertEqual(resolve(revision), [delivery.git(source, "rev-parse", revision).decode().strip()])
+        for label, revision in (("no package", "9595765"), ("no dispatch", "97833d3"),
+                                ("Claude-only dispatch", "7407427"), ("earlier run records", "1495a23^")):
+            reverted = delivery.git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                    "commit-tree", "-p", "HEAD", "-m", "Revert", revision + "^{tree}").decode().strip()
+            for commit in (revision, reverted):
+                with self.subTest(label, commit=commit), self.assertRaisesRegex(
+                        delivery.EvaluationError, "cannot be evaluated"):
+                    resolve(commit)
 
 
 class DeliveryTests(unittest.TestCase):
@@ -41,11 +53,9 @@ class DeliveryTests(unittest.TestCase):
         self.write(".gitignore", b"*.ignored\n")
         self.write("committed.txt", b"base\n")
         self.write("staged.txt", b"base\n")
+        self.write("neumann_factory/run.py", RUN_RECORDS)
         self.commit("start")
         self.pin = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
-        supported = patch.object(delivery, "FIRST_FACTORY", self.pin)
-        supported.start()
-        self.addCleanup(supported.stop)
 
     def write(self, relative, data, root=None):
         out = (root or self.repo) / relative
@@ -97,6 +107,7 @@ class DeliveryTests(unittest.TestCase):
         for relative in (*delivery.FACTORY_DEFINITIONS, "evidence/solution.txt", "neumann_factory/run.py",
                          "neumann_factory/tools/résumé.py", "neumann_factory/notes.txt", "tools/helper.py"):
             self.write(relative, f"v1 {relative}\n".encode())
+        self.write("neumann_factory/run.py", RUN_RECORDS)
         self.commit("first Factory revision")
         first = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
         secret_blob = delivery.git(self.repo, "rev-parse", first + ":evidence/solution.txt").decode().strip()
@@ -180,6 +191,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertLess(len(short_line), 30)
         for relative in FACTORY_FILES:
             self.write(relative, b"Factory instructions\n")
+        self.write("neumann_factory/run.py", RUN_RECORDS)
 
         def solved(case, folder, driver, mode, repo, commit):
             result = {"mode": mode, "factory_revision": commit, "status": "submitted",

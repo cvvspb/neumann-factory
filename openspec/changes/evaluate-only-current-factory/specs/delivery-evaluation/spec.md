@@ -88,13 +88,11 @@ direct any needed process polls to their own supported calls.
 
 ### Requirement: Evaluate Factory revisions that dispatch workers
 
-The evaluator SHALL accept a named first Factory revision and the revisions
-built on it, all of which launch Codex workers with `dispatch` and save run
-records the evaluator can read. It SHALL refuse any other revision before any
-driver starts. It
-SHALL export the helper, the run definitions and every package module found in
-the pinned Git tree, and use that same list for isolation probes and private
-reference checks.
+The evaluator SHALL accept Factory revisions whose pinned tree declares the
+run record sections that the evaluator reads, and SHALL refuse any other
+revision before any driver starts. It SHALL export the helper, the run
+definitions and every package module found in the pinned Git tree, and use that
+same list for isolation probes and private reference checks.
 
 #### Scenario: A module is added to the package
 
@@ -102,9 +100,9 @@ reference checks.
 - **THEN** the exported installation contains exactly the package modules of that revision
 - **AND** files outside the helper, definitions and package stay out of the installation
 
-#### Scenario: A revision predates the supported history
+#### Scenario: A revision predates the current run records
 
-- **WHEN** the operator selects a Factory revision that has no `dispatch`, dispatches only Claude Code workers or saves earlier run records
+- **WHEN** the operator selects a Factory revision that has no `dispatch`, dispatches only Claude Code workers or saves earlier run records, or a later commit that restores such a tree
 - **THEN** the evaluation reports that it cannot evaluate the revision and starts no driver, bundled or custom
 
 ## REMOVED Requirements

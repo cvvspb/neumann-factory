@@ -2,6 +2,7 @@
 """Run a local batch of registered accepted-delivery evaluations."""
 
 import argparse
+import ast
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import json
@@ -41,9 +42,6 @@ ATTEMPT_SECONDS = 1800
 STOCK_DRIVER = Path(__file__).resolve().with_name("codex_solver.py")
 REGISTRY = Path(__file__).resolve().with_name("cases")
 DEFAULT_CONFIG = Path(__file__).resolve().with_name("config.json")
-# The first Factory revision that saves run records in the format the evaluator reads.
-# Every later revision launches Codex workers through dispatch.
-FIRST_FACTORY = "1495a23b8366376d642938f9866321dc8e79362b"
 FACTORY_DEFINITIONS = ("neumann-factory", "AGENTS.md", "workflows/change.md") + tuple(
     "roles/" + role + ".md"
     for role in ("designer", "coordinator", "builder", "verifier", "observer")
@@ -155,19 +153,26 @@ def factory_case_exclusion(case, repo, commits):
     return None
 
 
+def run_sections(repo, commit):
+    """Read the sections of the run record that the pinned Factory declares, without executing its code."""
+    try:
+        source = git(repo, "show", commit + ":neumann_factory/run.py").decode()
+        return ast.literal_eval(re.search(r"^SECTIONS = (.+)$", source, re.MULTILINE)[1])
+    except (EvaluationError, TypeError, ValueError, SyntaxError):
+        return None
+
+
 def resolve_factories(repo, revisions, factory_only):
+    from neumann_factory.run import SECTIONS
+
     require(len(revisions) == 2 if factory_only else len(revisions) == 1,
             "Provide one Factory revision, or two distinct revisions with --factory-only.")
     commits = [git(repo, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
                .strip().decode() for revision in revisions]
     require(len(set(commits)) == len(commits), "The comparison needs distinct Factory revisions.")
     for commit in commits:
-        try:
-            supported = git(repo, "merge-base", FIRST_FACTORY, commit).decode().strip() == FIRST_FACTORY
-        except EvaluationError:  # This history does not contain it.
-            supported = False
-        require(supported, f"Factory {commit} cannot be evaluated. "
-                           f"Choose {FIRST_FACTORY} or a revision built on it.")
+        require(run_sections(repo, commit) == SECTIONS,
+                f"Factory {commit} cannot be evaluated: it does not save the run records this evaluator reads.")
     return commits
 
 
