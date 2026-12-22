@@ -9,6 +9,7 @@ import sys
 import uuid
 
 from . import role, tracing
+from .agents import RUNTIMES
 from .common import (TERMINAL, Progress, Refused, RunFacts, atomic, digest, intact, local, now, read_intact,
                      read_json, require, require_record, slug)
 from .evidence import Evidence
@@ -235,8 +236,7 @@ def _dispatch_once(project, requested_role, brief, *, fallback=None):
             return 2, record
         print(json.dumps(summary, indent=2))
         if summary.get("return_problem"):
-            runtime_label = "Claude Code" if selection["runtime"] == "claude-code" else "Codex"
-            print(f"{worker} {runtime_label} with model {selection['model']} and effort {selection['effort']}: "
+            print(f"{worker} {RUNTIMES[selection['runtime']]} with model {selection['model']} and effort {selection['effort']}: "
                   f"{summary['return_problem']} See {directory}.", file=sys.stderr)
         if record.get("interrupted"):
             return 130, None

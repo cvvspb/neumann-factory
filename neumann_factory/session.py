@@ -1,6 +1,6 @@
 """Own Coordinator launches and worker invocations, from reservation to settlement."""
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import fcntl
 import json
 import os
@@ -11,14 +11,13 @@ import sys
 import time
 import uuid
 
-from . import claude, codex, tracing
-from .common import (FACTORY_ROOT, FEEDBACK_CHAT_ENV, RUNTIME_IDENTITY_ENV, Progress, Refused, RunFacts,
-                     atomic, digest, git, local, now, read_intact, require, require_record, runtime_identity,
-                     session_identity)
+from . import tracing
+from .agents import RUNTIMES, NotStarted, Turn, current_chat, read_turn
+from .common import (FACTORY_ROOT, Progress, Refused, RunFacts, atomic, digest, git, local, now, read_intact,
+                     require, require_record, session_identity)
 from .evidence import EvidenceSummary
 from .role import REPORT_ROLES, REVIEW_ROLES, find_setting_mismatches, get_requested_settings
 
-RUNTIMES = {"codex": codex, "claude-code": claude}
 PROBLEMS = (OSError, ValueError, KeyError, TypeError, AttributeError, Refused)
 
 
@@ -84,30 +83,30 @@ class Sessions:
 
     def take_over(self, progress):
         """Record the calling Coordinator, keeping native identity apart from the saved choices."""
-        runtime, session_id, thread_id = runtime_identity()
+        chat = current_chat()
         selection = self._facts.role_settings["coordinator"]
-        observed = {"runtime": runtime or "unknown", "model": "unknown", "effort": "unknown"}
+        observed = {"runtime": chat.runtime or "unknown", "model": "unknown", "effort": "unknown"}
         self._coordinators.append({
-            "session_id": session_id or "unknown", "thread_id": thread_id or "unknown", "at": now(),
+            "session_id": chat.session_id or "unknown", "thread_id": chat.thread_id or "unknown", "at": now(),
             "assignment_id": progress.assignment["id"], "attempt": progress.assignment["attempt"],
             "requested": get_requested_settings(selection), "observed": observed,
             "mismatches": find_setting_mismatches(selection, observed)})
 
     def require_current_coordinator(self):
         """Compare native threads first, falling back to independently known sessions."""
-        runtime, session_id, thread_id = runtime_identity()
-        if runtime is None or not self._coordinators:
+        chat = current_chat()
+        if chat.runtime is None or not self._coordinators:
             return
 
         def relation(item):
             saved_session = session_identity(item["session_id"])
             saved_runtime = item["observed"].get("runtime")
-            if saved_runtime in RUNTIMES and runtime != saved_runtime:
+            if saved_runtime in RUNTIMES and chat.runtime != saved_runtime:
                 return False
-            if thread_id and item["thread_id"] != "unknown":
-                return thread_id == item["thread_id"]
-            if session_id and isinstance(saved_session, uuid.UUID):
-                return str(saved_session) == session_id
+            if chat.thread_id and item["thread_id"] != "unknown":
+                return chat.thread_id == item["thread_id"]
+            if chat.session_id and isinstance(saved_session, uuid.UUID):
+                return str(saved_session) == chat.session_id
             return None
 
         current = relation(self._coordinators[-1])
@@ -414,15 +413,16 @@ class Dispatch:
         directory = self.directory
         role = invocation["role"]
         requested = invocation["requested"]
-        runtime = requested["runtime"]
         resumed = invocation["resume_session"]
-        worker_session = (resumed or str(uuid.uuid4())) if runtime == "claude-code" else resumed
-        context = codex.coordinator_context()
+        turn = Turn(requested, project, resumed)
+        context = tracing.coordinator_context()
         originator = context.pop("originator", None)
         identity = {**invocation["context"]["identity"], **context, "dispatch_id": invocation["id"],
                     "capture_id": invocation["id"], "worker_role": role, "resumed": bool(resumed)}
-        if runtime == "claude-code":
-            identity["claude_session_id"] = worker_session
+        if requested["runtime"] == "claude-code":
+            # Tracing links native Claude traces by this field and turns them on for a selected plugin.
+            identity["claude_session_id"] = turn.session_id
+            turn.env["TRACE_TO_LANGSMITH"] = "false"
         record = {**identity, "requested": requested, "launch_context": invocation["context"],
                   "resume_session": resumed, "started_at": now(), "finished_at": None, "exit_status": None,
                   "stdout": "stdout.jsonl", "stderr": "stderr.log", "prompt": "prompt.md",
@@ -440,16 +440,12 @@ class Dispatch:
         atomic(directory / "prompt.md", prompt)
         atomic(directory / "invocation.json", json.dumps(record, indent=2).encode() + b"\n")
 
-        env = _worker_environment(runtime)
-        command = (claude.command(requested, worker_session, bool(resumed)) if runtime == "claude-code"
-                   else codex.command(requested, resumed))
         plugin = tracing.tracing_plugin(project, run)
         trace_env = None
         if plugin == "langsmith":
             try:
-                options, trace_env, env, trace_record, trace_identity = tracing.prepare_langsmith(
-                    project, directory, record, env, originator)
-                command.extend(options)
+                turn.options, trace_env, turn.env, trace_record, trace_identity = tracing.prepare_langsmith(
+                    project, directory, record, turn.env, originator)
                 identity.update(trace_identity)
                 record.update(trace_record, **trace_identity)
             except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired, Refused) as error:
@@ -463,23 +459,11 @@ class Dispatch:
                 tracing.notify_worker(project, plugin, directory, record, "worker_dispatched", trace_env)
             with (directory / "stdout.jsonl").open("xb") as out, (directory / "stderr.log").open("xb") as err:
                 try:
-                    if runtime == "claude-code":
-                        description = f"{role} Claude Code with model {requested['model']} and effort {requested['effort']}"
-                        claude.prepare(project, env, description)
-                    with startup():
-                        process = subprocess.Popen(command, cwd=project, env=env, stdin=subprocess.PIPE,
-                                                   stdout=out, stderr=err, pass_fds=worker_fds)
-                    with process:
-                        process.communicate(prompt)
-                    record["exit_status"] = process.returncode
-                except (OSError, Refused, subprocess.TimeoutExpired, ValueError) as error:
+                    record["exit_status"] = turn.run(prompt, out, err, starting=startup, pass_fds=worker_fds)
+                except (NotStarted, OSError) as error:
                     record["launch_error"] = str(error)
                 except KeyboardInterrupt:
                     record["interrupted"] = True
-                    # Popen's context does not wait to completion on KeyboardInterrupt.
-                    if "process" in locals():
-                        process.kill()
-                        process.wait()
             if role in REVIEW_ROLES:
                 try:
                     revalidate_return()
@@ -487,7 +471,7 @@ class Dispatch:
                     record["review_problem"] = str(error) or "Review revalidation was incomplete."
             record.update(finished_at=now(), duration_ms=round((time.monotonic() - started) * 1000))
             stdout, stderr = ((directory / name).read_bytes() for name in ("stdout.jsonl", "stderr.log"))
-            record.update(_runtime_outcome(record, stdout, stderr))
+            record.update(_turn_result(record, stdout, stderr))
             record["mismatches"] = find_setting_mismatches(requested, record["observed"])
             report_path = directory / "report.json"
             if report_path.exists() or report_path.is_symlink():
@@ -524,35 +508,15 @@ def _review_diff(project, starting_commit, candidate_commit):
             + committed + b"\nTracked working-tree changes relative to dispatch HEAD\n\n" + working_tree)
 
 
-def _worker_environment(runtime):
-    env = os.environ.copy()
-    for key in (*RUNTIME_IDENTITY_ENV, FEEDBACK_CHAT_ENV):
-        env.pop(key, None)
-    if runtime == "claude-code":
-        for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-                    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
-                    "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
-            env.pop(key, None)
-        env["TRACE_TO_LANGSMITH"] = "false"
-    return env
-
-
 def _unique_fields(pairs):
     fields = dict(pairs)
     require(len(fields) == len(pairs), "Duplicate runtime stream field.")
     return fields
 
 
-def _runtime_outcome(record, stdout, stderr):
-    runtime = RUNTIMES[record["requested"]["runtime"]]
-    try:
-        events = [json.loads(line, object_pairs_hook=_unique_fields)
-                  for line in stdout.splitlines() if line.strip()]
-        if not all(isinstance(event, dict) for event in events):
-            events = None
-    except (ValueError, Refused):
-        events = None
-    return runtime.outcome(record, events, stderr)
+def _turn_result(record, stdout, stderr):
+    session_id = record.get("claude_session_id") or record["resume_session"]
+    return asdict(read_turn(record["requested"], session_id, record["resumed"], record["exit_status"], stdout, stderr))
 
 
 def _artifact(run, path):
@@ -602,7 +566,7 @@ def _read_terminal(run, invocation):
             and all(last.get(key) == record.get(key) for key in
                     ("exit_status", "duration_ms", "launch_error", "interrupted", "review_problem")),
             "Capture lifecycle disagrees with its terminal record.")
-    observed = _runtime_outcome(record, outputs["stdout.jsonl"], outputs["stderr.log"])
+    observed = _turn_result(record, outputs["stdout.jsonl"], outputs["stderr.log"])
     require(all(record.get(key) == value for key, value in observed.items())
             and record.get("mismatches") == find_setting_mismatches(record["requested"], observed["observed"]),
             "Capture observations disagree with the runtime output.")

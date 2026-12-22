@@ -1,8 +1,9 @@
-"""Resolve role settings and supply the instructions and arguments for a launch."""
+"""Resolve role settings and supply the instructions for a launch."""
 import json
 from pathlib import Path
 import re
 
+from .agents import RUNTIMES, launch_args
 from .common import Refused, digest, local, require
 
 RUN_ROLES = ("designer", "coordinator", "builder", "verifier", "observer")
@@ -14,7 +15,6 @@ ROLE_DEFAULTS = {
 }
 ROLE_DEFAULTS["verifier"] = {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "high"}
 ROLE_FIELDS = ("runtime", "model", "effort")
-RUNTIMES = {"codex", "claude-code"}
 MODEL_ALIASES = {"default", "best", "opus", "sonnet", "haiku", "opusplan"}
 
 
@@ -100,14 +100,6 @@ def get_requested_settings(selection):
     return {field: selection[field] for field in ROLE_FIELDS}
 
 
-def build_runtime_arguments(selection):
-    """Translate the saved selection into the host's model and effort arguments."""
-    model, effort = selection["model"], selection["effort"]
-    if selection["runtime"] == "codex":
-        return ["--model", model, "-c", f"model_reasoning_effort={json.dumps(effort)}"]
-    return ["--model", model, "--effort", effort]
-
-
 def find_setting_mismatches(selection, observations):
     """Report explicit differences and leave missing observations unknown."""
     return [f"{field}: requested {selection[field]}, observed {observations[field]}"
@@ -118,7 +110,7 @@ def selection_output(revision, selections, selected_role):
     result = {"framework_revision": revision, "role_settings": selections}
     if selected_role and selections:
         result["role"] = selected_role
-        result["argv"] = build_runtime_arguments(selections[selected_role])
+        result["argv"] = launch_args(selections[selected_role])
     return result
 
 

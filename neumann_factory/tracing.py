@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 import re
 import uuid
 
-from .common import FACTORY_ROOT, Refused, encoded, git, local, require, runtime_identity, stop_group
+from .agents import current_chat
+from .common import FACTORY_ROOT, Refused, encoded, git, local, require, stop_group
 
 LANGSMITH_PLUGIN = FACTORY_ROOT / "tracing/langsmith.py"
 
@@ -60,6 +61,18 @@ def observe(root, plugin, event, env=None):
         return {}
 
 
+def coordinator_context():
+    """Identify the current unambiguous Coordinator thread and any active turn."""
+    chat = current_chat()
+    if not chat.thread_id:
+        return {}
+    context = {"coordinator_chat_id": chat.thread_id}
+    turn, originator = chat.active_turn()
+    if turn:
+        context.update(coordinator_turn_id=turn, originator=originator)
+    return context
+
+
 def observe_run(run, event, *, blocker_count=0):
     """Report a saved delivery step from the run's public values."""
     root, facts, progress = run.root, run.facts, run.progress
@@ -68,8 +81,7 @@ def observe_run(run, event, *, blocker_count=0):
             "created_at": facts.created_at, "phase": progress.phase, "event": event, "timestamp": run.updated_at,
             "blocker_count": blocker_count, "assignment_id": progress.assignment["id"],
             "attempt": progress.assignment["attempt"]}
-    _, _, thread_id = runtime_identity()
-    if thread_id:
+    if thread_id := current_chat().thread_id:
         data["coordinator_chat_id"] = thread_id
     return observe(root, plugin, data)
 

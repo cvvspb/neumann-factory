@@ -14,7 +14,6 @@ import uuid
 
 FACTORY_ROOT = Path(__file__).resolve().parents[1]
 FEEDBACK_CHAT_ENV = "NEUMANN_FACTORY_FEEDBACK_CHAT"
-RUNTIME_IDENTITY_ENV = ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
 TERMINAL = {"complete", "cancelled"}
 
 
@@ -67,25 +66,6 @@ def digest(data):
 
 def encoded(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
-
-
-def _environment_uuid(key):
-    raw = os.environ.get(key, "")
-    try:
-        normalized = str(uuid.UUID(raw))
-    except ValueError:
-        return None
-    return normalized if normalized == raw.lower() else None
-
-
-def runtime_identity():
-    """Return the unambiguous runtime, session and thread from native identifiers."""
-    codex_session, codex_thread, claude_session = map(_environment_uuid, RUNTIME_IDENTITY_ENV)
-    if claude_session and not (codex_session or codex_thread):
-        return "claude-code", claude_session, None
-    if not claude_session and (codex_session or codex_thread):
-        return "codex", codex_session, codex_thread
-    return None, None, None
 
 
 def session_identity(value):

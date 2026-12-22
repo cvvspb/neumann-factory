@@ -14,6 +14,7 @@ from neumann_factory import feedback as fb, feedback_hosts as hosts
 from neumann_factory.common import Refused, digest
 from neumann_factory.run import Run
 import factory_case as fixtures
+from stand_in_agents import INHERITED, OTHER_ACCOUNTS, StandInAgents
 
 FINDING = {"key": "entry-point", "reason": "The user asked twice where to start.",
            "scope": "Link one verified Explorer entry point.", "preserve": "Create files on request.",
@@ -145,65 +146,90 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(remaining["reference"]["turn"], latest)
         self.assertFalse(remaining["ready"])
 
-    def test_interactive_chat_passes_only_role_settings_and_hooks(self):
-        fb.enable(self.root, True)
+    def test_interactive_chat_marks_its_launch_only_when_feedback_is_enabled(self):
         args = Namespace(role="explorer", overrides=None, inspect_only=False)
-        store = fb.storage(self.root)
-        hooks = hosts.hooks()
-        cases = (
-            ("codex", ["codex", "--model", "fixture-model", "-c", 'model_reasoning_effort="high"',
-                       "-c", "hooks=" + hosts.toml(hooks), "-c", 'developer_instructions="Explorer instructions"']),
-            ("claude-code", ["claude", "--model", "fixture-model", "--effort", "high",
-                             "--settings", json.dumps({"hooks": hooks}),
-                             "--append-system-prompt", "Explorer instructions"]),
-        )
-        for runtime, expected in cases:
-            with self.subTest(runtime=runtime), patch.object(hosts.sys.stdin, "isatty", return_value=True), \
-                    patch.object(hosts.sys.stdout, "isatty", return_value=True), \
-                    patch.object(hosts, "instruction", return_value="Explorer instructions"), \
-                    patch.object(hosts.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
-                    patch.object(fb, "enabled", return_value=True), patch.object(fb, "storage", return_value=store), \
-                    patch.dict(hosts.os.environ, {"CODEX_THREAD_ID": "old-thread",
-                                                  "FACTORY_FIXTURE_RUNTIME_SETTING": "keep"}):
-                selection = {"runtime": runtime, "model": "fixture-model", "effort": "high"}
-                with patch.object(hosts, "settings", return_value=(self.pin, selection)):
-                    self.assertEqual(hosts.chat(self.root, args), {"exit_code": 0})
-                self.assertEqual(run.call_args.args, (expected,))
-                env = run.call_args.kwargs["env"]
-                self.assertNotIn("CODEX_THREAD_ID", env)
-                self.assertEqual(env["FACTORY_FIXTURE_RUNTIME_SETTING"], "keep")
-                marker = json.loads(env[hosts.CHAT])
-                self.assertRegex(marker.pop("launch"), fb.TOKEN)
-                self.assertEqual(marker, {"project": str(store), "runtime": runtime, "role": "explorer",
-                                          "revision": self.pin, "notices": True})
+        selection = {"runtime": "codex", "model": "fixture-model", "effort": "high"}
+        with patch.object(hosts.sys.stdin, "isatty", return_value=True), \
+                patch.object(hosts.sys.stdout, "isatty", return_value=True), \
+                patch.object(hosts, "instruction", return_value="Explorer instructions"), \
+                patch.object(hosts, "settings", return_value=(self.pin, selection)), \
+                patch.object(hosts, "open_chat", return_value=0) as opened:
+            self.assertEqual(hosts.chat(self.root, args), {"exit_code": 0})
+            opened.assert_called_once_with(selection, self.root, "Explorer instructions")
+            fb.enable(self.root, True)
+            hosts.chat(self.root, args)
+        self.assertEqual(opened.call_args.args, (selection, self.root, "Explorer instructions"))
+        self.assertEqual(opened.call_args.kwargs["hooks"], hosts.hooks())
+        marker = json.loads(opened.call_args.kwargs["env"][hosts.CHAT])
+        self.assertRegex(marker.pop("launch"), fb.TOKEN)
+        self.assertEqual(marker, {"project": str(fb.storage(self.root)), "runtime": "codex", "role": "explorer",
+                                  "revision": self.pin, "notices": True})
 
-    def test_fresh_review_keeps_runtime_permission_defaults(self):
-        report = {"finding": None, "gap": "", "follow_up": {}}
-        cases = (
-            ("codex", ["codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check",
-                       "--model", "fixture-model", "-c", 'model_reasoning_effort="high"', "-"],
-             {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(report)}}),
-            ("claude-code", ["claude", "--model", "fixture-model", "--effort", "high",
-                             "-p", "--output-format", "json", "--no-session-persistence"],
-             {"result": json.dumps(report)}),
-        )
-        for runtime, expected, output in cases:
-            with self.subTest(runtime=runtime), patch.object(hosts.subprocess, "run",
-                    return_value=subprocess.CompletedProcess(expected, 0, json.dumps(output))) as run, \
-                    patch.dict(hosts.os.environ, {"CODEX_THREAD_ID": "old-thread", hosts.CHAT: "old-chat",
-                                                  "FACTORY_FIXTURE_RUNTIME_SETTING": "keep"}):
-                selection = {"runtime": runtime, "model": "fixture-model", "effort": "high"}
-                self.assertEqual(hosts.observe(selection, "Bounded Observer brief"), report)
-                self.assertEqual(run.call_args.args, (expected,))
-                self.assertEqual(run.call_args.kwargs["input"], "Bounded Observer brief")
-                cwd = Path(run.call_args.kwargs["cwd"])
-                self.assertTrue(cwd.name.startswith("neumann-observer-"))
-                self.assertNotEqual(cwd, self.root)
-                self.assertFalse(cwd.exists())
-                env = run.call_args.kwargs["env"]
-                self.assertNotIn("CODEX_THREAD_ID", env)
-                self.assertNotIn(hosts.CHAT, env)
-                self.assertEqual(env["FACTORY_FIXTURE_RUNTIME_SETTING"], "keep")
+    def start_handoff(self, runtime, **answer):
+        """Approve a new suggestion and deliver it to a stand-in Coordinator."""
+        identifier = f"OBS-{len(self.inbox.read()['proposals']) + 1}"
+        self.finding(key=f"handoff-{identifier.lower()}", scope=f"Document step {identifier}.")
+        self.inbox.offer(lambda _: True, hosts.factory_review)
+        token = self.approve(f"Go {identifier}")["handoff"]
+        self.inbox.update_delivery(identifier, {"queued"}, delivery="dispatching")
+        self.cli.answer(**answer)
+        selection = {"runtime": runtime, "model": "fixture-model", "effort": "high"}
+        changes = []
+        update = self.inbox.update_delivery
+
+        def record(inbox, *args, **fields):
+            changes.append(fields["delivery"])
+            return update(*args, **fields)
+
+        settings = hosts.settings
+        with self.cli.installed(), patch.object(fb.Inbox, "update_delivery", record), patch.object(
+                hosts, "settings", lambda root, role: (self.revision, selection) if role == "coordinator"
+                else settings(root, role)):
+            result = hosts.deliver(self.root, identifier)
+        return result, changes, self.inbox.inspect(identifier)["proposal"], fb.read(fb.handoff_file(self.factory, token))
+
+    def test_an_approved_handoff_opens_a_factory_coordinator(self):
+        fb.enable(self.root, True)
+        self.cli = StandInAgents(self.area / "bin")
+        self.revision = fixtures.git(self.factory, "rev-parse", "HEAD")
+        session = str(uuid.uuid4())
+        for runtime, opening in (("codex", {"type": "thread.started", "thread_id": session}),
+                                 ("claude-code", {"type": "system", "subtype": "init", "session_id": session})):
+            with self.subTest(runtime=runtime):
+                result, changes, proposal, receipt = self.start_handoff(
+                    runtime, stdout=json.dumps(opening) + "\n", status=3)
+                self.assertEqual(result, {"handoff": "uncertain"})
+                self.assertEqual(changes, ["starting", "launched", "uncertain"])
+                self.assertEqual((proposal["launch_exit"], receipt["native_session"]), (3, session))
+                call = self.cli.call()
+                self.assertEqual((call["cwd"], call["prompt"]), (str(self.factory), fb.opening(self.factory, receipt)))
+                self.assertFalse({*INHERITED, *(OTHER_ACCOUNTS if runtime == "claude-code" else ())} & call["env"].keys())
+
+    def test_a_handoff_that_cannot_start_is_offered_for_manual_opening(self):
+        fb.enable(self.root, True)
+        self.cli = StandInAgents(self.area / "bin")
+        self.revision = fixtures.git(self.factory, "rev-parse", "HEAD")
+        self.cli.sign_in({"loggedIn": False})
+        result, changes, _, receipt = self.start_handoff("claude-code")
+        self.assertEqual((result, changes), ({"handoff": "manual"}, ["starting", "manual"]))
+        self.assertEqual(receipt["status"], "prepared")
+        self.assertIsNone(self.cli.call())
+
+    def test_a_handoff_that_reports_no_session_stays_uncertain(self):
+        fb.enable(self.root, True)
+        self.cli = StandInAgents(self.area / "bin")
+        self.revision = fixtures.git(self.factory, "rev-parse", "HEAD")
+        result, changes, _, receipt = self.start_handoff("codex", status=1)
+        self.assertEqual((result, changes), ({"handoff": "uncertain"}, ["starting", "uncertain"]))
+        self.assertNotIn("native_session", receipt)
+
+    def test_a_handoff_whose_exchange_breaks_is_not_offered_again(self):
+        fb.enable(self.root, True)
+        self.cli = StandInAgents(self.area / "bin")
+        self.revision = fixtures.git(self.factory, "rev-parse", "HEAD")
+        with patch.object(hosts.Turn, "run", side_effect=OSError("read failed")):
+            result, changes, _, _ = self.start_handoff("codex")
+        self.assertEqual((result, changes), ({"handoff": "uncertain"}, ["starting", "uncertain"]))
 
     def test_next_notice_atomic_and_known_failure_retryable(self):
         self.finding()
@@ -350,7 +376,7 @@ class FeedbackTests(unittest.TestCase):
         proposal = self.approve("Go OBS-1")
         self.inbox.update_delivery("OBS-1", {"queued"}, delivery="dispatching")
         self.configure_verifier(self.factory, "claude-code")
-        with patch.object(hosts, "launch_coordinator") as launch:
+        with patch.object(hosts, "Turn") as launch:
             self.assertEqual(hosts.deliver(self.root, "OBS-1"), {"handoff": "review_changed"})
         launch.assert_not_called()
         self.assertEqual(self.inbox.inspect("OBS-1")["proposal"]["status"], "superseded")
@@ -494,8 +520,8 @@ class FeedbackTests(unittest.TestCase):
         self.turn(1, end=True)
         with patch.object(hosts, "settings", return_value=(self.pin, {})), \
                 patch.object(hosts, "review_brief", return_value=("brief", set(), {}, set())), \
-                patch.object(hosts, "observe", side_effect=[Refused("interrupted"),
-                    {"finding": None, "gap": "Missing original.", "follow_up": {}}]):
+                patch.object(hosts, "ask", side_effect=[Refused("interrupted"),
+                    json.dumps({"finding": None, "gap": "Missing original.", "follow_up": {}})]):
             self.assertEqual(hosts.review(self.root)["review"], "retry_due")
             self.assertEqual(self.inbox.inspect()["unreviewed"], 1)
             self.assertEqual(hosts.review(self.root)["reviewed"], 1)

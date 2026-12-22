@@ -3,17 +3,15 @@ import json
 import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import sys
-import tempfile
 import uuid
 
-from .common import (FACTORY_ROOT, FEEDBACK_CHAT_ENV, RUNTIME_IDENTITY_ENV, Refused, checkout, digest, git, local,
-                     require, runtime_identity)
+from .agents import NotStarted, Turn, ask, current_chat, detached_environment, launch_args, open_chat
+from .common import FACTORY_ROOT, FEEDBACK_CHAT_ENV, Refused, checkout, digest, git, local, require
 from . import feedback as fb
 from .project import effective_check, read_project_configuration, resolve_commit, select_framework_revision
-from .role import ROLE_DEFAULTS, build_runtime_arguments, resolve_for_project
+from .role import ROLE_DEFAULTS, resolve_for_project
 
 CHAT = FEEDBACK_CHAT_ENV
 EVENTS = ("SessionStart", "UserPromptSubmit", "Stop", "SessionEnd")
@@ -37,52 +35,22 @@ def instruction(role, revision):
     return git(FACTORY_ROOT, "show", f"{revision}:roles/{role}.md").stdout.decode()
 
 
-def environment():
-    env = os.environ.copy()
-    for key in (*RUNTIME_IDENTITY_ENV, CHAT):
-        env.pop(key, None)
-    return env
-
-
-def command(selection):
-    runtime = selection["runtime"]
-    binary = "codex" if runtime == "codex" else "claude"
-    return [binary, *build_runtime_arguments(selection)]
-
-
 def hooks():
     command_line = shlex.join([*helper(), "feedback", "hook"])
     return {event: [{"hooks": [{"type": "command", "command": command_line, "timeout": 3}]}]
             for event in EVENTS}
 
 
-def toml(value):
-    if isinstance(value, dict):
-        return "{" + ", ".join(f"{key} = {toml(item)}" for key, item in value.items()) + "}"
-    if isinstance(value, list):
-        return "[" + ", ".join(map(toml, value)) + "]"
-    return json.dumps(value)
-
-
 def chat(root, args):
     require(sys.stdin.isatty() and sys.stdout.isatty(), "Feedback chat requires an interactive terminal.")
     revision, selection = settings(root, args.role, args.overrides)
     instructions = instruction(args.role, revision)
-    env = environment()
-    runtime = selection["runtime"]
-    argv = command(selection)
+    feedback = {}
     if fb.enabled(root):
-        env[CHAT] = json.dumps({"project": str(fb.storage(root)), "launch": uuid.uuid4().hex, "runtime": runtime,
-                                "role": args.role, "revision": revision, "notices": not args.inspect_only})
-        if runtime == "codex":
-            argv += ["-c", "hooks=" + toml(hooks())]
-        else:
-            argv += ["--settings", json.dumps({"hooks": hooks()})]
-    if runtime == "codex":
-        argv += ["-c", "developer_instructions=" + json.dumps(instructions)]
-    else:
-        argv += ["--append-system-prompt", instructions]
-    return {"exit_code": subprocess.run(argv, cwd=root, env=env).returncode}
+        marker = {"project": str(fb.storage(root)), "launch": uuid.uuid4().hex, "runtime": selection["runtime"],
+                  "role": args.role, "revision": revision, "notices": not args.inspect_only}
+        feedback = {"hooks": hooks(), "env": {CHAT: json.dumps(marker)}}
+    return {"exit_code": open_chat(selection, root, instructions, **feedback)}
 
 
 def registration(root, payload, marker):
@@ -131,7 +99,7 @@ def emit(message):
 
 def spawn(root, command_name, *arguments):
     subprocess.Popen([*helper(), "--project", str(root), "feedback", command_name, *arguments],
-                     cwd=root, env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     cwd=root, env=detached_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -347,37 +315,6 @@ eligible IDs means insufficient evidence. Silence does not prove improvement.
     return prompt, set(original), eligible, sensitive
 
 
-def json_lines(data):
-    for line in data.splitlines():
-        try:
-            value = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            yield value
-
-
-def observe(selection, prompt):
-    argv = command(selection)
-    if selection["runtime"] == "codex":
-        argv[1:1] = ["exec", "--json", "--ephemeral", "--skip-git-repo-check"]
-        argv.append("-")
-    else:
-        argv += ["-p", "--output-format", "json", "--no-session-persistence"]
-    with tempfile.TemporaryDirectory(prefix="neumann-observer-") as working:
-        result = subprocess.run(argv, input=prompt, encoding="utf-8", stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, cwd=working, env=environment(), timeout=180)
-    require(result.returncode == 0, "Native Observer did not complete.")
-    if selection["runtime"] == "codex":
-        returns = [event["item"]["text"] for event in json_lines(result.stdout)
-                   if event.get("type") == "item.completed" and event.get("item", {}).get("type") == "agent_message"]
-        require(returns, "Native Observer returned no final message.")
-        return json.loads(returns[-1])
-    returned = json.loads(result.stdout)
-    require(not returned.get("is_error"), "Native Observer reported failure.")
-    return json.loads(returned["result"])
-
-
 def review(root):
     if not fb.enabled(root):
         return {}
@@ -390,7 +327,7 @@ def review(root):
                 return {}
             revision, selection = settings(root, "observer")
             prompt, available, eligible, sensitive = review_brief(root, inbox, batch, revision)
-            returned = observe(selection, prompt)
+            returned = json.loads(ask(selection, prompt, timeout=180))
             validated, assessments = fb.validate_review(returned, available, eligible, sensitive)
             if fb.enabled(root):
                 inbox.return_review(batch, validated, assessments)
@@ -459,18 +396,6 @@ def decide_handoff(root, inbox, proposal, marker, notice, launch):
     return False
 
 
-def launch_coordinator(target, receipt):
-    argv = command(receipt["selection"])
-    if receipt["selection"]["runtime"] == "codex":
-        argv[1:1] = ["exec", "--json"]
-        argv += ["-"]
-    else:
-        argv += ["-p", "--verbose", "--output-format", "stream-json"]
-    prompt = fb.opening(target, receipt)
-    return subprocess.Popen(argv, cwd=target, env=environment(), stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8"), prompt
-
-
 def deliver(root, identifier):
     if not fb.enabled(root):
         return {}
@@ -483,43 +408,34 @@ def deliver(root, identifier):
         if prepared is None:
             return {"handoff": "review_changed"}
         target, receipt = prepared
-        if not shutil.which(command(receipt["selection"])[0]):
-            inbox.update_delivery(identifier, {"starting"}, delivery="manual")
-            return {"handoff": "manual"}
-        child, prompt = launch_coordinator(target, receipt)
-    except (OSError, Refused, ValueError, KeyError):
+        opening = fb.opening(target, receipt).encode()
+        coordinator = Turn(receipt["selection"], target)
+    except (OSError, ValueError, KeyError, Refused):
         inbox.update_delivery(identifier, {"starting"}, delivery="manual")
         return {"handoff": "manual"}
+
+    def launched(session):
+        try:
+            file = fb.handoff_file(target, receipt["handoff"])
+            with fb.locked(file.parent):
+                saved = fb.read(file)
+                saved.setdefault("native_session", session)
+                fb.save(file, saved)
+            inbox.update_delivery(identifier, {"starting"}, delivery="launched")
+        except FAILURES:
+            pass  # The Coordinator is already running, so its delivery ends as uncertain.
+
     try:
-        with child:
-            child.stdin.write(prompt)
-            child.stdin.close()
-            for line in child.stdout:
-                for event in json_lines(line):
-                    identity = native_coordinator(event)
-                    if identity:
-                        file = fb.handoff_file(target, receipt["handoff"])
-                        with fb.locked(file.parent):
-                            saved = fb.read(file)
-                            saved.setdefault("native_session", identity)
-                            fb.save(file, saved)
-                        inbox.update_delivery(identifier, {"starting"}, delivery="launched")
-            child.wait()
-    except (OSError, ValueError):
-        pass
+        status = coordinator.run(opening, on_session=launched)
+    except NotStarted:
+        inbox.update_delivery(identifier, {"starting"}, delivery="manual")
+        return {"handoff": "manual"}
+    except OSError:
+        status = None  # It started, so a second Coordinator must not.
     # An observed runtime identity does not prove receipt, ownership or landing.
-    inbox.update_delivery(identifier, {"starting", "launched"}, delivery="uncertain",
-                          launch_exit=child.returncode)
+    inbox.update_delivery(identifier, {"starting", "launched"}, delivery="uncertain", launch_exit=status)
     reconcile(root, inbox)
     return {"handoff": inbox.inspect(identifier)["proposal"]["delivery"]}
-
-
-def native_coordinator(event):
-    if event.get("type") == "thread.started":
-        return event.get("thread_id")
-    if event.get("type") == "system" and event.get("subtype") == "init":
-        return event.get("session_id")
-    return None
 
 
 def reconcile(root, inbox):
@@ -547,9 +463,8 @@ def reconcile(root, inbox):
 def claim(root, token):
     file = fb.handoff_file(FACTORY_ROOT, token)
     require(fb.storage(root, "feedback-handoffs") == file.parent, "Claim must run in the Factory repository.")
-    runtime, session, thread = runtime_identity()
-    owner = thread or session
-    require(runtime and owner, "Handoff claim requires an identifiable native Coordinator session.")
+    owner = current_chat().id
+    require(owner, "Handoff claim requires an identifiable native Coordinator session.")
     with fb.locked(file.parent):
         receipt = fb.read(file)
         require(receipt is not None, "Unknown Factory handoff.")
@@ -564,11 +479,10 @@ def claim(root, token):
 def request_decision(root, token, message):
     file = fb.handoff_file(FACTORY_ROOT, token)
     require(fb.storage(root, "feedback-handoffs") == file.parent, "Request must come from the Factory repository.")
-    _, session, thread = runtime_identity()
+    owner = current_chat().id
     with fb.locked(file.parent):
         receipt = fb.read(file)
-        require(receipt and (thread or session) and receipt.get("owner") == (thread or session)
-                and receipt["status"] in {"owned", "stall"}, "Request requires the active owning Coordinator.")
+        require(receipt and owner and receipt.get("owner") == owner and receipt["status"] in {"owned", "stall"}, "Request requires the active owning Coordinator.")
         question = fb.clean_text(message)
         receipt["request"] = {"id": digest(question.encode()), "text": question}
         fb.save(file, receipt)
@@ -698,11 +612,10 @@ def outcome(root, args):
         file = fb.handoff_file(FACTORY_ROOT, args.handoff)
         require(fb.storage(root, "feedback-handoffs") == file.parent,
                 "Handoff outcomes must come from the separate Factory repository checkout.")
-        _, session, thread = runtime_identity()
+        owner = current_chat().id
         with fb.locked(file.parent):
             receipt = fb.read(file)
-            require(receipt and (thread or session) and receipt.get("owner") == (thread or session)
-                    and receipt.get("run", run_id) == run_id,
+            require(receipt and owner and receipt.get("owner") == owner and receipt.get("run", run_id) == run_id,
                     "Outcome must come from the owning Coordinator and run.")
             require(receipt["status"] in {"owned", "stall", kind}, "Handoff outcome is already final.")
             if kind == "landing":
@@ -774,4 +687,4 @@ def execute(root, args):
         return inbox.show(revised, fb.enabled(root), factory_review)
     target, receipt = prepared
     return {"opening": fb.opening(target, receipt),
-            "settings": receipt["selection"], "argv": build_runtime_arguments(receipt["selection"])}
+            "settings": receipt["selection"], "argv": launch_args(receipt["selection"])}

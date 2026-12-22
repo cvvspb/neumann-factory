@@ -29,8 +29,11 @@ Keep the Factory CLI and its Python modules standard-library only. Put
 reusable logic in `neumann_factory/`. When adding runtime modules, cover them
 in revision checks and snapshots. Isolated evaluation exports every module in
 `neumann_factory/`.
-Launch agents through the installed Codex and Claude Code CLIs. Do not introduce
-a scheduler, database, permanent observer or automatic policy updates.
+Launch agents through the installed Codex and Claude Code CLIs. Keep everything
+specific to launching them and reading their output in
+`neumann_factory/agents.py`. Do not add direct model API calls, a provider
+registry or automatic model routing. Do not introduce a scheduler, database,
+permanent observer or automatic policy updates.
 Record justified future work in `TODO.md` with a trigger.
 
 Preserve unrelated work. Never move project requirements into `.agent/`.

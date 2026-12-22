@@ -194,7 +194,7 @@ class TracingTests(FactoryCase):
             submit.assert_not_called()
 
     def test_nesting_binds_the_active_full_desktop_turn(self):
-        from neumann_factory.codex import coordinator_context
+        from neumann_factory.tracing import coordinator_context
         session = "00000000-0000-4000-8000-000000000001"
         turn = "00000000-0000-4000-8000-000000000002"
         home = self.area / "codex"
