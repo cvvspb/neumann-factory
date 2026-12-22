@@ -419,7 +419,8 @@ if sys.argv[1] == '-p':
         state["role_settings"]["observer"] = state["role_settings"]["builder"]
         state["invocations"].append({"id": str(uuid.uuid4()), "role": "observer", "context": {"identity": {}},
                                      "requested": dict.fromkeys(("runtime", "model", "effort"), "fixture"),
-                                     "settlement": {"outcome": "registered", "report_id": "observer-report"}})
+                                     "settlement": {"outcome": "registered", "report_id": "observer-report",
+                                                    "session_id": str(uuid.uuid4())}})
         state["reports"].append({"id": "observer-report", "kind": "observer", "path": "artifacts/report.json",
                                  "sha256": "0" * 64, "invocation_id": state["invocations"][0]["id"], "assignment_id": 1,
                                  "attempt": 1, "review_context": None, "capture": []})
