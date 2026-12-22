@@ -54,7 +54,7 @@ branch moving independently SHALL have no effect on that pin.
 
 #### Scenario: Work freely during building
 
-- **WHEN** the Coordinator edits ordinary files, creates commits, incorporates parallel work or updates ordinary configured guides during building
+- **WHEN** the Builder edits ordinary files or configured guides, or the Coordinator commits its work or incorporates parallel work, during building
 - **THEN** normal progress, Builder reporting, resume and external development diagnostics work without adopting the checkout, even with uncommitted work
 - **AND** handoff and resume distinguish the observed checkout from a pinned candidate and do not treat ordinary development as a mismatch
 - **AND** the helper still protects the saved agreement, project identity, role selections and evidence integrity
@@ -429,9 +429,8 @@ SHALL accept a positional explanation.
 
 - **WHEN** the Coordinator runs `integrate` on reviewed, committed work with no running Builder
 - **THEN** Factory pins the clean candidate, enters verifying and executes the required checks
-- **AND** the reviewed work may have been produced directly by the Coordinator
 - **AND** the result identifies the candidate and check outcomes without committing files or automatically dispatching a Verifier
-- **AND** a registered Builder report is optional
+- **AND** a missing Builder report is shown and does not stop integration
 
 #### Scenario: Integrate after a failed Builder handoff
 
@@ -586,3 +585,40 @@ report if it finds the agreement wrong.
 
 - **WHEN** a worker returns a report for the agreement as it stood before an amendment
 - **THEN** the report stays inspectable and does not count
+
+### Requirement: Leave project changes to the Builder
+
+The Coordinator SHALL NOT edit the project's files during a run. The Builder
+SHALL make every change to code, tests, guides and configuration, including
+repairs. The Coordinator SHALL write assignments, briefs, amendments and
+delivery checklists, review the Builder's work and commit it. The Factory SHALL
+report changes that no Builder report covers and SHALL NOT refuse them.
+
+#### Scenario: One runtime for every role
+
+- **WHEN** the user asks for the same runtime or model in every role, or asks one agent to run the whole process
+- **THEN** the Coordinator still dispatches a separate Builder and a separate Verifier with those settings
+
+#### Scenario: Review finds a problem
+
+- **WHEN** the Coordinator's review, a check or the Verifier finds a problem in the project's files
+- **THEN** the Coordinator gives the findings to the Builder in a brief, after `repair` if the candidate is pinned
+- **AND** the Coordinator makes no fix itself, however small
+
+#### Scenario: No Builder can run
+
+- **WHEN** the selected Builder runtime cannot start or finish the work
+- **THEN** the Coordinator tells the user what failed and what it recommends, and does not write the change itself
+
+#### Scenario: Integrate changes without a Builder report
+
+- **WHEN** `integrate` pins a commit that differs from the previously integrated commit, or from the starting commit at the first integration, and no Builder report was registered since then
+- **THEN** integration goes ahead and records that no Builder report covers the changes between the two commits
+- **AND** the results of `integrate`, `resume` and `complete` list it under `unreported_changes`, and the handoff shows it
+- **AND** the entry stays for the rest of the run, including after a repair, an amendment and a later Builder report
+
+#### Scenario: Integrate changes with a Builder report
+
+- **WHEN** a Builder report was registered since the previous integration, or since the start at the first integration
+- **THEN** integration adds no entry
+- **AND** integrating the same commit again or retrying checks on the pin adds none either

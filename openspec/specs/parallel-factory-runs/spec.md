@@ -170,7 +170,7 @@ SHALL remain unchanged.
 For Neumann Factory deliveries, a repository-local script SHALL automate
 preparation, checked local landing, evidence archival and cleanup. The
 Coordinator SHALL retain responsibility for checking the exact combined
-result, scope decisions and resolving conflicts. The reusable Factory CLI,
+result, scope decisions and getting conflicts resolved. The reusable Factory CLI,
 run lifecycle and consumer project configuration SHALL remain independent
 of this script.
 
@@ -191,7 +191,7 @@ of this script.
 
 - **WHEN** the Coordinator reviews a prepared candidate, including a clean rebase
 - **THEN** the Coordinator instructions require comparing the verified change, intervening target changes and combined diff, checking interactions and lost behaviour against both accepted scopes, and exercising plausible failures with focused tests where useful
-- **AND** the Coordinator may resolve in-scope problems and stops for a user decision if the accepted behaviours conflict
+- **AND** the Coordinator may finish a rebase conflict in the detached candidate when keeping both sides unchanged resolves it, hands any other in-scope problem to a Builder in another run, and stops for a user decision if the accepted behaviours conflict
 - **AND** a moved target alone does not trigger an extra Verifier session, while a resolution that changes the verified feature result still requires fresh feature checks and a fresh verdict under the existing delivery rules
 
 #### Scenario: Advance only to the reviewed and checked result

@@ -136,8 +136,8 @@ validation and shared-branch update safeguards for that merge.
 The Designer SHALL hand off the existing worktree, target branch, feature
 branch, base commit, bounded outcome, accepted project revision and exact
 binding paths. The Coordinator SHALL verify the accepted contents against that
-revision, take over edits in the same worktree, start the run there and own
-delivery integration and cleanup.
+revision, take over the same worktree, start the run there and own delivery
+integration and cleanup. The Builder SHALL make the changes to the project.
 
 #### Scenario: The Coordinator receives the Designer's worktree
 
