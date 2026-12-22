@@ -796,7 +796,9 @@ worktree for delivery.
    import sys
 
    factory, project, run_id, commit = sys.argv[1:]
-   sys.path.append(factory)
+   sys.path.insert(0, factory)
+   import neumann_factory
+   sys.path.remove(factory)
    from neumann_factory.run import Run
 
    progress = Run.read(Path(project).resolve(), run_id).progress

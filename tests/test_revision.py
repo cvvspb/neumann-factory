@@ -8,7 +8,8 @@ import sys
 from unittest.mock import patch
 
 from factory_case import (
-    SOURCE, STANDALONE_ROLES, VERSION_POLICY_KEY, commit, FactoryCase, git, make_repo, plant_stray_modules,
+    SOURCE, STANDALONE_ROLES, VERSION_POLICY_KEY, commit, FactoryCase, git, make_repo,
+    plant_other_package, plant_stray_modules,
 )
 
 
@@ -42,13 +43,11 @@ class FactoryRevisionTests(FactoryCase):
     def test_stray_files_in_the_installation_never_replace_a_module(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
         plant_stray_modules(self.framework, self.framework / "tracing")
-        impostor = self.area / "elsewhere/neumann_factory"
-        impostor.mkdir(parents=True)
-        (impostor / "__init__.py").write_text("raise SystemExit('Another package was loaded.')\n")
+        other = {"PYTHONPATH": plant_other_package(self.area)}
         helper = [str(self.framework / "neumann-factory"), "--project", str(self.root), "roles"]
         # The plugin reads its event after every import and reports that this one is empty.
         plugin = [str(self.framework / "tracing/langsmith.py"), "--prepare"]
-        for flags, extra in ((), {}), (("-I",), {}), ((), {"PYTHONPATH": str(impostor.parent)}):
+        for flags, extra in ((), {}), (("-I",), {}), ((), other):
             with self.subTest(flags=flags, extra=extra):
                 run = {"env": {**os.environ, **extra}, "input": "", "capture_output": True, "text": True}
                 result = subprocess.run([sys.executable, *flags, *helper], **run)

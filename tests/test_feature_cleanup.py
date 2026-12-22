@@ -1,12 +1,13 @@
 """The operating guide's cleanup recipe."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 from textwrap import dedent
 import unittest
 
-from factory_case import SOURCE, commit, git, make_repo
+from factory_case import SOURCE, commit, git, make_repo, plant_other_package, plant_stray_modules
 from run_records import write_run
 
 
@@ -50,6 +51,15 @@ class FeatureCleanupTests(unittest.TestCase):
         self.assertEqual(git(self.primary, "rev-parse", "main"), landed)
         self.assertEqual(git(self.primary, "rev-parse", "unrelated"), self.tip)
         return result
+
+    def test_stray_files_in_the_factory_folder_never_replace_a_module(self):
+        git(self.primary, "merge", "--ff-only", self.tip)
+        factory = self.home / "factory"
+        shutil.copytree(SOURCE / "neumann_factory", factory / "neumann_factory")
+        plant_stray_modules(factory)
+        result = self.cleanup_feature(FACTORY=str(factory), PYTHONPATH=plant_other_package(self.home))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.project.exists())
 
     def test_delivery_removes_only_the_landed_branch_and_worktree(self):
         git(self.primary, "merge", "--ff-only", self.tip)

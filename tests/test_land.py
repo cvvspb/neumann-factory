@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from factory_case import plant_stray_modules
+from factory_case import plant_other_package, plant_stray_modules
 from run_records import REVIEW, write_run
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -167,6 +167,8 @@ class LandingTests(LandingFixture):
             shutil.copytree(SOURCE / folder, factory / folder)
         plant_stray_modules(factory, factory / "tools")
         self.script = factory / "tools/land.py"
+        self.assertTrue(self.prepare().is_file())
+        self.env.update(PYTHONSAFEPATH="1", PYTHONPATH=plant_other_package(self.area))
         self.assertTrue(self.prepare().is_file())
 
     def test_prepare_refuses_to_archive_target_edits_to_the_verified_change(self):

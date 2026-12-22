@@ -7,4 +7,5 @@
 ## 2. Coverage
 
 - [x] 2.1 Plant a stray file for every standard-library module and run each
-  command, also under `python -I` and with another package on `PYTHONPATH`.
+  command and the cleanup recipe, also when Python skips the script's folder
+  and with another package on `PYTHONPATH`.

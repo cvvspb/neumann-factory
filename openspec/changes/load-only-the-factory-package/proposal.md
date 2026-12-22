@@ -17,10 +17,11 @@ problem with their own folder and the Factory folder, also under `python -I`.
 - They load the `neumann_factory` package from the checkout beside them and
   take the Factory folder off the search path again. Submodules load from the
   package itself, so nothing needs the folder afterwards. Putting the folder
-  last would also protect the standard library, but another `neumann_factory`
-  on `PYTHONPATH` would then load instead of the adjacent one.
-- The guide's manual cleanup recipe runs Python in isolated mode and adds the
-  Factory folder last.
+  last is not enough. Python would still search it for optional modules that the
+  platform lacks, such as `msvcrt` on macOS, and another `neumann_factory` on
+  `PYTHONPATH` would load instead of the adjacent one.
+- The guide's manual cleanup recipe runs Python in isolated mode and loads the
+  package the same way.
 
 ## Capabilities
 

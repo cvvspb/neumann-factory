@@ -41,6 +41,14 @@ def plant_stray_modules(*folders):
             (folder / f"{name}.py").write_text("import os\nos.write(2, b'A stray module ran.')\nos._exit(99)\n")
 
 
+def plant_other_package(folder):
+    """Return a search path entry holding a different neumann_factory package, which fails to import."""
+    package = folder / "elsewhere/neumann_factory"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("raise SystemExit('Another package was loaded.')\n")
+    return str(package.parent)
+
+
 def read_run(directory):
     """Read a saved run as one mapping. The section names are only spelled out here."""
     record = json.loads((directory / "run.json").read_bytes())
