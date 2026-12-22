@@ -19,9 +19,7 @@ class RecordOwnershipTests(unittest.TestCase):
                  SOURCE / "tools/land.py", SOURCE / "tracing/langsmith.py", SOURCE / "evaluation/runtime_evidence.py"]
         for path in paths:
             tree = ast.parse(path.read_text())
-            # The native evaluation route reads results recorded before Factory dispatch existed.
-            nodes = [node for item in tree.body if getattr(item, "name", "") != "report_handoff"
-                     for node in ast.walk(item)]
+            nodes = list(ast.walk(tree))
             named = {node.value for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, str)}
             named |= {node.attr for node in nodes if isinstance(node, ast.Attribute) and node.attr.startswith("_")}
             if path.name == "runtime_evidence.py":

@@ -12,7 +12,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from evaluation import delivery, grading, pilot, runner_resources as resources
+from evaluation import codex_solver, delivery, grading, pilot, runner_resources as resources
+from neumann_factory.project import PACKAGE_SOURCES
+
+FACTORY_FILES = (*delivery.FACTORY_DEFINITIONS, *sorted(PACKAGE_SOURCES))
 
 
 class DeliveryTests(unittest.TestCase):
@@ -76,48 +79,63 @@ class DeliveryTests(unittest.TestCase):
         delivery.git(pristine, "apply", "--check", "-", data=frozen)
 
     def test_factory_install_keeps_selected_revision_and_omits_unrelated_blobs(self):
-        for relative in delivery.LEGACY_FACTORY_FILES:
+        for relative in (*delivery.FACTORY_DEFINITIONS, "evidence/solution.txt", "neumann_factory/run.py",
+                         "neumann_factory/notes.txt", "tools/helper.py"):
             self.write(relative, f"v1 {relative}\n".encode())
-        self.write("evidence/solution.txt", b"unrelated implementation\n")
         self.commit("first Factory revision")
         first = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
         secret_blob = delivery.git(self.repo, "rev-parse", first + ":evidence/solution.txt").decode().strip()
         self.write("roles/builder.md", b"v2 builder\n")
-        for relative in delivery.FACTORY_FILES:
-            if relative.startswith("neumann_factory/"):
-                self.write(relative, f"v2 {relative}\n".encode())
-        self.write("neumann_factory/unrelated.py", b"unrelated implementation\n")
+        self.write("neumann_factory/agents.py", b"v2 agents\n")
         self.commit("second Factory revision")
         second = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
         self.assertEqual(delivery.resolve_factories(self.repo, [first, second], True), [first, second])
         with self.assertRaises(delivery.EvaluationError):
             delivery.resolve_factories(self.repo, [first, first], True)
 
-        for name, pin, expected in (("first", first, delivery.LEGACY_FACTORY_FILES),
-                                    ("second", second, delivery.FACTORY_FILES)):
+        for name, pin, modules in (("first", first, ["run"]), ("second", second, ["agents", "run"])):
             dest = self.root / name
-            self.assertEqual(delivery.factory_install(self.repo, pin, dest), expected)
+            expected = {*delivery.FACTORY_DEFINITIONS, *(f"neumann_factory/{module}.py" for module in modules)}
+            self.assertEqual(set(delivery.factory_install(self.repo, pin, dest)), expected)
+            self.assertEqual({str(path.relative_to(dest)) for path in dest.rglob("*")
+                              if path.is_file() and ".git" not in path.parts}, expected)
             self.assertEqual(delivery.git(dest, "rev-parse", "HEAD").decode().strip(), pin)
             self.assertEqual(delivery.git(dest, "rev-list", "--all", "--count").strip(), b"1")
             self.assertFalse(delivery.git(dest, "remote"))
-            self.assertEqual(delivery.git(dest, "show", pin + ":roles/builder.md"),
-                             (dest / "roles/builder.md").read_bytes())
-            self.assertFalse((dest / "evidence/solution.txt").exists())
-            self.assertFalse((dest / "neumann_factory/unrelated.py").exists())
-            if pin == first:
-                self.assertFalse((dest / "neumann_factory").exists())
-            else:
-                self.assertEqual(delivery.git(dest, "show", pin + ":neumann_factory/run.py"),
-                                 (dest / "neumann_factory/run.py").read_bytes())
+            for relative in expected:
+                self.assertEqual(delivery.git(dest, "show", f"{pin}:{relative}"), (dest / relative).read_bytes())
             missing = subprocess.run(["git", "-C", str(dest), "cat-file", "-e", secret_blob], check=False)
             self.assertNotEqual(missing.returncode, 0)
+
+    def test_a_factory_revision_without_dispatch_is_refused(self):
+        for relative in delivery.FACTORY_DEFINITIONS:
+            self.write(relative, b"Factory definition\n")
+        self.commit("Single-file Factory")
+        commit = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
+        installed = self.root / "installed"
+        with self.assertRaisesRegex(delivery.EvaluationError, "cannot be evaluated"):
+            delivery.factory_install(self.repo, commit, installed)
+        self.assertFalse(installed.exists())
+
+        self.write("neumann-factory", b"print('usage: neumann-factory {init,start,launch,complete}')\n", root=installed)
+        args = SimpleNamespace(factory=installed, workspace=self.repo)
+        with self.assertRaisesRegex(RuntimeError, "launches workers with dispatch"):
+            codex_solver.factory_launch(args, None, {"roles": {}}, "fixture-model", "high", self.root)
+
+    def test_the_scored_suite_takes_one_factory_revision(self):
+        argv = ["delivery.py", "compare", str(self.root / "out"), "--suite", "freeze.json", "--runtime-preflight",
+                "runtime.json", "--driver", "driver", "--factory-repo", str(self.repo), "--factory-revision", "a",
+                "--factory-revision", "b", "--factory-only"]
+        with patch.object(sys, "argv", argv), redirect_stderr(StringIO()) as err, self.assertRaises(SystemExit):
+            delivery.main()
+        self.assertIn("one Factory revision", err.getvalue())
+        self.assertFalse((self.root / "out").exists())
 
     def test_reference_in_exposed_factory_role_or_module_excludes_scoring(self):
         reference_line = b"return the complete private reference implementation"
         case = SimpleNamespace(reference=b"+" + reference_line + b"\n", inputs={})
-        for files, path in ((delivery.LEGACY_FACTORY_FILES, "roles/builder.md"),
-                            (delivery.FACTORY_FILES, "neumann_factory/evidence.py")):
-            for relative in files:
+        for path in ("roles/builder.md", "neumann_factory/evidence.py"):
+            for relative in FACTORY_FILES:
                 self.write(relative, b"Factory instructions\n")
             self.write(path, reference_line + b"\n")
             self.commit("Ship the reference in " + path)
@@ -131,7 +149,7 @@ class DeliveryTests(unittest.TestCase):
                      b"--- a/example.py\n+++ b/example.py\n"
                      b"@@ -1 +1 @@\n-    raise NotImplementedError\n+    return None\n")
         case = SimpleNamespace(reference=reference, inputs={})
-        for relative in delivery.FACTORY_FILES:
+        for relative in FACTORY_FILES:
             self.write(relative, b"Factory instructions\n")
         role = "roles/builder.md"
         self.write(role, b"    return None\n")
@@ -159,7 +177,7 @@ class DeliveryTests(unittest.TestCase):
         reference = grading.Case(selections[0]).reference
         short_line = reference.splitlines()[-1].removeprefix(b"+")
         self.assertLess(len(short_line), 30)
-        for relative in delivery.FACTORY_FILES:
+        for relative in FACTORY_FILES:
             self.write(relative, b"Factory instructions\n")
 
         def solved(case, folder, driver, mode, repo, commit):
@@ -389,7 +407,7 @@ else:
         factory_repo = self.root / "framework-source"
         factory_repo.mkdir()
         delivery.git(factory_repo, "init", "--quiet")
-        for name in delivery.FACTORY_FILES:
+        for name in FACTORY_FILES:
             self.write(name, (source / name).read_bytes(), root=factory_repo)
         if scored:
             self.write("evaluation/cases/django__django-12983/reference.patch",
@@ -522,10 +540,10 @@ else:
         self.assertEqual(coordinator["thread_id"], "00000000-0000-4000-8000-000000000002")
         self.assertEqual(coordinator["observed"], {"runtime": "codex", "model": "unknown", "effort": "unknown"})
         self.assertEqual({item["source"] for item in state["inputs"] if item["role"] == "framework"},
-                         set(delivery.FACTORY_FILES))
+                         set(FACTORY_FILES))
         roles = {"designer", "coordinator", "builder", "verifier", "observer"}
         self.assertEqual(set(state["role_settings"]), roles)
-        self.assertEqual({path for path in delivery.FACTORY_FILES if path.startswith("roles/")},
+        self.assertEqual({path for path in FACTORY_FILES if path.startswith("roles/")},
                          {f"roles/{role}.md" for role in roles})
         self.assertEqual(state["role_settings"]["builder"]["effort"], "low")
         self.assertEqual(state["role_settings"]["verifier"]["runtime"], "codex")
@@ -667,7 +685,7 @@ else:
             root, folder, process = probe(batch, "model-free", "factory", None, "--preflight")
             self.assertEqual(process["exit_code"], 0, (folder / "driver.stderr").read_text())
             self.assertEqual(resources.read_json(root / "isolation-probe.json")["factory_files"],
-                             list(delivery.FACTORY_FILES))
+                             list(FACTORY_FILES))
             self.assertFalse((root / "test-command/overrides.json").exists())
             root, folder, process = probe(batch, "runtime-preflight", "factory", settings, "--runtime-preflight")
             self.assertEqual(process["exit_code"], 0, (folder / "driver.stderr").read_text())

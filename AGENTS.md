@@ -27,7 +27,8 @@ includes CLI commands and flags. Avoid compatibility wrappers and aliases.
 
 Keep the Factory CLI and its Python modules standard-library only. Put
 reusable logic in `neumann_factory/`. When adding runtime modules, cover them
-in revision checks, snapshots and isolated evaluation.
+in revision checks and snapshots. Isolated evaluation exports every module in
+`neumann_factory/`.
 Launch agents through the installed Codex and Claude Code CLIs. Do not introduce
 a scheduler, database, permanent observer or automatic policy updates.
 Record justified future work in `TODO.md` with a trigger.

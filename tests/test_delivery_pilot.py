@@ -17,6 +17,7 @@ from run_records import write_run
 FIX = "test/units/test_fixture.py::test_fix"
 PRESERVE = "test/units/test_fixture.py::test_preserve"
 FACTORY_REVISION = "f" * 40
+WORKER_TURNS = (("builder", 2), ("builder", 2), ("verifier", 3), ("observer", 4))
 
 
 class ScoredPilotTests(unittest.TestCase):
@@ -108,7 +109,7 @@ class ScoredPilotTests(unittest.TestCase):
             "observed_reference": reference, "timings": {"baseline": baseline_times, "reference": reference_times},
         })
 
-    def write_probe(self, folder, case, mode, *, names=(), native_transport=False):
+    def write_probe(self, folder, case, mode, *, runtime=False):
         folder.mkdir(parents=True)
         root = folder / "attempt-root"
         workspace = root / "workspace"
@@ -118,7 +119,7 @@ class ScoredPilotTests(unittest.TestCase):
                 "--platform", case.manifest["platform"], "--probe-config", str(root / "isolation-probe.json")]
         if mode == "factory":
             argv.extend(["--factory", str(root / "factory")])
-        argv.append("--runtime-preflight" if names else "--preflight")
+        argv.append("--runtime-preflight" if runtime else "--preflight")
         process = self.process(argv)
         resources.write_json(folder / "prepare.json", {
             **self.process([*self.docker_command(case), case.manifest["image_pin"], "delivery-evaluation", case.target]),
@@ -135,8 +136,8 @@ class ScoredPilotTests(unittest.TestCase):
         relay_output = runtime_evidence.PUBLIC_ISOLATION + "\nFixture public check output.\n"
         checks = folder / "public-checks"
         checks.mkdir()
-        for index in range(len(names) or 1):
-            request = UUID(int=index + 20).hex
+        for index in range(5 if runtime and mode == "factory" else 1):
+            request = self.request(index)
             resources.write_json(checks / (request + ".json"), {
                 "status": 0, "output": relay_output, "timed_out": False, "start_monotonic": 2, "end_monotonic": 3,
                 "argv": [*self.docker_command(case), "--read-only", *resources.bind(workspace, "/workspace"),
@@ -145,15 +146,11 @@ class ScoredPilotTests(unittest.TestCase):
                          "public-check", *json.loads(case.public_check)["argv"]],
             })
         stdout = "brief readable; public network and private paths unavailable\n"
-        if names:
-            runtime_root = root / "private-runtime" / "sessions"
+        if runtime:
             root_id = str(UUID(int=1))
-            for index, role in enumerate(names):
-                name = str(UUID(int=index + 1))
-                request = UUID(int=index + 20).hex
-                children = [{"agent_id": str(UUID(int=i + 1))} for i in range(1, len(names))] if index == 0 else []
-                self.write_rollout(runtime_root, name, parent=root_id if index else None, role=role,
-                                   spawn=children, probe=(probe, marker, request), native_transport=native_transport)
+            self.write_rollout(root / "private-runtime/sessions", root_id, probe=(probe, marker, self.request(0)))
+            if mode == "factory":
+                self.write_workers(root, folder, WORKER_TURNS, probe=(probe, marker))
             result.update(session_id=root_id, requested_model=self.settings["model"],
                           requested_effort=self.settings["effort"])
             evidence = runtime_evidence.collect_runtime(root, folder, result, self.settings, mode, process,
@@ -379,17 +376,20 @@ class ScoredPilotTests(unittest.TestCase):
             self.assertEqual(sum(event == "attempted" for event, _ in events), 0 if blocked else 12)
 
     def write_rollout(self, directory, name, model="test-model", effort="high", runtime="fixture",
-                      parent=None, usage=True, spawn=(), role=None, agent_path=None, probe=None,
-                      filename=None, native_transport=False):
+                      parent=None, usage=True, spawn=(), probe=None, filename=None, native_transport=False,
+                      opening=None):
         directory.mkdir(parents=True, exist_ok=True)
         prompt = {"id": name, "cli_version": runtime}
         if parent:
-            prompt["source"] = {"subagent": {"thread_spawn": {
-                "parent_thread_id": parent, "agent_role": role, "agent_path": agent_path,
-            }}}
+            prompt["source"] = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}
         entries = [("session_meta", prompt),
                    ("turn_context", {"model": model, "effort": effort}),
                    ("event_msg", {"type": "task_started", "turn_id": name})]
+        if opening:
+            # Codex records the opening as either event.
+            entries.append(("response_item", {"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": opening}]}) if "Factory role: builder" in opening
+                else ("event_msg", {"type": "user_message", "message": opening}))
         if usage:
             for tokens in (10, 20):
                 entries.append(("event_msg", {"type": "token_count", "info": {
@@ -465,48 +465,33 @@ class ScoredPilotTests(unittest.TestCase):
             with self.subTest(argv=argv), self.assertRaises(ValueError):
                 worker_arguments({"argv": argv, "prompt": prompt}, worker)
 
-    def test_dispatch_preflight_links_four_turns_to_captures_and_distinct_receipts(self):
-        attempt = self.root / "attempt"
-        folder = self.root / "saved"
-        folder.mkdir()
+    def request(self, index):
+        return UUID(int=index + 20).hex
+
+    def write_workers(self, attempt, folder, turns, *, probe=None, **last_turn):
+        """Save each worker turn's rollout and the invocation the Factory recorded for it."""
         private = attempt / "private-runtime/sessions"
-        probe = attempt / "test-command/probe.py"
-        metadata = {"runtime": self.settings["runtime"], "session_id": str(UUID(int=1)),
-                    "probe_nonce": "a" * 32, "worker_route": "dispatch"}
-        marker = runtime_evidence.runtime_probe_marker(metadata, "factory", FACTORY_REVISION)
         run = folder / "factory-runs/run"
-        reports, invocations = [], []
-        self.write_rollout(private, metadata["session_id"], probe=(probe, marker, "1" * 32))
-        for index, (role, session_number) in enumerate(
-            (("builder", 2), ("builder", 2), ("verifier", 3), ("observer", 4)), start=2
-        ):
+        reports, invocations, opened = [], [], set()
+        for index, (role, session_number) in enumerate(turns, start=1):
             invocation, session = str(UUID(int=index + 10)), str(UUID(int=session_number))
-            attempt_path = private / f"turn-{index}.jsonl"
-            self.write_rollout(private, session, filename=attempt_path.stem,
-                               probe=(probe, marker, f"{index:032x}"))
-            events = attempt_path.read_text().splitlines()
-            opening = f"Factory role: {role}\nCurrent invocation ID: {invocation}\n"
-            if role == "builder":
-                events.insert(3, json.dumps({"type": "response_item", "payload": {
-                    "type": "message", "role": "user", "content": [{"type": "input_text", "text": opening}],
-                }}))
-            else:
-                events.insert(3, json.dumps({"type": "event_msg", "payload": {
-                    "type": "user_message", "message": opening,
-                }}))
-            if index == 3:
-                original = private / "turn-2.jsonl"
-                original.write_text(original.read_text() + "\n".join(events[1:]) + "\n")
-                attempt_path.unlink()
-            else:
-                attempt_path.write_text("\n".join(events) + "\n")
+            resumed = session in opened
+            opened.add(session)
+            rollout = private / f"{session}.jsonl"
+            earlier = rollout.read_text() if resumed else ""
+            self.write_rollout(private, session, probe=probe and (*probe, self.request(index)),
+                               native_transport=role == "verifier",
+                               opening=f"Factory role: {role}\nCurrent invocation ID: {invocation}\n",
+                               **(last_turn if index == len(turns) else {}))
+            if resumed:
+                rollout.write_text(earlier + "".join(rollout.read_text().splitlines(keepends=True)[1:]))
             path = f"artifacts/{role}-{invocation}"
             capture_dir = run / path
             capture_dir.mkdir(parents=True)
             capture = capture_dir / "invocation.json"
             capture.write_text(json.dumps({
                 "dispatch_id": invocation, "worker_role": role, "run_id": "run", "session_id": session,
-                "resumed": index == 3, "finished_at": "recorded", "requested": {"runtime": "codex"},
+                "resumed": resumed, "finished_at": "recorded", "requested": {"runtime": "codex"},
             }))
             report = capture_dir / "report.json"
             report.write_text("{}")
@@ -519,6 +504,18 @@ class ScoredPilotTests(unittest.TestCase):
                             "assignment_id": 1, "attempt": 1, "review_context": None, "capture": []})
         write_run(run, project=self.root, config={"project_id": "fixture", "checks": [{"id": "unit", "argv": ["true"]}]},
                   base="a" * 40, candidate="b" * 40, reports=reports, invocations=invocations)
+        return report
+
+    def test_dispatch_preflight_links_four_turns_to_captures_and_distinct_receipts(self):
+        attempt = self.root / "attempt"
+        folder = self.root / "saved"
+        folder.mkdir()
+        probe = attempt / "test-command/probe.py"
+        metadata = {"runtime": self.settings["runtime"], "session_id": str(UUID(int=1)), "probe_nonce": "a" * 32}
+        marker = runtime_evidence.runtime_probe_marker(metadata, "factory", FACTORY_REVISION)
+        self.write_rollout(attempt / "private-runtime/sessions", metadata["session_id"],
+                           probe=(probe, marker, self.request(0)))
+        report = self.write_workers(attempt, folder, WORKER_TURNS, probe=(probe, marker))
         process = {"exit_code": 0}
         result = runtime_evidence.collect_runtime(attempt, folder, metadata, self.settings, "factory",
                                                   process, factory_revision=FACTORY_REVISION)
@@ -573,7 +570,7 @@ class ScoredPilotTests(unittest.TestCase):
             path.write_text("".join(json.dumps({"type": "response_item", "payload": event}) + "\n"
                                     for event in events))
             result = runtime_evidence.inspect_rollout(path, marker, probe)
-            return result["probe_passed"], result["public_check_request"]
+            return result["public_check_request"]
 
         for label, events in {
             "inline": [wrapped, completed],
@@ -583,7 +580,7 @@ class ScoredPilotTests(unittest.TestCase):
                           repoll, finished | {"call_id": "repoll"}],
         }.items():
             with self.subTest(label=label):
-                self.assertEqual(inspect(events), (True, request))
+                self.assertEqual(inspect(events), request)
 
         for label, events in {
             "unrelated shell command": [
@@ -633,69 +630,69 @@ class ScoredPilotTests(unittest.TestCase):
         }.items():
             with self.subTest(label=label):
                 if label == "poll in another rollout":
-                    self.assertEqual(inspect([wrapped, yielded], "other"), (False, None))
-                self.assertEqual(inspect(events), (False, None))
+                    self.assertIsNone(inspect([wrapped, yielded], "other"))
+                self.assertIsNone(inspect(events))
+
+    def capture_workers(self, label, process=None, **observer):
+        """Collect a Coordinator, two turns of one Builder and an Observer with the given rollout."""
+        attempt, folder = self.root / label, self.root / (label + "-saved")
+        folder.mkdir()
+        coordinator = str(UUID(int=1))
+        self.write_rollout(attempt / "private-runtime/sessions", coordinator)
+        missing = observer.pop("missing", False)
+        self.write_workers(attempt, folder, (("builder", 2), ("builder", 2), ("observer", 3)), **observer)
+        if missing:
+            (attempt / "private-runtime/sessions" / f"{UUID(int=3)}.jsonl").unlink()
+        metadata = {"session_id": coordinator, "runtime": self.settings["runtime"]}
+        return runtime_evidence.collect_runtime(attempt, folder, metadata, self.settings, "factory",
+                                                process or {"exit_code": 0})
 
     def test_worker_rollouts_control_match_and_whole_attempt_usage(self):
-        runtime_root = self.root / "private-runtime" / "sessions"
-        coordinator, builder, repair, observer = (str(UUID(int=i)) for i in range(1, 5))
-        metadata = {"session_id": coordinator, "runtime": self.settings["runtime"]}
-        process = {"exit_code": 0}
-        self.write_rollout(runtime_root, coordinator, spawn=[{"task_name": "/root/builder"}])
-        self.write_rollout(runtime_root, builder, parent=coordinator, spawn=[{"agent_id": repair}],
-                           agent_path="/root/builder")
-
-        def capture(label, process=process):
-            folder = self.root / label
-            folder.mkdir()
-            return runtime_evidence.collect_runtime(
-                self.root, folder, metadata, self.settings, "factory", process
-            )
-
-        missing = capture("missing")
+        missing = self.capture_workers("missing", missing=True)
         self.assertEqual((missing["match_status"], missing["usage_coverage"]), ("unverified", "partial"))
-        self.write_rollout(runtime_root, repair, parent=builder)
-        matched = capture("matched")
+        matched = self.capture_workers("matched")
         self.assertEqual((matched["match_status"], matched["usage_coverage"]), ("matched", "whole_attempt"))
         self.assertEqual(matched["usage"]["input_tokens"], 60)
         self.assertEqual(matched["cost"]["amount"], 0.000105)
         self.assertEqual(matched["cost_coverage"], "whole_attempt")
 
-        self.write_rollout(runtime_root, observer, parent=coordinator, effort=None, usage=False)
-        unknown = capture("unknown")
+        unknown = self.capture_workers("unknown", effort=None, usage=False)
         self.assertEqual((unknown["match_status"], unknown["usage_coverage"]), ("unverified", "partial"))
         self.assertIsNone(unknown["cost"])
-        self.write_rollout(runtime_root, observer, parent=coordinator, effort="low")
-        self.assertEqual(capture("mismatch")["match_status"], "mismatched")
-        self.write_rollout(runtime_root, observer, parent=coordinator, runtime="upgraded")
-        self.assertEqual(capture("new-version")["match_status"], "unverified")
-        timeout = capture("timeout", {"exit_code": None, "timed_out": True})
+        self.assertEqual(self.capture_workers("mismatch", effort="low")["match_status"], "mismatched")
+        self.assertEqual(self.capture_workers("new-version", runtime="upgraded")["match_status"], "unverified")
+        timeout = self.capture_workers("timeout", {"exit_code": None, "timed_out": True})
         self.assertEqual(timeout["usage_coverage"], "partial")
         self.assertIsNotNone(timeout["usage"])
         self.assertIsNone(timeout["cost"])
         self.assertEqual(timeout["cost_coverage"], "partial")
 
-    def test_runtime_inventory_rejects_missing_session_id_and_unresolved_spawn(self):
-        runtime_root = self.root / "private-runtime" / "sessions"
-        coordinator = str(UUID(int=1))
+    def test_runtime_inventory_accepts_only_sessions_the_factory_dispatched(self):
+        coordinator, other = str(UUID(int=1)), str(UUID(int=2))
         metadata = {"session_id": coordinator, "runtime": self.settings["runtime"]}
-
-        def capture(label):
-            folder = self.root / label
-            folder.mkdir()
-            result = runtime_evidence.collect_runtime(
-                self.root, folder, metadata, self.settings, "factory", {"exit_code": 0},
-            )
-            self.assertFalse(result["inventory_complete"])
-            self.assertEqual(result["match_status"], "unverified")
-            self.assertEqual(result["usage_coverage"], "partial")
-
-        self.write_rollout(runtime_root, coordinator, spawn=[{"status": "ok"}])
-        capture("unrecognized")
-        self.write_rollout(runtime_root, coordinator, spawn=[{"task_name": "/root/builder"}])
-        self.write_rollout(runtime_root, None, parent=coordinator, agent_path="/root/builder",
-                           filename="missing-id")
-        capture("missing-id")
+        cases = (
+            ("refused-spawn", [{"error": "agents are disabled"}], None, True),
+            ("unrecognised-spawn", [{"status": "ok"}], None, False),
+            ("spawned", [{"agent_id": other}], None, False),
+            ("named-spawn", [{"task_name": "/root/builder"}], None, False),
+            ("spawned-session", (), {"name": other, "parent": coordinator}, False),
+            ("undispatched-session", (), {"name": other}, False),
+            ("missing-id", (), {"name": None, "filename": "missing-id"}, False),
+        )
+        for label, spawn, extra, complete in cases:
+            with self.subTest(label):
+                attempt, folder = self.root / label, self.root / (label + "-saved")
+                folder.mkdir()
+                private = attempt / "private-runtime/sessions"
+                self.write_rollout(private, coordinator, spawn=spawn)
+                if extra:
+                    self.write_rollout(private, **extra)
+                result = runtime_evidence.collect_runtime(attempt, folder, metadata, self.settings, "factory",
+                                                          {"exit_code": 0})
+                self.assertEqual(result["inventory_complete"], complete)
+                self.assertEqual(result["match_status"], "matched" if complete else "unverified")
+                self.assertEqual(result["usage_coverage"], "whole_attempt" if complete else "partial")
+                self.assertFalse(runtime_evidence.evidence_ready(result, "factory"))
 
     def test_runtime_preflight_requires_linked_raw_evidence(self):
         case = self.make_case("fixture")
@@ -704,9 +701,8 @@ class ScoredPilotTests(unittest.TestCase):
         sessions = self.root / "sessions"
         standalone = sessions / "standalone"
         factory = sessions / "factory"
-        self.write_probe(standalone, case, "standalone", names=(None,))
-        self.write_probe(factory, case, "factory", names=(None, "builder", "verifier", "observer", "builder"),
-                         native_transport=True)
+        self.write_probe(standalone, case, "standalone", runtime=True)
+        self.write_probe(factory, case, "factory", runtime=True)
         receipt = self.root / "runtime-preflight.json"
 
         def verify(commit=FACTORY_REVISION):
@@ -723,7 +719,7 @@ class ScoredPilotTests(unittest.TestCase):
             verify("d" * 40)
         changes = (
             (standalone / "runtime-records/000.jsonl", None, "missing its saved rollouts"),
-            (factory / "runtime-records/004.jsonl", b"{}\n", "do not establish linked sessions"),
+            (factory / "runtime-records/003.jsonl", b"{}\n", "do not establish linked sessions"),
             (factory / "public-checks" / (UUID(int=24).hex + ".json"), None, "lack their linked"),
         )
         for path, replacement, message in changes:

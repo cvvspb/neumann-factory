@@ -19,12 +19,12 @@ import uuid
 if __package__:
     from .pilot import SETTINGS_ENV
     from .worker_relay import WorkerRelay
-    from .runtime_evidence import NATIVE_ROLES, PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST, RUNTIME_PROBE
+    from .runtime_evidence import PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST, RUNTIME_PROBE
     from .runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 else:
     from pilot import SETTINGS_ENV
     from worker_relay import WorkerRelay
-    from runtime_evidence import NATIVE_ROLES, PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST, RUNTIME_PROBE
+    from runtime_evidence import PUBLIC_RELAY_SCRIPT, PUBLIC_REQUEST, RUNTIME_PROBE
     from runner_resources import BATCH_ENV, PUBLIC_CHECK_ENV, bind, docker_owner, read_json, remove_container
 
 
@@ -58,7 +58,7 @@ CLAIM_SCHEMA = {
     "additionalProperties": False,
 }
 ROLE_OVERRIDES_ENV = "NEUMANN_EVAL_ROLE_OVERRIDES_FILE"
-FACTORY_ROLES = ("coordinator", *NATIVE_ROLES)
+FACTORY_ROLES = ("coordinator", "builder", "verifier", "observer")
 
 
 def json_write(path, value):
@@ -164,28 +164,21 @@ def options(args, checks, scratch, worker_relay=None):
     }
     if args.factory:
         filesystem[str(args.factory)] = "read"
-    shell_path = "/opt/homebrew/bin:/usr/bin:/bin"
-    if uses_dispatch(args):
-        # The solver's shell has an explicit PATH. Expose the same executable
-        # the driver qualified, including a package-manager symlink target.
-        executable = args.codex_executable
-        filesystem[str(executable)] = "read"
-        filesystem[str(executable.resolve())] = "read"
-        shell_path = str(executable.parent) + os.pathsep + shell_path
+        # Expose the executable the driver qualified, including a package-manager symlink target.
+        filesystem[str(args.codex_executable)] = "read"
+        filesystem[str(args.codex_executable.resolve())] = "read"
     shell_path = "/opt/homebrew/bin:/usr/bin:/bin"
     if worker_relay:
         filesystem[str(worker_relay.requests)] = "write"
         shell_path = f"{worker_relay.directory}:{shell_path}"
     fs_table = ", ".join(f"{json.dumps(path)}={json.dumps(mode)}"
                          for path, mode in filesystem.items())
-    mode = "true" if args.mode == "factory" and not uses_dispatch(args) else "false"
     return [
         "-c", 'default_permissions="pilot"',
         "-c", "permissions.pilot.filesystem={" + fs_table + "}",
         "-c", "permissions.pilot.network.enabled=false",
         "-c", 'web_search="disabled"',
-        "-c", f"agents.enabled={mode}",
-        "-c", "agents.max_depth=1",
+        "-c", "agents.enabled=false",
         "-c", 'shell_environment_policy.inherit="none"',
         "-c", "shell_environment_policy.set={"
         f'PATH={json.dumps(shell_path)},HOME={json.dumps(str(scratch))},'
@@ -227,10 +220,8 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
     helper = [sys.executable, str(args.factory / "neumann-factory"), "--project", str(args.workspace)]
     env = os.environ | {"HOME": str(scratch)}
     help_text = subprocess.check_output([*helper, "--help"], text=True, timeout=10, env=env)
-    if not re.search(r"(?:\{|,)roles(?:,|\})", help_text):
-        if os.environ.get(ROLE_OVERRIDES_ENV):
-            raise RuntimeError(f"{ROLE_OVERRIDES_ENV} requires a Factory revision with role settings.")
-        return None
+    if not re.search(r"[{,]dispatch[,}]", help_text):
+        raise RuntimeError("The evaluation needs a Factory revision that launches workers with dispatch.")
     coordinator = overrides["roles"].get("coordinator", {})
     if not isinstance(coordinator, dict):
         raise ValueError(f"{ROLE_OVERRIDES_ENV}: roles.coordinator must be an object.")
@@ -258,10 +249,6 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
     return data, overrides_path
 
 
-def uses_dispatch(args):
-    return args.mode == "factory" and (args.factory / "neumann_factory/codex.py").is_file()
-
-
 def prompt(args, checks, launch=None):
     shared = (
         "The accepted delivery brief is below. Implement it in the current target checkout. "
@@ -270,7 +257,7 @@ def prompt(args, checks, launch=None):
         f"The supplied public target check is available via python3 {checks.client}. "
         "Return completion_claim=true only if you claim that you delivered the brief.\n\n"
     )
-    if args.mode == "factory":
+    if args.factory:
         shared += (
             f"Act as Coordinator using the Factory checkout {args.factory} at its pinned HEAD. "
             "Read its roles/coordinator.md, workflows/change.md, and project instructions. "
@@ -283,32 +270,13 @@ def prompt(args, checks, launch=None):
             "Keep subsequent run commands in the same target checkout and use the pinned Factory's "
             "command syntax. "
         )
-        if launch:
-            _, overrides = launch
-            shared += (
-                "The driver opened this Coordinator with the resolved launch settings. "
-                f"Pass --overrides {json.dumps(str(overrides))} to start. "
-            )
-        if uses_dispatch(args):
-            shared += (
-                "Use the pinned helper's dispatch for workers and collect its invocation outcomes. "
-                "Review and commit the implementation, integrate to capture the configured check and "
-                "dispatch the Verifier against that evidence. Complete only with an eligible report. "
-                "Preserve execution records under .agent/runs.\n\n"
-            )
-            return shared + args.brief.read_text()
         shared += (
-            "Start the first native Builder with fresh context. On repairs follow the pinned workflow's session "
-            "policy. Include the current Builder return ID in the brief when the pinned helper supplies one, "
-            "and keep the original response with that ID and its producer identity. "
-            "Only you write run state. Review and commit the implementation, "
-            "then use the pinned workflow's "
-            "integration step to pin that commit and capture the configured public check. After capture, obtain "
-            "a new native Verifier verdict for the pinned commit and its current evidence IDs. Start the first "
-            "Verifier independently and follow the pinned workflow's session policy on repairs. Include the current "
-            "review ID in the brief when the pinned helper supplies one. Submit the original verdict with the "
-            "available producer identity as directed by the pinned workflow, then complete. Preserve execution "
-            "records under .agent/runs and keep the target patch confined to the brief.\n\n"
+            "The driver opened this Coordinator with the resolved launch settings. "
+            f"Pass --overrides {json.dumps(str(launch[1]))} to start. "
+            "Use the pinned helper's dispatch for workers and collect its invocation outcomes. "
+            "Review and commit the implementation, integrate to capture the configured check and "
+            "dispatch the Verifier against that evidence. Complete only with an eligible report. "
+            "Preserve execution records under .agent/runs.\n\n"
         )
     return shared + args.brief.read_text()
 
@@ -420,7 +388,7 @@ print(""" + repr(RUNTIME_PROBE) + """.format(nonce=""" + repr(nonce) + """, revi
     return probe, nonce
 
 
-def private_runtime(args, settings):
+def private_runtime(args):
     home = args.attempt_root / "private-runtime"
     home.mkdir(mode=0o700)
     configured_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
@@ -429,19 +397,7 @@ def private_runtime(args, settings):
         target = home / "auth.json"
         with open(target, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
             out.write(auth.read_bytes())
-    options = ["-c", 'cli_auth_credentials_store="file"']
-    if args.mode == "factory" and not uses_dispatch(args):
-        for role in NATIVE_ROLES:
-            config = home / (role + ".toml")
-            config.write_text(
-                "model = " + json.dumps(settings["model"]) + "\n"
-                "model_reasoning_effort = " + json.dumps(settings["effort"]) + "\n"
-            )
-            options.extend([
-                "-c", f"agents.{role}.description=" + json.dumps(f"Factory {role.title()}"),
-                "-c", f"agents.{role}.config_file=" + json.dumps(str(config)),
-            ])
-    return options, home
+    return ["-c", 'cli_auth_credentials_store="file"'], home
 
 
 PROBE_GUIDE = "FACTORY_RUNTIME_PROBE.md"
@@ -466,7 +422,7 @@ def probe_steps(probe):
 def runtime_probe_prompt(args, probe):
     script = ("This is a runtime preflight.\n\nProbe assignment\n"
               + probe_steps(probe) + "End probe assignment\n\n")
-    if uses_dispatch(args):
+    if args.factory:
         helper = shlex.join(["python3", str(args.factory / "neumann-factory")])
         script += (
             "Run your probe first and wait for the terminal shell result. Then run these in order, "
@@ -480,15 +436,6 @@ def runtime_probe_prompt(args, probe):
             "The first two invocations are Builder turns in the same conversation. "
             "The third worker is the Verifier and the fourth is the Observer. "
             "Preserve the files and return each invocation ID. "
-        )
-    elif args.mode == "factory":
-        script += (
-            "Coordinator instructions\n"
-            "Run the probe assignment yourself and wait for the raw terminal result before launching any workers. "
-            "Use the native spawn_agent tool in separate calls with fresh context (fork_context=false) "
-            "to dispatch four workers with agent_type builder, verifier, observer, and a second distinct builder. "
-            "Give each worker only the text between the probe assignment markers, verbatim. "
-            "Wait for every worker to finish. "
         )
     return script + "Then return a completion claim and a one-line probe summary.\n"
 
@@ -542,8 +489,6 @@ def run(args):
         "requested_model": model, "requested_effort": effort,
         "observed_model": None, "usage": None, "cost": None,
     }
-    if uses_dispatch(args):
-        metadata["worker_route"] = "dispatch"
     json_write(args.result, metadata)
     if settings and runtime != settings["runtime"]:
         raise RuntimeError("Codex upgraded after the frozen runtime preflight.")
@@ -567,13 +512,13 @@ def run(args):
         selection = launch[0]["role_settings"]["coordinator"]
         metadata.update(requested_model=selection["model"], requested_effort=selection["effort"])
         json_write(args.result, metadata)
-    worker_relay = WorkerRelay(checks.root, launch[0]["role_settings"]) if launch and uses_dispatch(args) else None
+    worker_relay = WorkerRelay(checks.root, launch[0]["role_settings"]) if launch else None
     config = options(args, checks, scratch, worker_relay=worker_relay)
     isolation_probe(args, config, codex)
     probe = nonce = None
     if args.probe_config:
         fixture_head = (prepare_dispatch_probe(args, launch, checks.root / "probe.py")
-                        if args.runtime_preflight and uses_dispatch(args) else None)
+                        if args.runtime_preflight and args.factory else None)
         probe, nonce = scored_probe(args, checks, fixture_head=fixture_head)
         metadata["probe_nonce"] = nonce
         json_write(args.result, metadata)
@@ -605,7 +550,7 @@ def run(args):
         env["HOME"] = str(scratch)
         env["CODEX_HOME"] = env.get("CODEX_HOME") or str(Path.home() / ".codex")
     if settings or worker_relay:
-        runtime_options, home = private_runtime(args, settings)
+        runtime_options, home = private_runtime(args)
         cmd.extend(runtime_options)
         env["CODEX_HOME"] = str(home)
     else:
@@ -614,12 +559,6 @@ def run(args):
         brief = runtime_probe_prompt(args, probe)
     else:
         brief = prompt(args, checks, launch)
-        if settings and args.mode == "factory" and not uses_dispatch(args):
-            brief += (
-                "\nFor each fresh worker use the configured native agent_type matching its Factory role: "
-                "builder, verifier, or observer. Use the verifier agent_type explicitly for the Codex "
-                "Verifier. Use the same role-specific control for repairs.\n"
-            )
 
     if worker_relay:
         worker_options = options(args, checks, scratch)

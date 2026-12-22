@@ -84,11 +84,10 @@ Create a settings file containing the exact `codex --version` output in
 `runtime`, the concrete `model`, the `effort`, and a `rate_basis` description.
 For an available pinned token rate, add a `rates` object with `currency`,
 `input_per_million`, `cached_input_per_million` and `output_per_million`.
-Usage and cost coverage reflect the records actually available. On a Factory
-revision with role settings, the bundled driver passes the frozen Codex
-selection to the Coordinator, Builder, Verifier and Observer. Native agent
-definitions and the private runtime evidence still apply. Explicit caller
-overrides for those roles must agree with the frozen settings.
+Usage and cost coverage reflect the records actually available. The bundled
+driver passes the frozen Codex selection to the Coordinator, Builder, Verifier
+and Observer. Explicit caller overrides for those roles must agree with the
+frozen settings.
 
 ```sh
 python3 evaluation/delivery.py freeze "$RESULTS/checks/scored-freeze" \
@@ -101,7 +100,7 @@ python3 evaluation/delivery.py freeze "$RESULTS/checks/scored-freeze" \
 ```
 
 After freezing, run the live runtime preflight. It exercises the standalone
-session and the Coordinator's native workers, including a repair probe. It
+session, the Coordinator and its dispatched workers, including a repair probe. It
 captures the per-session model, effort, isolation and usage required to qualify
 the runtime. Keep its evidence separate from the scored round.
 
@@ -162,24 +161,16 @@ the same raw `overrides.json` used for lookup and passes it to
 `start ASSIGNMENT --overrides FILE`. Both lookup and startup use
 the attempt's scratch directory as `HOME`, so your personal Factory role
 defaults stay out of the evaluation. Codex still uses your sign-in.
-The driver uses the worker route of the exported Factory revision. Current
-Factory delivery dispatches through the installed Codex CLI. Runtime preflight
+The Factory dispatches its workers through the installed Codex CLI. Runtime preflight
 links four worker turns to exact invocation IDs and private Codex rollouts.
 Two Builder turns share a conversation. The Verifier and Observer use
 separate conversations. The Coordinator and four worker turns each need
-their own successful public relay receipt. The historical revision retains
-its native Codex route and its own preflight.
+their own successful public relay receipt. An attempt is unverified when any
+session opened outside Factory dispatch. The evaluation refuses a Factory
+revision without `dispatch`.
 
-The Django 11400 dispatch cutover pairs the native baseline
-`740742755ec69a6d1bb3ee5b7986a2594e794dfd` with the shared dispatcher using
-`gpt-5.6-luna` at medium effort and the same qualified CLI version. Prepare
-a freeze and runtime preflight for each revision. Use the normal compare
-command with `--factory-only`, the baseline and then the candidate
-`--factory-revision`, the candidate's `--suite` and `--runtime-preflight`,
-and the baseline's `--baseline-suite` and `--baseline-runtime-preflight`.
-The cutover runs the Django 11400 case. Attempt records keep worker
-report registration, integrity and recovery separate from the grade.
-Record any gaps in original native report fidelity as unknown.
+Attempt records keep worker returns, report integrity and recovery separate
+from the grade.
 
 The subprocess fixtures exercise worker and evaluator handling with simulated
 CLI output. Actual CLI qualification needs separate captures of fresh launch,
@@ -192,16 +183,14 @@ the bundled driver's existing sandbox limited to Codex delivery roles. Set
 the Verifier to Codex explicitly when using a revision that ships a Claude
 Code default. The isolated driver keeps worker execution within the Codex
 attempt. Factory workers outside this evaluator use either installed CLI as
-selected by the saved role. If a Factory revision predates role
-settings, unset the override-file variable to use its historical launch route.
+selected by the saved role.
 
 Repeat `--case` with case IDs or manifest paths in the order you want them
 reported. The single-case syntax `compare CASE OUTPUT` uses the same batch
 runner. To compare two Factory revisions, pass `--factory-only` and two
 distinct `--factory-revision` values. Revision names are resolved once before
 dispatch. Each Factory attempt receives a shallow installation of the pinned
-helper, roles and workflow. For revisions that use the Python package, this
-includes the allowlisted runtime modules in `neumann_factory/`. The runner
+helper, roles and workflow, and every module in `neumann_factory/`. The runner
 uses the same file list for isolation probes and excludes a case if it finds
 a private patch fragment in any exported file.
 
@@ -217,7 +206,7 @@ python3 evaluation/delivery.py compare "$RESULTS/checks/two-case-fixture" \
   --factory-revision "$FACTORY_REV"
 ```
 
-For shared dispatch, the evaluation driver starts each installed worker CLI
+The evaluation driver starts each installed worker CLI
 inside the existing attempt process group. A file relay accepts Factory worker
 launch arguments with the saved role settings and returns the CLI's captured
 output. The runtime preflight supplies a probe-only assignment to the workers
@@ -230,7 +219,7 @@ The host prepares Docker containers with networking disabled and pulling
 disabled. Codex itself runs on the host and can connect to its model service.
 The bundled driver gives the solver its own checkout, writable scratch, brief
 and public check relay. Standalone delegation and solver web access are disabled.
-Factory mode uses native Codex workers with fresh initial contexts. The public check container sees
+The public check container sees
 the attempt checkout read-only and has writable `/tmp`. The batch stages
 private grading inputs separately for the grader.
 

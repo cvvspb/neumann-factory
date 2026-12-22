@@ -17,7 +17,7 @@ if __package__:
     from . import pilot
     from .grading import BRIEF, INITIALIZE, Case, calibrate, grade, regrade, sha256
     from .runtime_evidence import (
-        PUBLIC_ISOLATION, collect_runtime, evidence_ready, probe_requests, report_handoff, runtime_probe_marker, runtime_probe_proved, session_id,
+        PUBLIC_ISOLATION, collect_runtime, dispatch_records, evidence_ready, probe_requests, runtime_probe_marker, runtime_probe_proved, session_id,
         verify_runtime_records,
     )
     from .runner_resources import (
@@ -28,7 +28,7 @@ else:
     import pilot
     from grading import BRIEF, INITIALIZE, Case, calibrate, grade, regrade, sha256
     from runtime_evidence import (
-        PUBLIC_ISOLATION, collect_runtime, evidence_ready, probe_requests, report_handoff, runtime_probe_marker, runtime_probe_proved, session_id,
+        PUBLIC_ISOLATION, collect_runtime, dispatch_records, evidence_ready, probe_requests, runtime_probe_marker, runtime_probe_proved, session_id,
         verify_runtime_records,
     )
     from runner_resources import (
@@ -38,22 +38,13 @@ else:
 
 
 ATTEMPT_SECONDS = 1800
-CUTOVER_CASE = "django__django-11400"
-NATIVE_BASELINE = "740742755ec69a6d1bb3ee5b7986a2594e794dfd"
 STOCK_DRIVER = Path(__file__).resolve().with_name("codex_solver.py")
 REGISTRY = Path(__file__).resolve().with_name("cases")
 DEFAULT_CONFIG = Path(__file__).resolve().with_name("config.json")
-LEGACY_FACTORY_FILES = ("neumann-factory", "AGENTS.md", "workflows/change.md") + tuple(
+FACTORY_DEFINITIONS = ("neumann-factory", "AGENTS.md", "workflows/change.md") + tuple(
     "roles/" + role + ".md"
     for role in ("designer", "coordinator", "builder", "verifier", "observer")
 )
-MODULAR_FACTORY_FILES = LEGACY_FACTORY_FILES + tuple(
-    f"neumann_factory/{module}.py"
-    for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "claude")
-)
-FEEDBACK_FACTORY_FILES = ("neumann_factory/feedback.py", "neumann_factory/feedback_hosts.py")
-BASELINE_FACTORY_FILES = MODULAR_FACTORY_FILES + FEEDBACK_FACTORY_FILES
-FACTORY_FILES = BASELINE_FACTORY_FILES + ("neumann_factory/codex.py",)
 
 
 def git_env():
@@ -96,14 +87,11 @@ def prepare(case, workspace, folder):
 
 
 def factory_files(repo, commit):
-    """Select the export allowlist from the pinned tree without executing its code."""
-    if git(repo, "ls-tree", commit, "--", "neumann_factory/codex.py"):
-        return FACTORY_FILES
-    if git(repo, "ls-tree", commit, "--", "neumann_factory/feedback_hosts.py"):
-        return BASELINE_FACTORY_FILES
-    if git(repo, "ls-tree", commit, "--", "neumann_factory"):
-        return MODULAR_FACTORY_FILES
-    return LEGACY_FACTORY_FILES
+    """List the definitions and every package module in the pinned tree without executing its code."""
+    names = git(repo, "ls-tree", "-r", "--name-only", commit, "--", "neumann_factory/").decode().splitlines()
+    modules = tuple(name for name in names if name.endswith(".py"))
+    require(modules, f"Factory {commit} predates the installed worker dispatch and cannot be evaluated.")
+    return FACTORY_DEFINITIONS + modules
 
 
 def factory_install(repo, commit, destination):
@@ -433,8 +421,6 @@ def verify_saved_runtime_probe(folder, case, manifest, settings, mode, commit):
             and result.get("requested_effort") == settings["effort"],
             f"{mode} runtime preflight has no linked root launch with the frozen settings.")
     metadata = {key: result[key] for key in ("runtime", "session_id", "probe_nonce")}
-    if "worker_route" in result:
-        metadata["worker_route"] = result["worker_route"]
     evidence = verify_runtime_records(folder, result.get("runtime_evidence"), metadata, settings,
                                       mode, result["process"], root, commit)
     checks = pilot.public_checks(folder, case, manifest, result["process"], root)
@@ -495,7 +481,7 @@ def attempt(case, folder, driver, mode, factory_repo=None, commit=None, settings
             outcome["cost"] = metadata.get("cost")
             save_factory_runs(workspace, folder, mode)
             if mode == "factory":
-                outcome["report_handoff"] = report_handoff(folder, metadata.get("worker_route", "native"))
+                outcome["worker_returns"] = dispatch_records(folder)
             public_evidence(root, folder)
             if settings:
                 evidence = collect_runtime(root, folder, metadata, settings, mode, process, factory_revision=commit)
@@ -723,9 +709,7 @@ def paired_results(attempts):
         for row in rows
     )
     if complete:
-        wins = [row.get("report_handoff", {}).get("route", key) if
-                all(item["mode"] == "factory" for item in rows) else row["mode"]
-                for key, row in attempts.items() if row["primary_success"]]
+        wins = [row["mode"] for row in rows if row["primary_success"]]
         delivery = wins[0] + "_win" if len(wins) == 1 else "tie"
     else:
         delivery = "incomplete"
@@ -852,8 +836,7 @@ def write_batch_summary(batch, entries, jobs, source, started, cleanup, error):
     (batch.folder / "batch.md").write_text("\n".join(lines) + "\n")
 
 
-def compare(batch, selections, driver, repo, revisions, factory_only, jobs, suite_path=None, runtime_path=None,
-            *, baseline_suite=None, baseline_runtime=None):
+def compare(batch, selections, driver, repo, revisions, factory_only, jobs, suite_path=None, runtime_path=None):
     commits = resolve_factories(repo, revisions, factory_only)
     require(driver.is_file() and os.access(driver, os.X_OK), "Driver must be an executable file.")
     suite = None
@@ -861,28 +844,10 @@ def compare(batch, selections, driver, repo, revisions, factory_only, jobs, suit
     if suite_path:
         require(driver == STOCK_DRIVER and runtime_path,
                 "The scored suite requires the bundled paired driver and a runtime preflight receipt.")
-        suite = pilot.open_freeze(suite_path, commits[-1])
+        suite = pilot.open_freeze(suite_path, commits[0])
         verify_runtime_preflight(runtime_path, suite)
         write_json(batch.folder / "freeze.json", suite)
         selections = [item["case"]["case"] for item in suite["cases"]]
-        if factory_only:
-            require(commits[0] == NATIVE_BASELINE and baseline_suite and baseline_runtime
-                    and "neumann_factory/codex.py" in factory_files(repo, commits[1]),
-                    "The dispatch cutover requires the pinned native baseline and shared dispatch, "
-                    "each with its own freeze and runtime preflight.")
-            baseline = pilot.open_freeze(baseline_suite, commits[0])
-            verify_runtime_preflight(baseline_runtime, baseline)
-            settings = suite["settings"]
-            require(settings == baseline["settings"] and settings["model"] == "gpt-5.6-luna"
-                    and settings["effort"] == "medium",
-                    "The cutover requires the same runtime and Luna medium settings in both arms.")
-            selected, = [item for item in suite["cases"] if item["case"]["case"] == CUTOVER_CASE]
-            previous, = [item for item in baseline["cases"] if item["case"]["case"] == CUTOVER_CASE]
-            require(selected["case"] == previous["case"] and selected["baseline"] == previous["baseline"],
-                    "The cutover arms must use the same frozen case and baseline outcomes.")
-            write_json(batch.folder / "baseline-freeze.json", baseline)
-            suite = suite | {"cases": [selected]}
-            selections = [CUTOVER_CASE]
     solvers = [] if factory_only else [("standalone", "standalone", None)]
     solvers.extend((f"factory-{index}", "factory", commit) for index, commit in enumerate(commits, 1))
     parent = batch.folder / "cases"
@@ -942,9 +907,6 @@ def main():
     selected.add_argument("--case", action="append", help="registered case ID or manifest")
     selected.add_argument("--suite", type=Path, help="six-case freeze.json")
     compare_args.add_argument("--runtime-preflight", type=Path, help="runtime-preflight.json for the freeze")
-    compare_args.add_argument("--baseline-suite", type=Path, help="Native baseline freeze for the dispatch cutover")
-    compare_args.add_argument("--baseline-runtime-preflight", type=Path,
-                              help="Native baseline runtime preflight for the dispatch cutover")
     compare_args.add_argument("--jobs", type=int, help="positive limit for this batch")
     compare_args.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                               help="configuration JSON with the default job limit")
@@ -984,10 +946,8 @@ def main():
             compare_args.error("--suite and --runtime-preflight must be used together")
         args.output = Path(args.paths[-1])
         selections = args.case or args.paths[:1]
-        if (args.baseline_suite or args.baseline_runtime_preflight) and not (
-            args.factory_only and args.suite and args.baseline_suite and args.baseline_runtime_preflight
-        ):
-            compare_args.error("baseline freeze and preflight require the paired Factory cutover")
+        if args.suite and args.factory_only:
+            compare_args.error("--suite compares standalone Codex with one Factory revision")
         if args.jobs is not None and args.jobs < 1:
             compare_args.error("--jobs must be a positive integer")
     try:
@@ -1016,10 +976,7 @@ def main():
                     entries = compare(batch, selections, args.driver.resolve(), args.factory_repo.resolve(),
                                       args.factory_revision, args.factory_only, jobs,
                                       args.suite.resolve() if args.suite else None,
-                                      args.runtime_preflight.resolve() if args.runtime_preflight else None,
-                                      baseline_suite=args.baseline_suite.resolve() if args.baseline_suite else None,
-                                      baseline_runtime=args.baseline_runtime_preflight.resolve()
-                                      if args.baseline_runtime_preflight else None)
+                                      args.runtime_preflight.resolve() if args.runtime_preflight else None)
                     if any(entry["status"] == "ungraded" or any(
                         row["status"] in ("setup_error", "runtime_error", "submission_error")
                         or row["status"] == "submitted" and row["grade_status"] == "ungraded"
