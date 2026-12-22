@@ -6,7 +6,8 @@ import re
 import subprocess
 import uuid
 
-from .common import Refused, digest, intact, local, now, read_intact, require, require_record, stop_group
+from .common import (Refused, digest, intact, local, now, read_intact, require, require_record,
+                     session_identity, stop_group)
 from .project import effective_check, read_candidate, require_check_directory
 
 OUTPUT_NAMES = ("stdout", "stderr")
@@ -423,6 +424,10 @@ def _validate_return(producer):
                         ("observed_discrepancy", "suspected_cause", "alternative_explanation",
                          "proposed_bounded_correction", "expected_check", "uncertainty")),
                 "Observer report needs evidence references and diagnostic findings.")
+        for claimed in (report.get("session_id"), report.get("session", {}).get("session_id")):
+            require(claimed in (None, "unknown") or
+                    (isinstance(claimed, str) and session_identity(claimed) == session_identity(producer.session_id)),
+                    "Report claims a different worker session.")
 
 
 def _validate_verifier_report(report):

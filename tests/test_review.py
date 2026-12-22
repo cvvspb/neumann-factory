@@ -6,6 +6,7 @@ import subprocess
 import sys
 from textwrap import dedent
 from unittest.mock import patch
+import uuid
 
 from factory_case import commit, FactoryCase, git
 
@@ -87,6 +88,19 @@ class ReviewTests(FactoryCase):
                 self.assertEqual(after["reports"], before["reports"])
                 self.assertEqual(after["invocations"][-1]["settlement"]["outcome"], "failed")
                 (self.root / "code.py").write_bytes(original)
+
+    def test_observer_report_cannot_claim_another_session(self):
+        self.create_run(*self.start_settings({"observer": {"runtime": "claude-code", "model": "claude-opus-5-5",
+                                                           "effort": "high"}}))
+        self.fixture_executable("claude")
+        other = str(uuid.uuid4())
+        for claim in ({"session_id": other}, {"session": {"session_id": other}}):
+            with self.subTest(claim=claim):
+                env = self.worker_env(FACTORY_FIXTURE_REPORT_FIELDS=json.dumps(claim))
+                result = json.loads(self.dispatch("--role", "observer", env=env, expected=2).stdout)
+                self.assertIn("different worker session", result["return_problem"])
+        self.assertEqual(self.state()["reports"], [])
+        self.dispatch("--role", "observer", env=self.worker_env(), expected=0)
 
     def test_review_dispatch_refuses_last_minute_checkout_drift_after_tracing(self):
         self.start()
