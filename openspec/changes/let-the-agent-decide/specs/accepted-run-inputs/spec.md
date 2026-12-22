@@ -118,8 +118,7 @@ quote their words and allow ten more repairs.
 Each successful repair SHALL consume exactly one repair. A revised assignment
 SHALL retain the run total and receive a distinct assignment identity. A run
 SHALL keep its counter through integration, inspection and Coordinator takeover.
-Existing verification safeguards and the need for fresh evidence after repair
-SHALL continue to apply.
+Checks and verification SHALL be fresh after a repair.
 
 #### Scenario: Continue the same assignment
 
