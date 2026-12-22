@@ -50,7 +50,21 @@ The factory SHALL expose its run lifecycle and observed Claude dispatch activity
 - **AND** prompt text, responses, tool arguments and raw results are absent from the metadata
 - **AND** if only the Coordinator chat is known, the plugin can still correlate the worker to the factory run and the turn is left unknown
 
-### Requirement: Existing LangSmith tracing remains usable
+### Requirement: Separate Coordinator and worker identifiers
+
+The Factory SHALL use the Codex Coordinator thread for chat correlation,
+preserve available dispatch turn context and keep the worker's own identity
+distinct from the parent. Ambiguous parent identity SHALL NOT be guessed.
+
+#### Scenario: A Codex Coordinator dispatches Claude Code
+
+- **WHEN** the Coordinator launches a Claude Code worker from a Codex thread
+- **THEN** the parent correlation uses the dispatching thread even when the root session ID differs
+- **AND** the worker receives its own session ID without inheriting the parent's runtime session and thread identifiers
+- **AND** the recorded parent and worker remain distinct when tracing is disabled
+
+### Requirement: Existing LangSmith tracing keeps working
+
 The factory SHALL preserve existing LangSmith opt-ins, publication destinations, content controls and correlation across factory runs and workers.
 
 #### Scenario: An existing checkout uses its configured tracing mode
@@ -72,18 +86,6 @@ The factory SHALL preserve existing LangSmith opt-ins, publication destinations,
 - **AND** an unconfigured repository needs no tracing inputs, services or new settings
 - **AND** a non-LangSmith selection takes precedence over saved LangSmith settings and native content export requires its existing opt-in
 
-#### Scenario: Obsolete tracing options
-
-- **WHEN** a caller supplies `--langsmith-eu-project`, `--langsmith-profile`, `--langsmith-native-plugin` or `--local-only` to dispatch
-- **THEN** the CLI refuses before worker startup, capture, receipt changes or trace submission
-- **AND** no replacement tracing switch, per-run setting or alias is introduced
-
-#### Scenario: The operator retries a saved capture
-
-- **WHEN** a caller supplies `--publish-session` or `--nest-dispatch` even with a valid saved capture
-- **THEN** the CLI refuses before dispatch, capture, receipt mutation or publication
-- **AND** the task options remain `--role` and `--brief`, and `--recover` and `--abandon` settle local worker records without requesting publication, nesting or other tracing retries
-
 #### Scenario: Publish saved metadata without CLI destination arguments
 
 - **WHEN** a project enables tracing after an untraced worker has finished
@@ -103,16 +105,3 @@ The factory SHALL preserve existing LangSmith opt-ins, publication destinations,
 - **WHEN** the worker trace fails to publish, lacks nesting eligibility or the nesting job exhausts its retry window
 - **THEN** the integration never nests an unpublished or ineligible trace and retains available diagnostics and receipts on failure
 - **AND** the original worker result, local capture and verification decision remain independent of tracing
-
-### Requirement: Separate Coordinator and worker identifiers
-
-The Factory SHALL use the Codex Coordinator thread for chat correlation,
-preserve available dispatch turn context and keep the worker's own identity
-distinct from the parent. Ambiguous parent identity SHALL NOT be guessed.
-
-#### Scenario: A Codex Coordinator dispatches Claude Code
-
-- **WHEN** the Coordinator launches a Claude Code worker from a Codex thread
-- **THEN** the parent correlation uses the dispatching thread even when the root session ID differs
-- **AND** the worker receives its own session ID without inheriting the parent's runtime session and thread identifiers
-- **AND** the recorded parent and worker remain distinct when tracing is disabled

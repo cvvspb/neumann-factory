@@ -6,61 +6,6 @@ Define how the Factory protects the accepted agreement during building, pins a c
 
 ## Requirements
 
-### Requirement: Verification follows the accepted inputs
-
-The Factory SHALL save the readable, nonempty original assignment from
-`start FILE [--overrides FILE]` as the immutable agreement. It SHALL keep
-the original available through all attempts, bind checks and verification
-to it and preserve configuration, guide, checkout and candidate safeguards.
-The agreement MAY state requirements or reference project sources and their
-revision. Agents SHALL interpret and reconcile those references. The Verifier
-SHALL be able to cite either form.
-
-#### Scenario: Self-contained agreement without a project spec
-
-- **WHEN** a Coordinator supplies a self-contained assignment in an attached project with only ordinary guides and configured checks
-- **THEN** start saves the assignment and can proceed through integration, independent verification citing the original and completion
-- **AND** startup requires neither separate specification files nor a prior specification commit
-
-#### Scenario: Obsolete agreement options
-
-- **WHEN** the caller supplies `--change`, `--accepted-revision` or `--assignment` to start
-- **THEN** the helper refuses before creating a run
-
-#### Scenario: Agreement points to a project's requirements
-
-- **WHEN** an accepted assignment names the project's spec paths and revision
-- **THEN** the Builder, Coordinator and Verifier read those agreed requirements and reconcile any discrepancies without requiring duplicated CLI parameters or configuration
-
-#### Scenario: A focused brief follows a repair
-
-- **WHEN** the Coordinator resumes or takes over and requests a focused dispatch after supplying new execution instructions
-- **THEN** the original agreement remains available to the workers and mandatory review, even if its starting file was moved or deleted
-- **AND** the focused or revised instructions cannot replace the accepted outcome or checks
-
-#### Scenario: The saved agreement changes after repair
-
-- **WHEN** the saved original assignment is altered or missing after a repair
-- **THEN** it cannot be accepted as a new agreement or reused to qualify evidence
-- **AND** ordinary delivery refuses to proceed and resume identifies the discrepancy
-
-#### Scenario: A selected acceptance example changes during a run
-
-- **WHEN** a project file referenced by the original agreement changes during delivery
-- **THEN** agents resolve the discrepancy against the saved agreement and never treat the edit as accepted
-- **AND** the Coordinator restores the agreed requirement or starts a linked run after the revised agreement is approved
-
-#### Scenario: A delivery checkbox changes
-
-- **WHEN** a Builder checks off an ordinary delivery task outside the agreement
-- **THEN** the task update does not alter the original agreement and ordinary clean-candidate rules apply
-
-#### Scenario: Revise requirements independently of implementation
-
-- **WHEN** a changed agreement is approved
-- **THEN** the Coordinator starts a linked new run with a new original assignment and does not inherit eligible checks or approval
-- **AND** the previous agreement and evidence remain inspectable and the existing scope decisions at repair limits remain required
-
 ### Requirement: Select the project and Factory checkouts
 
 The CLI SHALL default to the Git worktree containing the invoking directory.
@@ -82,7 +27,6 @@ installation SHALL supply Factory sources, subject to existing revision checks.
 
 - **WHEN** a caller starts a run with a positional assignment
 - **THEN** the run records its saved agreement, starting commit and selected Factory revision without a separate change identifier
-- **AND** the CLI rejects `--version`, `--framework` and `start --change-id`
 
 ### Requirement: Validate Factory records by their contents
 
@@ -98,259 +42,8 @@ It SHALL retain the other input, checkout, revision and evidence checks.
 
 #### Scenario: Reject invalid records
 
-- **WHEN** a configuration lacks required inputs, a run belongs to another checkout or a Verifier omits required evidence fields
+- **WHEN** a configuration lacks required inputs, a run belongs to another checkout or a Verifier report lacks a verdict or its omissions
 - **THEN** the corresponding operation still refuses the invalid record
-
-### Requirement: Attach a project in place
-
-The Factory SHALL accept `init` without subcommand parameters, read the
-selected project's `.agent/project.json` in place and preserve the supplied
-project choices. It SHALL generate a missing project ID, pin a missing
-Factory revision and ensure only run storage is ignored by its added rule.
-
-#### Scenario: First attachment from a linked worktree
-
-- **WHEN** a Coordinator supplies only valid documents and checks and runs `init` from a linked worktree
-- **THEN** the helper records a valid project ID derived from the repository name shared by its worktrees, even when the name contains unsupported characters
-- **AND** it records the full selected Factory commit and ensures the exact `/.agent/runs/` ignore rule while keeping the configuration trackable
-
-#### Scenario: Preserve project choices
-
-- **WHEN** a valid ID or pin is supplied explicitly or a Coordinator repeats initialization after a Factory update
-- **THEN** the helper preserves each supplied value, fills only missing identity fields and leaves an already attached project unchanged
-
-#### Scenario: Missing or invalid project inputs
-
-- **WHEN** the project configuration is missing or invalid, or run storage is already tracked
-- **THEN** the helper explains the problem without overwriting the configuration or weakening the storage safeguards
-
-#### Scenario: Refuse obsolete import options
-
-- **WHEN** the caller supplies `init --config` or `init --ref`
-- **THEN** the CLI rejects the invocation without changing project files
-
-### Requirement: Generate run identity and the first action
-
-The Factory SHALL generate and return a unique ID on every successful
-`start`, save the required assignment and enter `building` directly.
-The handoff SHALL direct the Coordinator to dispatch the Builder without
-an initial checkpoint. The Factory SHALL remove the `ready` phase and
-continue to reject `start --run` and `start --next`.
-
-#### Scenario: Dispatch immediately
-
-- **WHEN** the Coordinator starts a run with valid inputs and a nonempty assignment
-- **THEN** the first assignment is on its first attempt with no repairs used and the Coordinator can dispatch the selected Builder immediately
-- **AND** start itself neither launches a Builder nor records a Builder session
-
-#### Scenario: Resume before the first dispatch
-
-- **WHEN** the Coordinator starts a run and resumes it using the returned ID before dispatch
-- **THEN** the handoff identifies the same run in building, includes the saved assignment and explains how to dispatch the Builder
-- **AND** no Builder has been launched and the handoff needs no caller-supplied next action
-
-#### Scenario: An interruption before dispatch
-
-- **WHEN** the Coordinator returns after an interruption and the checkout or saved inputs have changed
-- **THEN** the Coordinator checks the resume result and resolves any mismatches before dispatch
-- **AND** an altered accepted agreement still prevents dispatch against the altered files
-
-#### Scenario: Start again for the same change
-
-- **WHEN** the Coordinator ends a run and starts another for the same change
-- **THEN** the new run receives a different ID and both runs remain separately addressable
-
-#### Scenario: Obsolete start options
-
-- **WHEN** a caller supplies either `--run` or `--next` to `start`
-- **THEN** the CLI refuses before creating a run
-
-### Requirement: Require all configured checks for completion
-
-The Factory SHALL run every configured check on successful entry into
-verification. It SHALL persist the pin before launching commands, retain
-each attempt's evidence and return failed or incomplete results clearly.
-Each captured execution SHALL have its own `checks/check-<execution-id>/`
-directory within the run. Worker reports SHALL remain separate artifacts.
-Only a fresh passing Verifier verdict citing the current full set and
-the pinned candidate and inputs SHALL permit completion.
-
-#### Scenario: Run only one check during development
-
-- **WHEN** the Builder or Coordinator runs tests directly during development
-- **THEN** those diagnostics do not satisfy the Factory's verification requirements
-- **AND** integration captures all configured checks independently, including any checks previously run by hand
-
-#### Scenario: Reconcile a changed configuration
-
-- **WHEN** a project adds, removes or redefines a required check during delivery
-- **THEN** the saved definitions remain binding and the Coordinator must restore them or start another run for the revised configuration
-
-#### Scenario: Reject removed flags
-
-- **WHEN** a caller tries the removed check or checkpoint commands or obsolete manual check selection
-- **THEN** the Factory refuses before mutation or command execution
-
-#### Scenario: Retry only failed and missing evidence
-
-- **WHEN** a configured check fails on a valid pin
-- **THEN** integration remains in verifying and reports the failure, continuing other configured checks while safe
-- **AND** another explicit integrate on the same clean pin, agreement and attempt runs only failed and missing checks, including unfinished executions once accounted for
-- **AND** valid earlier passes stay eligible, running another check clears any superseded review, and a repeat with every check passing neither reruns checks nor duplicates reports
-- **AND** altered evidence, stale results, changed inputs or a moved candidate cannot be treated as an eligible pass or authorize a silent repin
-
-### Requirement: Select the active run in the checkout
-
-The Factory SHALL use the checkout's sole active run for `dispatch`,
-`integrate`, `repair`, `cancel`, `complete` and `resume`. The CLI SHALL reject
-`--run ID` without aliases. The Factory SHALL retain generated run IDs,
-checkout ownership checks and evidence identity. Recovery and abandonment
-SHALL identify an invocation in the selected active run. Resume SHALL return the
-saved `framework_revision` and `role_settings` as top-level fields.
-
-#### Scenario: Recover the saved launch choices
-
-- **WHEN** a caller uses `resume` after the installation's local main or the role defaults change
-- **THEN** the response includes the run's recorded Factory revision and role settings with their sources, even when reporting a helper mismatch
-- **AND** inspection leaves the saved run unchanged
-
-#### Scenario: Work in a linked worktree
-
-- **WHEN** two worktrees each have an active run and older completed or cancelled runs
-- **THEN** a delivery command targets only the active run in the selected worktree, including when it is blocked
-- **AND** resume leaves completed and cancelled runs and their handoffs untouched
-
-#### Scenario: Inspect a finished run
-
-- **WHEN** someone investigates a completed or cancelled run
-- **THEN** the instructions direct them to the saved or archived `handoff.md`, `run.json` and captured artifacts
-- **AND** `resume --run ID` is rejected before refreshing a handoff or modifying any run, even when an active run exists
-
-#### Scenario: No safe selection
-
-- **WHEN** an active run is required but no active run exists, the choice is ambiguous or an unsafe or incomplete record prevents reliable selection
-- **THEN** the helper refuses with a diagnostic before dispatch or mutation and never guesses from recency
-- **AND** the diagnostic distinguishes no active run from multiple active runs, identifying conflicting run IDs or a problematic record when applicable
-- **AND** a fresh dispatch uses the selected snapshot without holding the Coordinator write lock for the worker's lifetime
-
-#### Scenario: A Coordinator returns after replacement
-
-- **WHEN** a delayed command targets the active run from a known different Coordinator thread or independently identifiable session
-- **THEN** the Factory prevents unintended dispatch or mutation and explains how to inspect the handoff and explicitly record a takeover
-- **AND** a returning Coordinator can inspect with resume and take over the active run via `resume --takeover` before continuing
-- **AND** missing runtime identity alone does not prevent delivery
-
-#### Scenario: Retry a saved trace
-
-- **WHEN** the caller tries to use a saved Claude session ID for a manual publication or nesting retry
-- **THEN** dispatch refuses the removed operation even if the original run has ended and a different run is active
-- **AND** automatic integration work remains tied to the original capture independently of active-run selection
-
-### Requirement: Derive the next action from current progress
-
-The Factory SHALL reject `checkpoint --next` before mutation and derive
-next-action guidance from the current run and evidence. The command
-result, generated handoff and `resume` SHALL agree for the same state and
-observations. Guidance SHALL neither execute a step nor change eligibility,
-control flow or approval. Inspection with resume SHALL preserve the authoritative run record.
-
-#### Scenario: Follow verification to completion
-
-- **WHEN** the Coordinator integrates reviewed work and moves to verifying without supplying a next action
-- **THEN** guidance points to explicit integration retries for failed or missing checks and then fresh verification when all latest required results qualify
-- **AND** after a matching eligible passing review the guidance points to completion, never another Builder dispatch
-- **AND** a failed, inconclusive, superseded or invalid review does not suggest that approval is complete
-
-#### Scenario: Recover and finish
-
-- **WHEN** a run has unfinished checks, unexpected input changes or drift from a pinned verification candidate, blockers or an exhausted repair budget
-- **THEN** guidance surfaces the applicable inspection or recovery step before ordinary delivery and respects existing recovery safeguards
-- **AND** a repair or new assignment gives guidance for the current attempt and ignores superseded evidence
-- **AND** completed and cancelled runs give terminal guidance without directing further delivery
-
-#### Scenario: Inspect an unsettled Builder
-
-- **WHEN** a Builder is still running or the active attempt has an unregistered capture or an unresolved interrupted invocation
-- **THEN** resume and the handoff identify the outstanding invocation, the observable outcome and whether to wait, recover or account for the stopped worker
-- **AND** a settled failed handoff stays visible alongside the guidance for reviewed work
-
-#### Scenario: Inspect a pending Verifier review
-
-- **WHEN** a newer Verifier invocation is awaiting a return or reconciliation for the current integrated candidate
-- **THEN** resume and the handoff identify the invocation and its available recovery step and withhold completion guidance based on the earlier review
-- **AND** this guidance persists after a Coordinator takeover until the newer invocation is reconciled
-
-#### Scenario: Reject the removed option
-
-- **WHEN** the caller supplies `--next` to checkpoint, including alongside another valid change
-- **THEN** the CLI refuses before changing run state or the handoff and does not expose a replacement override
-
-### Requirement: Use explicit commands for lifecycle decisions
-
-The Coordinator SHALL use separate `integrate`, `repair` and `cancel` commands.
-Each SHALL enforce checkout locking and Coordinator identity, automatically
-record meaningful history, derive guidance and retain tracing and evidence
-safeguards. Before initial integration, any Builder capable of changing the
-candidate SHALL stop and its invocation SHALL settle. Only `cancel` SHALL
-accept a positional explanation and only `repair` an assignment file.
-Obsolete flags and commands SHALL be rejected.
-
-#### Scenario: Reject obsolete explanations before changing a run
-
-- **WHEN** the Coordinator supplies `--report` or `--session-id` to `integrate`, `--reason` to `integrate`, `repair` or `cancel`, a positional explanation to `integrate`, or obsolete `--assignment` to `repair`
-- **THEN** the CLI reports a usage error without changing the run or executing checks
-
-#### Scenario: Integrate and verify the current implementation
-
-- **WHEN** the Coordinator runs `integrate` on reviewed, committed work with no unresolved Builder invocation
-- **THEN** Factory pins the clean candidate, enters verifying and executes the required checks
-- **AND** the reviewed work may have been produced directly by the Coordinator
-- **AND** the result identifies the candidate, check outcomes and next action without committing files or automatically dispatching a Verifier
-- **AND** a registered Builder report is optional
-
-#### Scenario: Integrate after a failed Builder handoff
-
-- **GIVEN** the Builder has stopped and its terminal failure or abandonment is recorded
-- **WHEN** the Coordinator reviews and commits the candidate and runs `integrate`
-- **THEN** the failed or missing Builder report does not prevent initial integration
-- **AND** the integration and handoff preserve the failure and its invocation reference
-- **AND** required checks and a fresh qualified Verifier report still govern completion
-
-#### Scenario: Verify a previously integrated candidate
-
-- **WHEN** the Coordinator retries integration on the current clean verification pin
-- **THEN** Factory retries only outstanding required checks without requiring a new Builder invocation, commit or report
-
-#### Scenario: Integration cannot proceed
-
-- **WHEN** a Builder can still affect the candidate, its invocation needs recovery or abandonment, the candidate is dirty, the saved agreement is altered or another required safeguard fails
-- **THEN** initial integration leaves the candidate unpinned, executes no required checks and identifies the blocker
-
-#### Scenario: Repair the same assignment
-
-- **WHEN** the Coordinator runs `repair` after verification or an eligible constrained result
-- **THEN** the next attempt consumes the existing repair budget and returns to building with the existing execution instructions, releasing the pin and invalidating previous verification
-- **AND** exhausted limits and other safeguards stay in force
-
-#### Scenario: Materially revise a Builder assignment
-
-- **WHEN** the Coordinator supplies `repair FILE` for a materially revised brief
-- **THEN** the Factory starts the new assignment in building, preserves earlier records, releases the pin and consumes the existing run-wide allowance once
-- **AND** identical briefs, renaming and repeating a previous assignment cannot reset the budget and the revised brief supplements the original agreement
-
-#### Scenario: Cancel active work
-
-- **WHEN** the Coordinator runs `cancel [REASON]` on an active run including during recovery
-- **THEN** the run ends as cancelled without requiring a passing result, replaying a command or adopting current files
-- **AND** local history records the supplied explanation or a generated cancellation message when omitted
-- **AND** the explanation does not affect acceptance or enter tracing payloads
-- **AND** the Coordinator is responsible for accounting for any surviving workers first
-
-#### Scenario: Continue checkpointing progress
-
-- **WHEN** a Coordinator performs a meaningful delivery action
-- **THEN** the Factory saves history, applicable tracing and handoff guidance without a public checkpoint, manual blocker, or standalone note operation
-- **AND** only successful complete grants completion
 
 ### Requirement: Pin the feature candidate only at integration
 
@@ -391,8 +84,8 @@ branch moving independently SHALL have no effect on that pin.
 ### Requirement: Derive delivery constraints from evidence
 
 The Factory SHALL determine outstanding constraints from observable state,
-validation, evidence and repair limits. It SHALL expose their causes and
-available recovery steps without a mutable manual blocker list.
+validation, evidence and repair limits. It SHALL expose their causes without
+a mutable manual blocker list.
 
 #### Scenario: Failure and recovery
 
@@ -404,26 +97,28 @@ available recovery steps without a mutable manual blocker list.
 
 - **WHEN** a replacement Coordinator requests `resume --takeover` on the active run
 - **THEN** the Factory records the new available identity, keeps existing selections, history and evidence, and protects against known displaced Coordinators
+- **AND** a worker that is still running keeps its invocation, and its report can still count
 - **AND** ordinary resume cannot transfer ownership or trigger retries
 
 ### Requirement: Count repairs across the entire run
 
-The Factory SHALL allow up to ten repairs per run across all assignments.
+The Factory SHALL stop a run after ten repairs across all assignments. Only
+the user SHALL allow more in the same run. `repair --approval TEXT` SHALL
+quote their words and allow ten more repairs.
 Each successful repair SHALL consume exactly one repair. A revised assignment
 SHALL retain the run total and receive a distinct assignment identity. A run
 SHALL keep its counter through integration, inspection and Coordinator takeover.
-Existing verification safeguards and the need for fresh evidence after repair
-SHALL continue to apply.
+Checks and verification SHALL be fresh after a repair.
 
 #### Scenario: Continue the same assignment
 
-- **WHEN** the Coordinator starts a run and later makes three eligible repairs to the same assignment
+- **WHEN** the Coordinator starts a run and later makes three repairs to the same assignment
 - **THEN** the fourth attempt is available and the handoff shows three of ten repairs used
 - **AND** the Coordinator needs no replacement brief to continue
 
 #### Scenario: Revise the brief within the same agreement
 
-- **WHEN** a run has used three repairs and the Coordinator supplies a materially revised assignment with `repair FILE`
+- **WHEN** a run has used three repairs and the Coordinator supplies a revised assignment with `repair FILE`
 - **THEN** the new assignment starts at attempt one with four of ten repairs used across the run
 - **AND** superseded evidence remains inspectable and cannot satisfy the new attempt
 
@@ -434,10 +129,17 @@ SHALL continue to apply.
 
 #### Scenario: Finish the final attempt or stop for a scope decision
 
-- **WHEN** the Coordinator has used ten repairs
+- **WHEN** the Coordinator has used ten repairs without the user allowing more
 - **THEN** either form of another repair is refused without starting a new attempt
 - **AND** the current attempt can still be integrated, verified and completed if eligible
-- **AND** inspection and cancellation remain available and the Coordinator needs a human scope decision before replacement work
+- **AND** inspection and cancellation remain available
+
+#### Scenario: The user allows more repairs
+
+- **WHEN** a run has used all its repairs, the user allows more and the Coordinator runs `repair --approval` with the user's words
+- **THEN** the repair starts in the same run with its records intact, and the run stops again after ten more repairs unless the user approves again
+- **AND** the run's history and handoff show the quoted words beside the repairs used and allowed
+- **AND** an empty quote, or an approval while the run still has repairs left, is refused without using a repair
 
 ### Requirement: Derive independent verification scenarios
 
@@ -513,7 +215,273 @@ established acceptance failure.
 - **WHEN** remaining uncertainty concerns optional coverage or a hypothetical concern with no bearing on the accepted outcome
 - **THEN** the Verifier may pass and records the limitation as non-blocking
 
-### Requirement: Keep each part of the run record with one owner
+### Requirement: Attach a project with documents and checks
+
+The Factory SHALL require only a nonempty flat `documents` list of canonical
+project-relative files and a nonempty `checks` list of named argument arrays
+for attachment. It SHALL retain document and configuration integrity checks
+and optional role overrides.
+
+#### Scenario: Snapshot the supplied files
+
+- **WHEN** a run starts with repeated document paths and a root `AGENTS.md`
+- **THEN** the Factory captures each configured document and the root instructions once, without guessing additional document paths
+- **AND** changing a captured document invalidates the previous verification
+
+#### Scenario: Default and override check settings
+
+- **WHEN** a check supplies only a unique `id` and nonempty `argv`
+- **THEN** it runs in the project root with a timeout of 300 seconds
+- **AND** valid explicit `cwd` and `timeout_seconds` values take precedence, the captured evidence records the effective settings and the project file omits any implicit defaults
+
+#### Scenario: Reject incomplete or unsafe input
+
+- **WHEN** documents are grouped, empty, missing or outside the project, or checks are empty, duplicated, malformed or use invalid overrides
+- **THEN** the Factory refuses the configuration before creating an attachment or accepting a run
+
+### Requirement: Verify against the saved agreement
+
+The Factory SHALL save the readable, nonempty original assignment from
+`start FILE [--overrides FILE]` as the immutable agreement. It SHALL keep
+the original available through all attempts, bind checks and verification
+to it and preserve configuration, guide, checkout and candidate safeguards.
+The agreement MAY state requirements or reference project sources and their
+revision. Agents SHALL interpret and reconcile those references. The Verifier
+SHALL be able to cite either form.
+
+#### Scenario: Self-contained agreement without a project spec
+
+- **WHEN** a Coordinator supplies a self-contained assignment in an attached project with only ordinary guides and configured checks
+- **THEN** start saves the assignment and can proceed through integration, independent verification citing the original and completion
+- **AND** startup requires neither separate specification files nor a prior specification commit
+
+#### Scenario: Agreement points to a project's requirements
+
+- **WHEN** an accepted assignment names the project's spec paths and revision
+- **THEN** the Builder, Coordinator and Verifier read those agreed requirements and reconcile any discrepancies without requiring duplicated CLI parameters or configuration
+
+#### Scenario: A focused brief follows a repair
+
+- **WHEN** the Coordinator resumes or takes over and requests a focused dispatch after supplying new execution instructions
+- **THEN** the original agreement remains available to the workers and mandatory review, even if its starting file was moved or deleted
+- **AND** the focused or revised instructions cannot replace the accepted outcome or checks
+
+#### Scenario: The saved agreement changes after repair
+
+- **WHEN** the saved original assignment is altered or missing after a repair
+- **THEN** it cannot be accepted as a new agreement or reused to qualify evidence
+- **AND** ordinary delivery refuses to proceed and resume identifies the discrepancy
+
+#### Scenario: A selected acceptance example changes during a run
+
+- **WHEN** a project file referenced by the original agreement changes during delivery
+- **THEN** agents resolve the discrepancy against the saved agreement and never treat the edit as accepted
+- **AND** the Coordinator restores the agreed requirement or starts a linked run after the revised agreement is approved
+
+#### Scenario: A delivery checkbox changes
+
+- **WHEN** a Builder checks off an ordinary delivery task outside the agreement
+- **THEN** the task update does not alter the original agreement and ordinary clean-candidate rules apply
+
+#### Scenario: Revise requirements independently of implementation
+
+- **WHEN** a changed agreement is approved
+- **THEN** the Coordinator starts a linked new run with a new original assignment and does not inherit eligible checks or approval
+- **AND** the previous agreement and evidence remain inspectable and the existing scope decisions at repair limits remain required
+
+### Requirement: Attach the selected project in place
+
+The Factory SHALL accept `init` without subcommand parameters, read the
+selected project's `.agent/project.json` in place and preserve the supplied
+project choices. It SHALL generate a missing project ID, pin a missing
+Factory revision and ensure only run storage is ignored by its added rule.
+
+#### Scenario: First attachment from a linked worktree
+
+- **WHEN** a Coordinator supplies only valid documents and checks and runs `init` from a linked worktree
+- **THEN** the helper records a valid project ID derived from the repository name shared by its worktrees, even when the name contains unsupported characters
+- **AND** it records the full selected Factory commit and ensures the exact `/.agent/runs/` ignore rule while keeping the configuration trackable
+
+#### Scenario: Preserve project choices
+
+- **WHEN** a valid ID or pin is supplied explicitly or a Coordinator repeats initialization after a Factory update
+- **THEN** the helper preserves each supplied value, fills only missing identity fields and leaves an already attached project unchanged
+
+#### Scenario: Missing or invalid project inputs
+
+- **WHEN** the project configuration is missing or invalid, or run storage is already tracked
+- **THEN** the helper explains the problem without overwriting the configuration or weakening the storage safeguards
+
+### Requirement: Generate the run identity at start
+
+The Factory SHALL generate and return a unique ID on every successful
+`start`, save the required assignment and enter `building` directly.
+The Coordinator SHALL need no further step before dispatching the Builder.
+
+#### Scenario: Dispatch immediately
+
+- **WHEN** the Coordinator starts a run with valid inputs and a nonempty assignment
+- **THEN** the first assignment is on its first attempt with no repairs used and the Coordinator can dispatch the selected Builder immediately
+- **AND** start itself neither launches a Builder nor records a Builder session
+
+#### Scenario: Resume before the first dispatch
+
+- **WHEN** the Coordinator starts a run and resumes it using the returned ID before dispatch
+- **THEN** the handoff identifies the same run in building, and includes the saved assignment
+- **AND** no Builder has been launched
+
+#### Scenario: An interruption before dispatch
+
+- **WHEN** the Coordinator returns after an interruption and the checkout or saved inputs have changed
+- **THEN** the Coordinator checks the resume result and resolves any mismatches before dispatch
+- **AND** an altered accepted agreement still prevents dispatch against the altered files
+
+#### Scenario: Start again for the same change
+
+- **WHEN** the Coordinator ends a run and starts another for the same change
+- **THEN** the new run receives a different ID and both runs remain separately addressable
+
+### Requirement: Complete only with every configured check
+
+The Factory SHALL run every configured check on entry into verification. It
+SHALL persist the pin first, keep each execution in its own
+`checks/check-<execution-id>/` directory apart from worker reports, and return
+failed or incomplete results clearly. Only a fresh passing Verifier verdict on
+the pinned candidate, its inputs and the current full set SHALL permit
+completion.
+
+#### Scenario: Run only one check during development
+
+- **WHEN** the Builder or Coordinator runs tests directly during development
+- **THEN** those diagnostics do not satisfy the Factory's verification requirements
+- **AND** integration captures all configured checks independently, including any checks previously run by hand
+
+#### Scenario: Reconcile a changed configuration
+
+- **WHEN** a project adds, removes or redefines a required check during delivery
+- **THEN** the saved definitions remain binding and the Coordinator must restore them or start another run for the revised configuration
+
+#### Scenario: Retry only failed and missing evidence
+
+- **WHEN** a configured check fails on a valid pin
+- **THEN** integration remains in verifying and reports the failure, continuing other configured checks while safe
+- **AND** another explicit integrate on the same clean pin, agreement and attempt runs only failed and missing checks, including unfinished executions once accounted for
+- **AND** valid earlier passes stay eligible, running another check clears any superseded review, and a repeat with every check passing neither reruns checks nor duplicates reports
+- **AND** altered evidence, stale results, changed inputs or a moved candidate cannot be treated as an eligible pass or authorize a silent repin
+
+#### Scenario: Rerun a check whose output was altered
+
+- **WHEN** the saved output of a passing check was altered or removed and the Coordinator runs `integrate` on the same clean pin
+- **THEN** the altered result stops counting, any review of it is withdrawn and integration runs that check again
+- **AND** the altered files, the original record and the other passing results stay as they are
+
+### Requirement: Use the checkout's sole active run
+
+The Factory SHALL use the checkout's sole active run for `dispatch`,
+`integrate`, `repair`, `cancel`, `complete` and `resume`. The Factory SHALL retain generated run IDs,
+checkout ownership checks and evidence identity. Recovery and abandonment
+SHALL identify an invocation in the selected active run. Resume SHALL return the
+saved `framework_revision` and `role_settings` as top-level fields.
+
+#### Scenario: Recover the saved launch choices
+
+- **WHEN** a caller uses `resume` after the installation's local main or the role defaults change
+- **THEN** the response includes the run's recorded Factory revision and role settings with their sources, even when reporting a helper mismatch
+- **AND** inspection leaves the saved run unchanged
+
+#### Scenario: Work in a linked worktree
+
+- **WHEN** two worktrees each have an active run and older completed or cancelled runs
+- **THEN** a delivery command targets only the active run in the selected worktree, including when it is blocked
+- **AND** resume leaves completed and cancelled runs and their handoffs untouched
+
+#### Scenario: Inspect a finished run
+
+- **WHEN** someone investigates a completed or cancelled run
+- **THEN** the instructions direct them to the saved or archived `handoff.md`, `run.json` and captured artifacts
+
+#### Scenario: No safe selection
+
+- **WHEN** an active run is required but no active run exists, the choice is ambiguous or an unsafe or incomplete record prevents reliable selection
+- **THEN** the helper refuses with a diagnostic before dispatch or mutation and never guesses from recency
+- **AND** the diagnostic distinguishes no active run from multiple active runs, identifying conflicting run IDs or a problematic record when applicable
+- **AND** a fresh dispatch uses the selected snapshot without holding the Coordinator write lock for the worker's lifetime
+
+#### Scenario: A Coordinator returns after replacement
+
+- **WHEN** a delayed command targets the active run from a known different Coordinator thread or independently identifiable session
+- **THEN** the Factory prevents unintended dispatch or mutation and explains how to inspect the handoff and explicitly record a takeover
+- **AND** a returning Coordinator can inspect with resume and take over the active run via `resume --takeover` before continuing
+- **AND** missing runtime identity alone does not prevent delivery
+
+### Requirement: Change a run through separate commands
+
+The Coordinator SHALL use separate `integrate`, `repair` and `cancel` commands.
+Each SHALL enforce checkout locking and Coordinator identity, automatically
+record meaningful history and retain tracing and evidence safeguards. Before initial integration, any Builder capable of changing the
+candidate SHALL stop and its invocation SHALL settle. Only `cancel` SHALL
+accept a positional explanation and only `repair` an assignment file.
+
+#### Scenario: Integrate and verify the current implementation
+
+- **WHEN** the Coordinator runs `integrate` on reviewed, committed work with no unresolved Builder invocation
+- **THEN** Factory pins the clean candidate, enters verifying and executes the required checks
+- **AND** the reviewed work may have been produced directly by the Coordinator
+- **AND** the result identifies the candidate and check outcomes without committing files or automatically dispatching a Verifier
+- **AND** a registered Builder report is optional
+
+#### Scenario: Integrate after a failed Builder handoff
+
+- **GIVEN** the Builder has stopped and its terminal failure or abandonment is recorded
+- **WHEN** the Coordinator reviews and commits the candidate and runs `integrate`
+- **THEN** the failed or missing Builder report does not prevent initial integration
+- **AND** the integration and handoff preserve the failure and its invocation reference
+- **AND** required checks and a fresh qualified Verifier report still govern completion
+
+#### Scenario: Verify a previously integrated candidate
+
+- **WHEN** the Coordinator retries integration on the current clean verification pin
+- **THEN** Factory retries only outstanding required checks without requiring a new Builder invocation, commit or report
+
+#### Scenario: Integration cannot proceed
+
+- **WHEN** a Builder can still affect the candidate, its invocation needs recovery or abandonment, the candidate is dirty, the saved agreement is altered or another required safeguard fails
+- **THEN** initial integration leaves the candidate unpinned, executes no required checks and identifies the blocker
+
+#### Scenario: Repair the same assignment
+
+- **WHEN** the Coordinator runs `repair` in an active run with no unfinished checks
+- **THEN** the next attempt uses one repair and returns to building with the existing execution instructions, releasing the pin and invalidating previous verification
+- **AND** no earlier verification or failure is needed
+
+#### Scenario: Repair despite drift
+
+- **WHEN** the candidate moved, a guide or check directory is missing or check output was altered, and the Coordinator runs `repair` or dispatches a Builder
+- **THEN** the command goes ahead and shows each problem, and the Builder's opening lists the ones that remain
+- **AND** an altered agreement, changed project configuration or changed Factory files still stop it
+- **AND** integration, a Verifier review and completion still need the drift resolved
+
+#### Scenario: Revise a Builder assignment
+
+- **WHEN** the Coordinator supplies `repair FILE`
+- **THEN** the Factory starts the new assignment in building, preserves earlier records, releases the pin and uses one repair of the run
+- **AND** the brief supplements the original agreement, may repeat an earlier brief and cannot reset the count
+
+#### Scenario: Cancel active work
+
+- **WHEN** the Coordinator runs `cancel [REASON]` on an active run including during recovery
+- **THEN** the run ends as cancelled without requiring a passing result, replaying a command or adopting current files
+- **AND** local history records the supplied explanation or a generated cancellation message when omitted
+- **AND** the explanation does not affect acceptance or enter tracing payloads
+- **AND** the Coordinator is responsible for accounting for any surviving workers first
+
+#### Scenario: Continue checkpointing progress
+
+- **WHEN** a Coordinator performs a meaningful delivery action
+- **THEN** the Factory saves history, applicable tracing and the handoff without a public checkpoint, manual blocker, or standalone note operation
+- **AND** only successful complete grants completion
+
+### Requirement: Give each part of the run record one owner
 
 The Factory SHALL save a run as one `run.json` with the sections `run`,
 `evidence` and `sessions`. Only the owning module SHALL read or write the
@@ -538,37 +506,32 @@ A registered report SHALL identify its producer by invocation ID.
 - **THEN** it uses the summaries and completion answer of the owning modules
 - **AND** it holds no separate copy of the completion rules
 
-#### Scenario: Refuse the earlier format
-
-- **WHEN** a command selects, starts beside or names an unfinished run recorded without the three sections
-- **THEN** it refuses before writing, and identifies the record and its Factory revision when available
-- **AND** the record stays unchanged for use with its matching helper
-
 #### Scenario: Pass over a finished earlier record
 
 - **WHEN** the checkout holds a completed or cancelled run recorded without the three sections
 - **THEN** it does not block starting or selecting another run, and stays unchanged
 
-### Requirement: Attach a project with documents and checks
+### Requirement: Report the state of a run as facts
 
-The Factory SHALL require only a nonempty flat `documents` list of canonical
-project-relative files and a nonempty `checks` list of named argument arrays
-for attachment. It SHALL retain document and configuration integrity checks
-and optional role overrides.
+The Factory SHALL report the phase, observed checkout, pinned candidate,
+mismatches, constraints, unresolved invocations, outstanding checks and
+repairs used and allowed. It SHALL NOT suggest a next step. The command
+result, the handoff and `resume` SHALL agree for the same state and
+observations. Inspection with `resume` SHALL leave the run record unchanged.
 
-#### Scenario: Snapshot the supplied files
+#### Scenario: Read the state after a failed check
 
-- **WHEN** a run starts with repeated document paths and a root `AGENTS.md`
-- **THEN** the Factory captures each configured document and the root instructions once, without guessing additional document paths
-- **AND** changing a captured document invalidates the previous verification
+- **WHEN** a configured check fails and the Coordinator reads the integration result, the handoff or `resume`
+- **THEN** each names the outstanding check and the constraint it causes
+- **AND** the Coordinator decides whether to retry, repair, request a review or cancel
 
-#### Scenario: Default and override check settings
+#### Scenario: Read the state with a worker outstanding
 
-- **WHEN** a check supplies only a unique `id` and nonempty `argv`
-- **THEN** it runs in the project root with a timeout of 300 seconds
-- **AND** valid explicit `cwd` and `timeout_seconds` values take precedence, the captured evidence records the effective settings and the project file omits any implicit defaults
+- **WHEN** a Builder or Verifier invocation is running or awaits reconciliation, including after a takeover
+- **THEN** `resume` and the handoff identify the invocation and its observed outcome
+- **AND** completion does not rely on an earlier review while a newer one is pending
 
-#### Scenario: Reject incomplete or unsafe input
+#### Scenario: Read a finished run
 
-- **WHEN** documents are grouped, empty, missing or outside the project, or checks are empty, duplicated, malformed or use invalid overrides
-- **THEN** the Factory refuses the configuration before creating an attachment or accepting a run
+- **WHEN** a run completes or is cancelled
+- **THEN** its handoff shows the final phase and the preserved evidence
