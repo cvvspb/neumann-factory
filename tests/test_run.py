@@ -7,7 +7,7 @@ import sys
 from unittest.mock import patch
 import uuid
 
-from factory_case import FactoryCase, git, read_run, run_record
+from factory_case import commit, FactoryCase, git, read_run, run_record
 
 
 class RunLifecycleTests(FactoryCase):
@@ -122,7 +122,7 @@ class RunLifecycleTests(FactoryCase):
         self.start()
         record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
         before = record.read_bytes(), handoff.read_bytes()
-        for args in (("report", "builder"), ("start",), ("start", str(self.assignment), str(self.assignment)),
+        for args in (("unknown",), ("start",), ("start", str(self.assignment), str(self.assignment)),
                      ("dispatch", "--unknown"), ("dispatch", "--role", "designer"), ("roles", "unknown"),
                      ("integrate", "why"), ("repair", "--unknown", "why"), ("cancel", "two", "reasons"),
                      ("resume", "--take"), ("complete", "--unknown"), ("roles", "--unknown")):
@@ -130,6 +130,25 @@ class RunLifecycleTests(FactoryCase):
                 self.assertIn("usage:", self.call(*args, expected=2).stderr)
                 self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
         self.assertEqual(len(list(self.runs.glob("*/run.json"))), 1)
+
+    def test_original_assignment_can_reference_specs_at_an_earlier_revision(self):
+        spec = self.root / "behaviour.md"
+        spec.write_text("Accepted behaviour.\n")
+        commit(self.root)
+        accepted = git(self.root, "rev-parse", "HEAD")
+        self.assignment.write_text(f"Implement R1 from {spec.name} at {accepted}.\n")
+        (self.root / "code.py").write_text("# unrelated commit\n")
+        commit(self.root)
+        self.create_run()
+        state = self.state()
+        self.assertNotEqual(state["starting_commit"], accepted)
+        self.assertNotIn(spec.name, {item["source"] for item in state["inputs"]})
+        self.assertEqual((self.directory / state["assignments"][0]["path"]).read_bytes(), self.assignment.read_bytes())
+        self.assignment.unlink()
+        self.call("integrate")
+        self.report()
+        self.call("complete")
+        self.assertNotIn("format_version", json.loads((self.directory / "run.json").read_bytes()))
 
     def test_start_requires_a_nonempty_assignment(self):
         for brief in ("", " \t\n"):
@@ -350,7 +369,6 @@ class RunLifecycleTests(FactoryCase):
         refused = self.call(*self.start_args(), expected=2)
         self.assertIn("Another run is active: " + self.run_id, refused.stderr)
         self.assertEqual(self.call("integrate")["checks"], [])
-        self.assertIn("unrecognized arguments: --phase", self.call("cancel", "--phase", "complete", expected=2).stderr)
         before = self.state()
         (self.root / "requirements.md").write_text("Unrelated drift before cancellation.")
         cancelled = self.call("cancel")

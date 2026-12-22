@@ -20,6 +20,7 @@ PACKAGE_SOURCES = tuple(
     for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "agents", "observer")
 )
 HELPER_SOURCES = ("neumann-factory", *PACKAGE_SOURCES)
+REGULAR_FILE = (b"100644 blob ", b"100755 blob ")  # How a Git tree lists one. A symlink is a blob too.
 DEFINITIONS = ["AGENTS.md", "workflows/change.md"] + ["roles/" + role + ".md" for role in RUN_ROLES]
 
 
@@ -181,7 +182,7 @@ def _read_commit_file(root, path, revision):
     entry = git(root, "--literal-pathspecs", "ls-tree", "-z", revision, "--", str(Path(path))).stdout
     if not entry:
         return None
-    require(entry.startswith((b"100644 blob ", b"100755 blob ")),
+    require(entry.startswith(REGULAR_FILE),
             "No regular file at revision " + revision + ": " + path)
     blob = entry.split(b"\t", 1)[0].split()[2].decode()
     return git(root, "cat-file", "blob", blob).stdout
@@ -247,6 +248,9 @@ def _committed_files():
     except Refused:
         return None
     commit = resolve_commit(root, "HEAD")
+    for entry in git(root, "--literal-pathspecs", "ls-tree", "-z", commit, "--", *HELPER_SOURCES).stdout.split(b"\0"):
+        require(not entry or entry.startswith(REGULAR_FILE),
+                f"No regular file at revision {commit}: {os.fsdecode(entry.partition(b"\t")[2])}")
     return commit, {path: digest(data or b"")
                     for path, data in _read_factory_files(root, commit, HELPER_SOURCES).items()}
 

@@ -56,6 +56,16 @@ class FactoryRevisionTests(FactoryCase):
                 result = subprocess.run([sys.executable, *flags, *plugin], **run)
                 self.assertTrue(result.stderr.startswith("LangSmith tracing failed: Expecting value"), result.stderr)
 
+    def test_a_source_committed_as_a_symlink_is_refused(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        source = "neumann_factory/__init__.py"
+        blob = git(self.framework, "rev-parse", "HEAD:" + source)
+        git(self.framework, "update-index", "--cacheinfo", f"120000,{blob},{source}")
+        git(self.framework, "commit", "-qm", "Commit a source as a symlink")
+        self.assertIn("No regular file at revision " + git(self.framework, "rev-parse", "HEAD") + ": " + source,
+                      self.call(*self.start_args(), expected=2).stderr)
+        self.assertEqual(list(self.runs.glob("*/")), [])
+
     def test_a_planted_module_is_refused_before_it_runs(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
         package = self.framework / "neumann_factory"

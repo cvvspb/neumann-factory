@@ -5,13 +5,12 @@ import os
 from pathlib import Path
 import runpy
 import shutil
-import subprocess
 from textwrap import dedent
 import time
 from unittest.mock import Mock, patch
 import uuid
 
-from commands import write_python_command
+from commands import wait_until_gone, write_python_command
 from factory_case import SOURCE, commit, FactoryCase, git, run_record
 from neumann_factory import tracing
 
@@ -458,11 +457,7 @@ class TracingTests(FactoryCase):
             self.assertTrue(self.state()["checks"][-1]["eligible"])
             with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "run_completed"}):
                 self.assertEqual(self.call("complete")["phase"], "complete")
-        child = int((self.area / "callback-child").read_text())
-        deadline = time.monotonic() + 5
-        while subprocess.run(["ps", "-p", str(child)], capture_output=True).returncode == 0:
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(.02)
+        wait_until_gone(int((self.area / "callback-child").read_text()))
 
     def test_off_suppresses_old_receipt_hooks(self):
         self.start()

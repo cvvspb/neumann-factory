@@ -244,6 +244,14 @@ class RoleSettingsTests(FactoryCase):
             self.project_roles({role: {"model": "gpt-6-luna"}})
             self.assertIn(f".{role}.runtime is required", self.call("roles", role, expected=2).stderr)
 
+    def test_start_records_a_project_choice_that_repeats_the_shipped_value(self):
+        before = self.call("roles", "coordinator")
+        self.project_roles({"builder": {"runtime": "codex", "effort": "high"}})
+        self.create_run()
+        self.assertEqual(self.state()["role_settings"]["builder"], before["role_settings"]["builder"] | {
+            "sources": {"runtime": "project", "model": "shipped", "effort": "project"},
+        })
+
     def test_start_resolves_current_defaults_and_saves_repair_choices(self):
         override = self.role_file({"coordinator": {"effort": "medium"}, "builder": {"model": "gpt-6-luna"}})
         args = ("--overrides", override)

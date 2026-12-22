@@ -56,7 +56,8 @@ class SavedEvidenceTests(unittest.TestCase):
             ("failed check", {"checks": [self.check | {"outcome": "failed", "exit_status": 1, "eligible": False}]},
              "failed, unfinished or ineligible"),
             ("stale check", {"checks": [self.check | {"before": other, "after": other}]}, "Required evidence is stale"),
-            ("no capture", {"reports": [self.review | {"capture": []}]}, "left incomplete"),
+            *((f"capture of {len(capture)} files", {"reports": [self.review | {"capture": capture}]}, "left incomplete")
+              for capture in ([], self.review["capture"][:1], self.review["capture"][1:])),
         ):
             with self.subTest(label):
                 found, = self.problems(**evidence)
@@ -487,6 +488,20 @@ class EvidenceTests(FactoryCase):
                     instance.complete_if_verified()
         self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
         self.assertEqual(self.call("complete")["phase"], "complete")
+
+    def test_a_moved_target_branch_leaves_the_verified_candidate_alone(self):
+        primary = self.root
+        self.root = self.area / "feature"
+        git(primary, "worktree", "add", "-b", "feature", self.root)
+        self.runs = self.root / ".agent/runs"
+        self.start()
+        self.report()
+        state = self.state()
+        (primary / "separate").write_text("parallel change")
+        commit(primary)
+        self.assertEqual(self.call("integrate")["checks"], [])
+        self.assertEqual(self.state(), state)
+        self.call("complete")
 
     def test_ignored_byproducts_leave_a_check_eligible(self):
         self.change_command("from pathlib import Path; p = Path('__pycache__'); p.mkdir(exist_ok=True); "

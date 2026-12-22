@@ -156,7 +156,7 @@ class ReviewTests(FactoryCase):
         self.fixture_executable("claude")
         initial = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         interrupted = json.loads(self.dispatch(env=self.worker_env(FACTORY_FIXTURE_INTERRUPT="1"),
-                                               expected=130).stdout)
+                                               expected=130, cwd=self.root).stdout)
         self.assertTrue(interrupted["interrupted"])
         self.assertEqual(interrupted["claude_session_id"], initial["claude_session_id"])
         fresh = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)

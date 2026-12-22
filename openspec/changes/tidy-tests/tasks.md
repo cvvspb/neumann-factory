@@ -1,6 +1,6 @@
 ## 1. Runtime
 
-- [x] 1.1 Read the Factory's own files with one Git process per command.
+- [x] 1.1 Read the files of a Factory revision in one batch.
 
 ## 2. Tests
 

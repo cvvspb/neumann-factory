@@ -36,7 +36,8 @@ class DispatchTests(FactoryCase):
         failure = json.loads((failed_capture / "invocation.json").read_text())
         self.assertTrue(failure["resume_unavailable"])
         self.assertEqual(failure["claude_session_id"], first["claude_session_id"])
-        interrupted = json.loads(self.dispatch(expected=130, env=self.worker_env(FACTORY_FIXTURE_INTERRUPT="1")).stdout)
+        interrupted = json.loads(self.dispatch(expected=130, env=self.worker_env(FACTORY_FIXTURE_INTERRUPT="1"),
+                                               cwd=self.root).stdout)  # The interrupt must reach a real CLI process.
         self.assertTrue(interrupted["interrupted"])
         self.assertEqual(interrupted["claude_session_id"], fallback["claude_session_id"])
         self.assertEqual(len(list(self.directory.glob("artifacts/*-*/invocation.json"))), 4)

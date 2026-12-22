@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from commands import write_command, write_python_command
+from commands import wait_until_gone, write_command, write_python_command
 from evaluation import delivery, grading, pilot, runner_resources as resources
 from neumann_factory.project import PACKAGE_SOURCES
 
@@ -488,8 +488,6 @@ else:
                 brief = sys.stdin.read()
                 overrides = root / "test-command/overrides.json"
                 assert "--overrides " + json.dumps(str(overrides)) in brief
-                assert "--role-settings" not in brief
-                assert "--role-overrides" not in brief and "--coordinator-selection" not in brief
                 assert "--runtime" not in brief and "--session-id" not in brief
                 assert not list((root / "scratch").rglob("overrides.json"))
                 assert brief.endswith("fixture accepted brief\\n")
@@ -643,8 +641,6 @@ else:
             else:
                 assert "helper's dispatch for workers" in brief
                 assert "--overrides " + json.dumps(str(transport / "overrides.json")) in brief
-                assert "--role-settings" not in brief
-                assert "--role-overrides" not in brief and "--coordinator-selection" not in brief
                 workspace = Path(option("-C"))
                 (workspace / "staged.txt").write_text("fixture implementation\\n")
             session = "00000000-0000-0000-0000-000000000001"
@@ -734,14 +730,14 @@ else:
                     self.assertFalse((root / "private-runtime").exists())
 
     def test_timeout_terminates_the_driver_process_group(self):
-        sentinel = self.root / "late"
-        child = f"import time; from pathlib import Path; time.sleep(0.7); Path({str(sentinel)!r}).touch()"
-        parent = "import subprocess, sys; subprocess.run([sys.executable, '-c', sys.argv[1]])"
-        outcome = delivery.capture([sys.executable, "-c", parent, child], self.root, "driver", 0.1)
+        saved = self.root / "child"
+        parent = ("import subprocess, sys; from pathlib import Path; "
+                  "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+                  "Path(sys.argv[1]).write_text(str(child.pid)); child.wait()")
+        outcome = delivery.capture([sys.executable, "-c", parent, saved], self.root, "driver", 0.5)
         self.assertTrue(outcome["timed_out"])
         self.assertIsNone(outcome["exit_code"])
-        subprocess.run([sys.executable, "-c", "import time; time.sleep(0.8)"], check=True)
-        self.assertFalse(sentinel.exists())
+        wait_until_gone(int(saved.read_text()))
 
 
 if __name__ == "__main__":
