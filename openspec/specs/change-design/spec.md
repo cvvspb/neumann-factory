@@ -10,7 +10,8 @@ Define how the Designer uses interview skills, gathers project evidence and draf
 
 The Designer role SHALL identify the techniques it takes from each skill by
 reference and state any Factory-specific exception where it applies. Interview
-rounds belong to `grilling`. Lookup routing, early drafting, confirmed closure,
+rounds belong to `grilling`. The choice between looking up a
+fact directly and delegating it, early drafting, confirmed closure,
 acceptance and handoff belong to the Designer role.
 
 #### Scenario: The interview continues around an early draft
@@ -18,51 +19,6 @@ acceptance and handoff belong to the Designer role.
 - **WHEN** the Designer and user have identified the problem and one concrete success example, and a secondary design choice remains open
 - **THEN** the Designer drafts the smallest useful project-native change and uses it to continue the interview
 - **AND** it seeks acceptance before handing the change to a Coordinator
-
-### Requirement: Route project lookups during a Designer interview
-
-The Designer SHALL inspect a source directly when it can identify the source
-and the observation that would settle the question. A quick search to locate
-that source is sufficient. When the answer requires discovering which paths
-govern the behaviour, tracing across them or reconciling conflicting evidence,
-the Designer SHALL delegate the investigation if the host supports it. The
-Designer MAY switch approaches as it learns more.
-
-#### Scenario: A known handoff settles the question
-
-- **WHEN** the user wants to identify a failed check and the run's handoff names it
-- **THEN** the Designer reads the handoff directly and shows the user the failed check
-- **AND** closes the interview when the user confirms that this answers the question
-
-#### Scenario: The first read reveals a second export path
-
-- **WHEN** the Designer reads the table export and discovers that a background export handles pagination separately
-- **THEN** it can switch to delegated research to establish how both paths handle page two
-- **AND** it continues with any independent interview questions while that research runs and waits for the evidence before asking the user to decide the pagination behaviour
-
-#### Scenario: The host has no research worker
-
-- **WHEN** a question calls for delegation and the host cannot start a worker
-- **THEN** the Designer investigates directly and identifies any gap that still affects the decision
-
-### Requirement: Return research that informs a design decision
-
-The Designer SHALL brief the worker on the factual question, the design
-decision it informs and the interview context needed to investigate it. It
-SHALL ask for findings with inspectable references, evidence that challenges
-the premise, and gaps or ambiguities that could change the decision. The
-Designer owns follow-up and the conversation with the user.
-
-#### Scenario: A research finding changes the question
-
-- **WHEN** the user assumes both exports behave alike and the worker finds that only one includes page two
-- **THEN** the worker identifies the evidence for each path and flags the discrepancy
-- **AND** the Designer uses it to ask which behaviour the user intends for the two exports
-
-#### Scenario: The first answer covers only one path
-
-- **WHEN** the worker reports evidence for the table export and flags the background export as unexamined
-- **THEN** the Designer follows up with the same worker where available, commissions a further lookup or inspects the decisive source directly before relying on a claim about both paths
 
 ### Requirement: Code-informed design before implementation
 The factory SHALL provide a Designer role as the default entry for a vague idea. The Designer SHALL investigate facts available in the project, treat the proposed solution as a hypothesis and ask the user about consequential choices. Once the problem and one concrete success example are clear, it SHALL draft the smallest useful change in the project's normal requirements location and refine it with the user.
@@ -197,107 +153,6 @@ delivery integration and cleanup.
 - **THEN** the Coordinator identifies the affected path and resolves the
   discrepancy with the user before starting the run
 
-### Requirement: Group related decisions before starting delivery
-
-In interactive background delivery, Designer and Architect SHALL group
-decisions by independently testable, landable outcome. The role SHALL
-present a one-line recap identifying each ready batch, scope and local
-target and wait for the user's explicit “go” for that batch. One go
-SHALL authorise one handoff through local landing under the agreed
-scope. Other discussion SHALL continue while the batch waits.
-
-#### Scenario: Finish one change while beginning the next
-
-- **WHEN** the user settles the export rows and columns, sees the recap
-  and replies “go, now let's discuss the invoice editor”
-- **THEN** the Designer keeps one draft through both decisions and hands
-  off one accepted revision in its existing worktree
-- **AND** it identifies the handoff briefly and continues discussing the
-  editor without waiting for implementation, checks or landing
-
-#### Scenario: Topic changes before go
-
-- **WHEN** the user accepts the specs, pauses a draft, asks to hold it
-  or changes topics without giving the batch a go
-- **THEN** the role keeps the unresolved or held work available and launches
-  no delivery for it, including when the conversation ends
-
-#### Scenario: A revised scope needs a new recap
-
-- **WHEN** the scope changes after the recap
-- **THEN** the role refreshes the recap and waits for a go on the revised scope
-
-#### Scenario: Two batches are ready
-
-- **WHEN** the user says “go” without identifying which of two pending
-  recaps they mean
-- **THEN** the role clarifies the intended batch before launching it
-- **AND** a repeated go for a batch already sent causes no second handoff
-
-#### Scenario: Ordinary design
-
-- **WHEN** the user accepts a design without requesting implementation
-- **THEN** the Designer records acceptance as usual without launching a
-  Coordinator or landing specs on the shared branch
-
-### Requirement: Keep background deliveries separate and recoverable
-
-The interactive role SHALL launch a fresh Coordinator through the host
-with resolved settings and a self-contained brief for each independent
-accepted batch. Each Coordinator SHALL own its worktree and delivery
-through local landing and cleanup. The interactive role SHALL relay
-decisions, blockers and outcomes in the original chat when available,
-distinguishing launch, run progress, verification, landing and cleanup
-using observed evidence.
-
-#### Scenario: A second design is ready
-
-- **WHEN** a second independent change is accepted while the first is active
-- **THEN** it can proceed in another worktree with its own Coordinator
-- **AND** a change requiring the first result waits for that dependency
-  while the conversation continues
-
-#### Scenario: Launch fails or is uncertain
-
-- **WHEN** the host cannot launch a background Coordinator
-- **THEN** the role identifies the limitation and supplies a usable opening
-  for the selected runtime without claiming execution
-- **AND** if a launch might have succeeded, the role reconciles the
-  session, worktree and run before retrying or arranging takeover
-
-#### Scenario: Delivery completes but landing is blocked
-
-- **WHEN** verification passes but combining the change would break another
-  accepted outcome
-- **THEN** the Coordinator preserves the work and reports the decision,
-  evidence, options and recommendation through the available channel
-- **AND** the user sees which change is blocked and which others landed,
-  including the integrated commits and any cleanup left
-
-### Requirement: Protect accepted work from later discussion
-
-The interactive role SHALL keep compatible additions for a follow-up. It
-SHALL promptly direct a hold or invalidating correction to the current
-Coordinator. Only the Coordinator SHALL change the handed-off worktree or
-operate its run. A revised agreement SHALL follow the existing rules for a
-an amendment in the user's words and fresh evidence. A revised scope
-requires its own recap and go.
-
-#### Scenario: A later idea can wait
-
-- **WHEN** a filename improvement is accepted during verification of the
-  export contents and the current export can safely land alone
-- **THEN** the improvement awaits its own recap and go, leaving the current
-  agreement and verification intact
-
-#### Scenario: A correction races with landing
-
-- **WHEN** the user withdraws an agreed behaviour while the change is in flight
-- **THEN** the interactive role requests a hold and checks acknowledgement
-  and the target before claiming the landing has stopped
-- **AND** the Coordinator pauses affected work if still possible or reports
-  the actual landing so the correction can proceed as a new change
-
 ### Requirement: Disclose Claude verification before delivery approval
 
 When a background batch uses Claude Code for verification, the Factory
@@ -324,3 +179,56 @@ changing the destination.
 - **WHEN** the recipient changes or the Verifier needs material beyond the disclosed scope
 - **THEN** the Coordinator explains the difference and waits for an explicit decision before sending that material
 - **AND** if the host independently blocks an otherwise approved review, the Coordinator reports the reason and honours the block
+
+### Requirement: Base design decisions on project evidence
+
+The Designer SHALL look up project facts itself or ask a worker, as it judges
+best. It SHALL base its claims on evidence the user can inspect and SHALL wait
+for that evidence before it asks for a decision that depends on it.
+
+#### Scenario: A finding changes the question
+
+- **WHEN** the user assumes that two exports behave alike and the evidence shows that only one includes page two
+- **THEN** the Designer shows the evidence for both and asks which behaviour the user intends
+
+#### Scenario: A gap remains
+
+- **WHEN** the evidence covers only one of the two exports
+- **THEN** the Designer looks further or says what is unknown before it relies on a claim about both
+
+### Requirement: Deliver an approved batch in the background
+
+Designer and Architect SHALL show one line for each ready batch with its scope
+and local target, and SHALL wait for the user's explicit go for that batch. One
+go SHALL start one delivery through local landing. One fresh Coordinator SHALL
+own the worktree and run of that delivery until cleanup. A hold SHALL stop it.
+How to group decisions and when to report SHALL be the role's own judgement.
+
+#### Scenario: Finish one change while beginning the next
+
+- **WHEN** the user sees the line for the export batch and replies “go, now let's discuss the invoice editor”
+- **THEN** one Coordinator receives the export batch with the user's go
+- **AND** the conversation about the editor continues without waiting for it
+
+#### Scenario: There is no go
+
+- **WHEN** the user accepts specs, agrees with a detail, changes topic, changes the scope after the line was shown or says “go” without a clear batch
+- **THEN** the role launches no delivery for that batch until the user gives a clear go for its current line
+
+#### Scenario: A launch fails or is uncertain
+
+- **WHEN** the host cannot open a Coordinator or the outcome of a launch is unknown
+- **THEN** the role says so and gives the user the same brief to open by hand once it knows that no Coordinator started
+- **AND** a second Coordinator never starts for the same batch while the first may be working
+
+#### Scenario: The user stops a delivery
+
+- **WHEN** the user holds a delivery or withdraws an agreed behaviour while it is in flight
+- **THEN** the role passes it to the Coordinator at once, which pauses, checks for holds right before landing and reports what stopped
+- **AND** the role looks at the target before it says that the landing stopped
+- **AND** paused work waits for the user, and a landed change is corrected by a new change
+
+#### Scenario: Landing would break another accepted outcome
+
+- **WHEN** verification passes but combining the change would break another accepted outcome
+- **THEN** the Coordinator preserves the work and brings the user the evidence, options and a recommendation
