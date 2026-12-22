@@ -336,11 +336,11 @@ conversation reuse. Reuse SHALL introduce no public CLI option or setting.
 
 ### Requirement: Use the Claude subscription for every Claude Code session
 
-The Factory SHALL open every Claude Code session with the user's subscription:
-worker turns, Observer reviews, approved Observer handoffs and feedback chats.
-It SHALL remove Anthropic API credentials, an alternative API address and
-cloud provider switches from that session's environment. It SHALL also remove
-the identity of the launching chat from every agent session it opens.
+The Factory SHALL open every Claude Code session with the user's subscription,
+for worker turns and Observer reviews alike. It SHALL remove Anthropic API
+credentials, an alternative API address and cloud provider switches from that
+session's environment. It SHALL also remove the identity of the launching chat
+from every agent session it opens.
 
 #### Scenario: An API key is set in the terminal
 
@@ -350,9 +350,9 @@ the identity of the launching chat from every agent session it opens.
 
 #### Scenario: The subscription is signed out
 
-- **WHEN** a worker turn or an approved handoff would start Claude Code without a subscription sign-in
+- **WHEN** a worker turn would start Claude Code without a subscription sign-in
 - **THEN** no Claude Code session starts
-- **AND** the worker turn records the sign-in problem, and the handoff becomes available for manual opening
+- **AND** the worker turn records the sign-in problem
 
 ### Requirement: Load only the Factory package from the Factory folder
 

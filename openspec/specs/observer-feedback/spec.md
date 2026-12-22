@@ -6,173 +6,101 @@ reviewable Factory improvement without interrupting their current work.
 
 ## Requirements
 
-### Requirement: Observe interactions within one project
+### Requirement: Review each finished run
 
-The Factory SHALL support enabling and disabling feedback per local project.
-While enabled, it SHALL cover user interactions with any Factory role across
-that project's chats and linked worktrees, including conversations without
-a run. It SHALL keep observation history, decisions and suggestions local
-to that project.
+In a project that turned the Observer on, the Factory SHALL have a fresh
+Observer review each run that lands or is cancelled. It SHALL give the Observer
+a readable brief made from the run's own records, and SHALL save the brief and
+the answer. It SHALL ask for at most one new issue per run. The review SHALL NOT change the run, its evidence, the landing or
+the project's files.
 
-#### Scenario: Explore without starting delivery
+#### Scenario: A run lands after repairs
 
-- **WHEN** the user enables feedback and works with Explorer and Architect in a project without a delivery run
-- **THEN** both conversations contribute to the same review history without requiring a project attachment, a spec or a run
-- **AND** neither role needs to write a report or maintain a conversation log
+- **WHEN** a run lands after a check ran out of time and a Verifier found a defect
+- **THEN** the brief holds the agreement, the timeline, the end of that check's output and the reports
+- **AND** the brief remains available after the feature worktree is removed
 
-#### Scenario: Two projects use the same Factory
+#### Scenario: A run is cancelled
 
-- **GIVEN** project A has pending feedback
-- **WHEN** the user interacts with a Factory agent in project B, even with the same configured project ID
-- **THEN** project B neither supplies evidence to A nor sees, consumes or approves A's suggestions
+- **WHEN** the Coordinator cancels a run with a reason
+- **THEN** the review covers that run and its reason
 
-#### Scenario: No observation requested
+#### Scenario: The review fails
 
-- **WHEN** feedback is disabled or the session cannot be identified as a user interaction with a Factory role in the enabled project
-- **THEN** the Factory collects no interaction records for that session, launches no feedback review and displays no suggestions there
+- **WHEN** the Observer cannot start, runs out of time or returns an answer that the Factory cannot read
+- **THEN** the command prints the reason and keeps its own successful result
+- **AND** the saved brief can be reviewed again on request, without an automatic retry
 
-### Requirement: Review new work occasionally
+#### Scenario: Part of an answer is unusable
 
-The Factory SHALL trigger a fresh, independent Observer after a batch of
-user interactions, a confirmed delivery landing, a recorded cancellation
-or stall, or a reported session end with unreviewed activity. It SHALL
-coalesce overlapping triggers and keep the foreground conversation and
-delivery independent of review availability and outcome.
+- **WHEN** an answer names an unknown issue, leaves out a part or is long
+- **THEN** the Factory records the usable parts, shows the problem and keeps the whole answer
 
-#### Scenario: A conversation continues without a landing
+#### Scenario: The Observer is off
 
-- **WHEN** the interaction threshold is reached across chats
-- **THEN** a review can start while the user keeps working
-- **AND** tool calls, automated workers and the review's own activity neither count as user interactions nor trigger recursive reviews
+- **WHEN** a run finishes in a project that did not turn the Observer on
+- **THEN** no brief is written and no session starts
 
-#### Scenario: The user leaves a short conversation
+### Requirement: Keep one list of issues
 
-- **WHEN** a supported host reports session end below the threshold
-- **THEN** the remaining interactions are due for review even if that chat never reopens
-- **AND** if launch must wait, the next eligible interaction in the same project can start the review
+The Factory SHALL keep one local list of issues per project, shared by its
+linked worktrees. An issue SHALL hold its occurrences by run, a suggestion, how
+to tell whether the suggestion helped and the user's decisions. The Observer
+SHALL see the list with each brief.
 
-#### Scenario: Completion precedes landing
+#### Scenario: The same problem returns
 
-- **WHEN** verification completes but landing is pending or blocked
-- **THEN** the Factory does not record a landing trigger
-- **AND** after the Coordinator confirms landing, review can use the saved outcome even after feature worktree cleanup
+- **WHEN** a review finds a problem that is already on the list
+- **THEN** the run is added to that issue
+- **AND** reviewing the same run again does not count it twice
+- **AND** the suggestion can improve while the issue is open, and stays as approved afterwards
 
-#### Scenario: Delivery stalls as a review finishes
+#### Scenario: An ordinary run
 
-- **WHEN** a stall or cancellation arrives during a review and the host repeats the notification
-- **THEN** the new outcome remains available for review once, including if the first review did not cover it
-- **AND** an interrupted review cannot mark unseen work as reviewed or block ordinary delivery
+- **WHEN** a run finishes without a problem worth a Factory change, including one where repairs fixed what the Verifier found
+- **THEN** the review can end without an issue
 
-### Requirement: Investigate from bounded evidence
+#### Scenario: A fix did not hold
 
-Each Observer SHALL start without inherited chat history. It SHALL use a
-compact index and selected original evidence to assess Factory behaviour,
-distinguish observations from hypotheses and return only advisory findings.
-It SHALL preserve code, instructions, run state, evidence, acceptance,
-verdicts and repair budgets.
+- **WHEN** a fixed problem returns in a run whose Factory contains the fix
+- **THEN** the issue is open again with its earlier decisions
+- **AND** a run on a Factory without the fix leaves the issue fixed
 
-#### Scenario: Repeated steering reveals a possible improvement
+#### Scenario: Two runs land close together
 
-- **WHEN** the user asks for the missing entry point in two walkthroughs
-- **THEN** the Observer can inspect the relevant exchanges and role instructions without loading entire transcripts
-- **AND** a proposal identifies the evidence, uncertainty, a bounded Factory change, what to preserve and how to check its effect
+- **WHEN** two reviews finish at the same time
+- **THEN** the list holds the results of both
 
-#### Scenario: No actionable finding
+### Requirement: Raise issues in the landing message
 
-- **WHEN** the evidence shows ordinary clarification, is unavailable or cannot support a Factory improvement
-- **THEN** the Observer can finish with no suggestion and records any material evidence gap
-- **AND** an existing Coordinator request for diagnosis still returns advice through the normal run procedure
+The Coordinator SHALL tell the user about new, recurring and reopened issues
+when it reports the end of a run, and SHALL stay silent when there are none.
+Any agent and the user SHALL be able to read the list with one command.
 
-### Requirement: Offer one suggestion at the next interaction
+#### Scenario: A review finds a new issue
 
-The Factory SHALL offer at most one ready suggestion at the next user
-interaction with any Factory role in the originating project. The notice
-SHALL identify the proposal, reason, scope, intended benefit, local Factory
-target and reply options. It SHALL leave the user's request intact and keep
-the investigation out of the working agent's context.
+- **WHEN** a landing ends with a new issue
+- **THEN** the landing message names its ID, what happened and the suggestion in one or two lines
+- **AND** the Coordinator does not start work on it
 
-#### Scenario: Switch roles and worktrees
+#### Scenario: A dismissed issue happens again
 
-- **GIVEN** an Explorer chat closes and the Observer prepares OBS-12
-- **WHEN** the user next asks Designer a question in a linked worktree
-- **THEN** the user sees OBS-12 alongside the normal exchange without starting an extra turn
-- **AND** ignoring it leaves the question answerable and causes no automatic repeat or implementation
+- **WHEN** a review adds an occurrence to an issue that the user dismissed
+- **THEN** the list records it and the Coordinator does not raise it
 
-#### Scenario: Two chats check the inbox together
+### Requirement: Act on an issue only after the user decides
 
-- **WHEN** two eligible interactions compete for a pending suggestion
-- **THEN** only one receives that suggestion and any remaining proposals wait for another interaction
-- **AND** a known failure to present a notice leaves it available for a later interaction
+Only the user SHALL approve or dismiss an issue. The Factory SHALL record the
+decision with the user's words. An approved issue SHALL become an ordinary
+change with its own agreement, verification and landing.
 
-### Requirement: Act only on an explicit decision
+#### Scenario: The user approves an issue
 
-The Factory SHALL accept `go ID`, `defer ID` and `dismiss ID` for a
-presented proposal in the same project. Only an explicit user go for the
-current scope SHALL authorise one separate background handoff through local
-Factory landing. The current role SHALL continue its own task within its
-existing authority.
+- **WHEN** the user tells any agent to go ahead with an issue
+- **THEN** that agent records the approval and starts a normal Factory change that names the issue
+- **AND** the change leaves out details of the project where the problem was seen
 
-#### Scenario: Approve while continuing design
+#### Scenario: The fix lands
 
-- **WHEN** the user says “Go OBS-12. Should the CSV include hidden columns?”
-- **THEN** a fresh Coordinator receives the approved Factory scope and the user can continue discussing columns in the same turn
-- **AND** the Coordinator follows normal Factory OpenSpec, verification and landing rules in a dedicated worktree without changing the originating delivery or its project pin
-
-#### Scenario: A reply cannot authorise delivery
-
-- **WHEN** the user gives a bare go for another batch, quotes an example, names an unknown ID or replies to a superseded scope
-- **THEN** no Observer handoff starts and a changed proposal needs a fresh notice and explicit go
-
-#### Scenario: Defer or dismiss
-
-- **WHEN** the user defers a suggestion
-- **THEN** it stays available by ID without automatic reminders
-- **AND** dismissal closes it and later reviews suppress equivalent suggestions
-
-#### Scenario: A launch cannot be confirmed
-
-- **WHEN** a repeated go arrives after an attempted handoff
-- **THEN** the Factory reconciles the original attempt before any retry and prevents a second owner
-- **AND** if background launch is unavailable, the user receives the limitation and a manual handoff without a claim of successful delivery
-
-### Requirement: Check whether a Factory change helped
-
-The Factory SHALL retain the expected effect and observed delivery outcome
-with the project-local proposal. A later review SHALL assess comparable
-evidence from the originating project using a Factory version that includes
-the change. It SHALL distinguish an observed improvement, recurrence and
-insufficient evidence.
-
-#### Scenario: The project still uses the old version
-
-- **WHEN** the change lands on Factory main but the next walkthrough uses an earlier pinned revision
-- **THEN** its outcome cannot establish success or failure of the improvement
-- **AND** a later walkthrough using the fix can be checked for a working entry-point link and a repeated request for directions without automatically changing policy or starting another delivery
-
-#### Scenario: The Coordinator reports a landing
-
-- **WHEN** the Coordinator that owns a handoff reports its landing with a commit
-- **THEN** the Factory saves the commit and whether local `main` contains it, without judging checks, patches or run phase
-- **AND** the suggestion counts as landed only if `main` contains the commit, and the Coordinator can report again later
-
-### Requirement: Disclose the Factory review in an actionable suggestion
-
-An actionable Observer notice SHALL use the Factory's Verifier selection.
-When Claude Code is selected, the notice SHALL explain that a go authorises
-sending the Factory change's specs, relevant source, diff and check evidence
-to Anthropic via Claude Code for review and necessary rechecks. The handoff
-SHALL carry only the decision for the disclosed scope and the project-neutral
-Factory change.
-
-#### Scenario: Approve while continuing another project
-
-- **GIVEN** the originating project uses Codex and the Factory uses Claude Code for verification
-- **WHEN** the user sees the disclosure and replies “Go OBS-12. Which customers were in the export?”
-- **THEN** the Coordinator receives approval for the specified Factory review alone
-- **AND** the question, consumer conversation and consumer evidence stay out of the handoff and review
-
-#### Scenario: An earlier notice omitted the Claude disclosure
-
-- **WHEN** the user replies to a suggestion that did not disclose the now selected Claude review
-- **THEN** the earlier reply supplies no authorisation to share data with Anthropic
-- **AND** the Factory presents the revised scope for a fresh decision before that review
+- **WHEN** that change lands
+- **THEN** its Coordinator records the issue as fixed with the landed commit
