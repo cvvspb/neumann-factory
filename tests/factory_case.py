@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from commands import write_python_command
+from neumann_factory.run import Run
 
 SOURCE = Path(__file__).resolve().parents[1]
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
@@ -76,9 +77,15 @@ def read_run(directory):
 def run_record(state):
     """Return a mapping from read_run to its owned sections, ready to write."""
     evidence, sessions = ({key: state[key] for key in keys if key in state}
-                          for keys in (("checks", "reports", "review"), ("coordinators", "invocations")))
+                          for keys in (("checks",), ("coordinators", "invocations")))
     run = {key: value for key, value in state.items() if key not in evidence.keys() | sessions.keys()}
     return json.dumps({"run": run, "evidence": evidence, "sessions": sessions})
+
+
+def registered_reports(state):
+    """Return each registered report of a mapping from read_run, with the invocation that wrote it."""
+    return [{**item["settlement"]["report"], "invocation_id": item["id"]} for item in state["invocations"]
+            if item.get("settlement", {}).get("outcome") == "registered"]
 
 
 class FactoryCase(unittest.TestCase):
@@ -181,6 +188,17 @@ class FactoryCase(unittest.TestCase):
 
     def state(self):
         return read_run(self.directory)
+
+    def counting_checks(self):
+        """Say for each saved check, in order, if the Factory counts it now."""
+        results = Run.read(self.root.resolve(), self.run_id).captured.current_checks.values()
+        counting = {result["id"] for result in results if result["eligible"]}
+        return [check["id"] in counting for check in self.state()["checks"]]
+
+    def counting_review(self):
+        """Return the report ID of the review that lets the run complete now, or None."""
+        run = Run.read(self.root.resolve(), self.run_id)
+        return None if run.completion.problem else run.sessions.summary().latest("verifier")["report_id"]
 
     @property
     def directory(self):

@@ -10,7 +10,7 @@ import sys
 from unittest.mock import patch
 import uuid
 
-from factory_case import commit, FactoryCase, git, read_run, run_record
+from factory_case import commit, FactoryCase, git, read_run, registered_reports, run_record
 
 
 class RunLifecycleTests(FactoryCase):
@@ -73,7 +73,7 @@ class RunLifecycleTests(FactoryCase):
                 self.assertIn(f"Incomplete or invalid run record: {record.resolve()} ({field})", self.call(command, expected=2).stderr)
                 self.assertEqual((record.read_bytes(), handoff.read_bytes()), (before, original_handoff))
 
-        for field in ("starting_commit", "candidate", "config", "role_settings", "history", "reports"):
+        for field in ("starting_commit", "candidate", "config", "role_settings", "history", "invocations"):
             refused("integrate", field, {key: value for key, value in saved.items() if key != field})
         for field in ("path", "attempt"):
             refused("repair", "assignments", saved | {"assignments": [
@@ -99,7 +99,8 @@ class RunLifecycleTests(FactoryCase):
         other = self.state() | {"run_id": sibling.name}
         for field, value in (("run_id", self.run_id), ("checkout_root", str(self.area)),
                              ("phase", "unknown"), ("phase", ["complete"]), ("phase", None), ("assignments", []),
-                             ("checks", [None]), ("review", {}), ("coordinators", [None]), ("invocations", [None])):
+                             ("integration", {}), ("integration", {"number": "1", "commit": "a"}),
+                             ("checks", [None]), ("coordinators", [None]), ("invocations", [None])):
             with self.subTest(field=field, value=value):
                 record.write_text(run_record(other | {field: value}))
                 for args in (("cancel",), self.start_args()):
@@ -289,7 +290,7 @@ class RunLifecycleTests(FactoryCase):
         state = self.state()
         self.assertNotEqual(state["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
         self.assertNotEqual(state["checks"][0]["id"], before["checks"][0]["id"])
-        self.assertEqual(state["reports"], [])
+        self.assertEqual(state["invocations"], [])
         prior = read_run(old)
         self.assertEqual(prior["phase"], "cancelled")
         for key in ("assignments", "checks", "inputs"):
@@ -388,8 +389,8 @@ class RunLifecycleTests(FactoryCase):
         self.assertEqual((amended["phase"], amended["candidate"]), ("building", None))
         self.assertEqual(amended["repairs"]["used"], 0)
         state = self.state()
-        self.assertFalse(state["checks"][0]["eligible"])
-        self.assertIsNone(state["review"]["report"])
+        self.assertEqual((state["checks"], state["invocations"]), (before["checks"], before["invocations"]))
+        self.assertEqual((self.counting_checks(), self.counting_review()), ([False], None))
         self.assertNotEqual(state["accepted_input_fingerprint"], before["accepted_input_fingerprint"])
         self.assertEqual((self.directory / "assignments/001.md").read_bytes(), original)
 
@@ -432,7 +433,7 @@ class RunLifecycleTests(FactoryCase):
         result = json.loads(self.dispatch(expected=2, env=self.worker_env()).stdout)
         self.assertEqual(len(result["run"]["amendments"]), 1)
         self.assertIn("stale", result["return_problem"])
-        self.assertEqual(self.state()["reports"], [])
+        self.assertEqual(registered_reports(self.state()), [])
         self.assertEqual(result["run"]["phase"], "building")
 
     def commit_change(self, text):
@@ -516,22 +517,33 @@ class RunLifecycleTests(FactoryCase):
             with self.subTest("uncovered", env=env):
                 self.assertEqual(self.call("integrate")["unreported_changes"], facts)
 
-    def test_a_run_with_a_finished_observer_turn_can_continue_and_complete(self):
+    def test_the_record_holds_each_fact_once_and_no_answer_about_what_counts(self):
         self.create_run()
-        state = self.state()
-        state["role_settings"]["observer"] = state["role_settings"]["builder"]
-        state["invocations"].append({"id": str(uuid.uuid4()), "role": "observer", "context": {"identity": {}},
-                                     "requested": dict.fromkeys(("runtime", "model", "effort"), "fixture"),
-                                     "settlement": {"outcome": "registered", "report_id": "observer-report",
-                                                    "session_id": str(uuid.uuid4())}})
-        state["reports"].append({"id": "observer-report", "kind": "observer", "path": "artifacts/report.json",
-                                 "sha256": "0" * 64, "invocation_id": state["invocations"][0]["id"], "assignment_id": 1,
-                                 "attempt": 1, "review_context": None, "capture": []})
-        (self.directory / "run.json").write_text(run_record(state))
+        start = self.state()["starting_commit"]
+        self.assertEqual(self.state()["integration"], {"number": 0, "commit": start})
+        self.build()
+        self.call("integrate")
+        self.assertEqual(self.call("integrate")["checks"], [])
+        self.report()
+        self.build()    # A Builder can investigate while a candidate is pinned.
+        self.call("repair")
+        self.build()
+        _, changed = self.commit_change("repaired")
         self.call("integrate")
         self.report()
-        self.call("complete")
-        self.assertEqual(self.state()["invocations"][0]["role"], "observer")
+        state = self.state()
+        self.assertEqual(state["integration"], {"number": 2, "commit": changed})
+        self.assertEqual([check["integration"] for check in state["checks"]], [1, 2])
+        self.assertEqual([(item["role"], item["integration"]) for item in state["invocations"]],
+                         [("builder", 0), ("verifier", 1), ("builder", 1), ("builder", 1), ("verifier", 2)])
+        self.assertEqual(state["history"][-1]["event"], "dispatch-return")
+        saved = (self.directory / "run.json").read_text()
+        record = json.loads(saved)
+        self.assertEqual((record.keys(), record["evidence"].keys()), ({"run", "evidence", "sessions"}, {"checks"}))
+        for report in registered_reports(state):
+            self.assertEqual(saved.count(report["path"]), 1)
+        for derived in ("eligible", "invalidated_reason", "pending", "report_id"):
+            self.assertNotIn(f'"{derived}"', saved)
 
     def test_one_active_run_cancellation_and_no_fake_complete_transition(self):
         self.start()
@@ -542,8 +554,7 @@ class RunLifecycleTests(FactoryCase):
         (self.root / "requirements.md").write_text("Unrelated drift before cancellation.")
         cancelled = self.call("cancel")
         self.assertEqual(cancelled["constraints"], [])
-        for field in ("candidate", "accepted_input_fingerprint", "checks", "reports", "review", "coordinators",
-                      "invocations"):
+        for field in ("candidate", "integration", "accepted_input_fingerprint", "checks", "coordinators", "invocations"):
             self.assertEqual(self.state()[field], before[field], field)
         self.assertIn("Cancelled the run.", self.state()["history"][-1]["reason"])
         self.call("integrate", expected=2)
@@ -554,28 +565,39 @@ class RunLifecycleTests(FactoryCase):
         self.assertEqual(handoff.read_bytes(), saved)
         self.assertIn("Phase: cancelled", saved.decode())
 
-    def test_earlier_flat_records_require_their_pinned_helper_until_finished(self):
-        self.create_run()
-        # Earlier helpers kept every field at the top level, with one list of sessions.
-        legacy = self.state()
-        legacy.update(active_verifier=None, sessions=legacy.pop("coordinators"))
-        del legacy["review"]
-        record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
-        before = json.dumps(legacy).encode()
-        record.write_bytes(before)
-        original_handoff = handoff.read_bytes()
-        for command in (("resume",), ("repair",), ("cancel",)):
-            self.assertIn("Use the pinned Factory helper at revision " + legacy["framework_revision"],
-                          self.call(*command, expected=2).stderr)
-            self.assertEqual((record.read_bytes(), handoff.read_bytes()), (before, original_handoff))
-        self.assertIn(str(record.resolve()), self.call(*self.start_args(), expected=2).stderr)
-        self.assertEqual((record.read_bytes(), handoff.read_bytes()), (before, original_handoff))
+    def test_records_in_an_earlier_format_require_their_pinned_helper_until_finished(self):
+        def flat(state, phase):
+            """Every field at the top level, with one list of sessions."""
+            fields = {key: value for key, value in state.items() if key != "coordinators"}
+            return fields | {"active_verifier": None, "sessions": state["coordinators"], "phase": phase}
 
-        for phase in ("cancelled", "complete"):
-            with self.subTest(phase=phase):
-                terminal = json.dumps(dict(legacy, phase=phase)).encode()
-                record.write_bytes(terminal)
-                self.create_run()
-                self.assertEqual(self.call("resume")["run_id"], self.run_id)
-                self.call("cancel")
-                self.assertEqual((record.read_bytes(), handoff.read_bytes()), (terminal, original_handoff))
+        def sectioned(state, phase):
+            """Three sections with the reports and the review state in `evidence`."""
+            record = json.loads(run_record(state | {"phase": phase}))
+            record["evidence"].update(reports=[], review={"pending": None, "report": None})
+            return record
+
+        for earlier in (flat, sectioned):
+            self.create_run()
+            state = self.state()
+            del state["integration"]
+            record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
+            before = json.dumps(earlier(state, "building")).encode()
+            record.write_bytes(before)
+            original_handoff = handoff.read_bytes()
+            for command in (("resume",), ("resume", "--takeover"), ("repair",), ("integrate",), ("dispatch",), ("cancel",)):
+                with self.subTest(earlier=earlier.__name__, command=command):
+                    self.assertIn("Use the pinned Factory helper at revision " + state["framework_revision"],
+                                  self.call(*command, expected=2).stderr)
+                    self.assertEqual((record.read_bytes(), handoff.read_bytes()), (before, original_handoff))
+            self.assertIn(str(record.resolve()), self.call(*self.start_args(), expected=2).stderr)
+            self.assertEqual((record.read_bytes(), handoff.read_bytes()), (before, original_handoff))
+
+            for phase in ("cancelled", "complete"):
+                with self.subTest(earlier=earlier.__name__, phase=phase):
+                    terminal = json.dumps(earlier(state, phase)).encode()
+                    record.write_bytes(terminal)
+                    self.create_run()
+                    self.assertEqual(self.call("resume")["run_id"], self.run_id)
+                    self.call("cancel")
+                    self.assertEqual((record.read_bytes(), handoff.read_bytes()), (terminal, original_handoff))

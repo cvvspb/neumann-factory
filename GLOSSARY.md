@@ -94,7 +94,7 @@ A check defined by the project configuration that a **Run** last adopted, at its
 The Factory’s record of one execution of a project check, including its outcome, output and the observed checkout before and after execution. A failed execution still produces a **Captured check**.
 
 **Eligible evidence**:
-A passing **Captured check** that still counts towards completion. Its recorded output must be intact, and its clean checkout, **Accepted inputs**, **Required checks** and assignment attempt must match the integrated **Candidate** and **Run**.
+A passing **Captured check** that counts towards completion now. It must be the latest execution of its check for the pinned integration, which fixes the **Candidate**, **Accepted inputs** and **Required checks**. Its capture must be sound and its recorded output intact.
 
 **Verifier verdict**:
 The **Verifier**’s judgement of pass, fail or inconclusive for a specific **Candidate** and its **Accepted inputs**. Completion requires a pass with no blocking omissions, and the latest result for every **Required check** must be cited and count as **Eligible evidence**.

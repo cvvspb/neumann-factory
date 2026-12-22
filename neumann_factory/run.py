@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import fcntl
 import json
 from pathlib import Path
-import re
 import sys
 import uuid
 
@@ -36,9 +35,6 @@ AMENDMENT = "agreement-amended"
 CONFIGURATION = "configuration-changed"
 UNREPORTED = "unreported-changes"
 FACTORY_VERSION = "factory-version"
-# A later integration reads these reasons to tell what the Builder reported since the previous one.
-INTEGRATED = "Integrated candidate {} and entered verifying."
-REGISTERED = "Settled {} invocation {} as registered."
 BUILDER_ACTIVE = "Another Builder is active in this checkout."
 
 
@@ -50,6 +46,7 @@ class _Inputs:
     fingerprint: str
     changed: list       # problems with what the run protects
     drift: list         # problems that new work can resolve
+    altered: list       # altered check outputs, which integration replaces by running the check again
 
 
 class CheckoutBusy(Refused):
@@ -128,6 +125,9 @@ def _validate_state(root, directory, state):
         valid(phase != "building" and isinstance(candidate, dict)
               and isinstance(candidate.get("commit"), str) and candidate["commit"]
               and candidate.get("status") == "" and isinstance(candidate.get("dirty_fingerprint"), str), "candidate")
+    integration = state["integration"]
+    valid(isinstance(integration, dict) and type(integration.get("number")) is int
+          and isinstance(integration.get("commit"), str), "integration")
     assignments = state.get("assignments")
     valid(isinstance(assignments, list) and assignments
           and all(isinstance(item, dict) and all(type(item.get(key)) is int for key in ("id", "attempt"))
@@ -224,7 +224,7 @@ def _dispatch_once(project, requested_role, choices, brief, *, fallback=None):
             instance = Run.open(project)
             run = instance.directory
             worker, selection, checkout, inputs = instance.prepare_dispatch(requested_role, choices)
-            problems = inputs.drift
+            problems = inputs.drift + inputs.altered
             assignment = _read_saved_assignment(run, instance.progress.assignment)
             instructions = role.read_instructions(run, instance.inputs, worker)
             worker_fds = leases.enter_context(lock_builder(project)) if worker == "builder" else ()
@@ -340,13 +340,14 @@ class Run:
 
     @classmethod
     def _load(cls, root, directory, record):
-        require(record.keys() == SECTIONS and all(record.values()),
-                f"Run {directory.name} does not use the sectioned run format: {directory / 'run.json'}. Use the pinned "
-                f"Factory helper at revision {record.get('framework_revision', 'unknown')}.")
-        _validate_state(root, directory, record["run"])
-        run = cls(root, directory, record["run"], record["evidence"], record["sessions"])
-        require_record(run.evidence.producers() == run.sessions.producers(), directory, "report producers")
-        return run
+        section = record.get("run", record)
+        section = section if isinstance(section, dict) else {}
+        require(record.keys() == SECTIONS and all(record.values()) and "integration" in section,
+                f"Run {directory.name} does not use the sectioned run format with an integration number: "
+                f"{directory / 'run.json'}. Use the pinned Factory helper at revision "
+                f"{section.get('framework_revision', 'unknown')}.")
+        _validate_state(root, directory, section)
+        return cls(root, directory, section, record["evidence"], record["sessions"])
 
     @classmethod
     def open(cls, root):
@@ -379,6 +380,7 @@ class Run:
                  "framework_revision": revision,
                  "inputs": save_snapshot(run, entries), "config": config,
                  "starting_commit": current["commit"], "candidate": None, "phase": "building",
+                 "integration": {"number": 0, "commit": current["commit"]},     # the last one, or the start
                  "assignments": [original], "role_settings": selections,
                  "run_repairs": 0, "history": []}
         fingerprint = _accepted_fingerprint(state, map(_input_identity, state["inputs"]))
@@ -394,9 +396,8 @@ class Run:
     def progress(self):
         state = self._state
         return Progress(phase=state["phase"], candidate=state["candidate"],
-                        accepted_input_fingerprint=state["accepted_input_fingerprint"],
+                        integration=state["integration"]["number"] if state["candidate"] else None,
                         assignment=dict(state["assignments"][-1]),
-                        integration=sum(entry["event"] == "integrate" for entry in state["history"]),
                         config=state["config"], configuration_changes=tuple(self._reported(CONFIGURATION)),
                         agreement=_agreement(state))
 
@@ -411,7 +412,15 @@ class Run:
     @property
     def captured(self):
         """Summarise the evidence as it bears on the present progress."""
-        return self.evidence.summary(self.progress)
+        return self.evidence.summary(self.progress, self._latest_review())
+
+    @property
+    def completion(self):
+        """Say what blocks completion, or name the saved files that it rests on."""
+        return self.evidence.judge_completion(self.progress, self._latest_review())
+
+    def _latest_review(self):
+        return self.sessions.summary().latest("verifier")
 
     @property
     def assignments(self):
@@ -453,7 +462,6 @@ class Run:
                 self.settle(item["invocation_id"], recovery=True)
             elif item["outcome"] == "stopped":
                 self.sessions.settle_lost(item["invocation_id"])
-                self.evidence.end_review(item["invocation_id"])
                 self._save("dispatch-lost", f"The {item['role']} of invocation {item['invocation_id']} stopped "
                                             "without a usable result.")
 
@@ -479,12 +487,10 @@ class Run:
         return self._read_protected_inputs(checkout) if worker == "builder" else self._read_checked_inputs(checkout)
 
     def reserve(self, worker, checkout, problems, *, requested, fresh, fallback):
-        """Reserve the worker's slot. A new review withdraws the previous one."""
-        dispatch = self.sessions.begin_dispatch(worker, self.progress, self.captured, checkout,
-                                                requested=requested, fresh=fresh, problems=problems, fallback=fallback)
-        if worker == "verifier":
-            self.evidence.begin_review(dispatch.id)
-        return dispatch
+        """Reserve the worker's slot. From then on, no earlier review counts."""
+        return self.sessions.begin_dispatch(worker, self.progress, self.captured, checkout,
+                                            integration=self._state["integration"]["number"], requested=requested,
+                                            fresh=fresh, problems=problems, fallback=fallback)
 
     def require_current_invocation(self, invocation_id, checkout):
         self.sessions.require_current(invocation_id, self.progress, self.captured, checkout)
@@ -504,12 +510,10 @@ class Run:
             if invocation["role"] != "builder":
                 self._read_checked_inputs(checkout)
 
-        producer = self.sessions.accept_capture(invocation_id, revalidate)
-        outcome = self.evidence.accept_return(producer)
-        self.sessions.settle(producer, outcome, recovery=recovery)
-        description = (f"Settled {producer.role} invocation {invocation_id} as failed. {outcome.problem}"
-                       if outcome.problem else REGISTERED.format(producer.role, invocation_id))
-        self._save("dispatch-recovered" if recovery else "dispatch-return", description)
+        problem = self.sessions.settle(invocation_id, revalidate, recovery=recovery)
+        self._save("dispatch-recovered" if recovery else "dispatch-return",
+                   f"Settled {invocation['role']} invocation {invocation_id} as "
+                   + (f"failed. {problem}" if problem else "registered."))
         return {"run_id": self.facts.run_id, **self.sessions.status(invocation_id)}
 
     def integrate(self):
@@ -520,8 +524,7 @@ class Run:
         with lock_builder(self.root):
             pass
         candidate = read_candidate(self.root)
-        withdrawn = self.evidence.withdraw_altered_checks()
-        inputs = self._read_checked_inputs(candidate)
+        inputs = self._read_integration_inputs(candidate)
         require(not candidate["status"], "Integration needs a clean committed candidate:\n" + candidate["status"])
         activities = []
         initial = state["phase"] == "building"
@@ -534,13 +537,13 @@ class Run:
             if inputs.fingerprint != state["accepted_input_fingerprint"]:
                 activities += self._adopt_inputs(inputs, candidate["commit"])
             self._note_unreported_changes(candidate["commit"])
-            state.update(candidate=candidate, phase="verifying")
-            activities.insert(0, INTEGRATED.format(candidate["commit"]))
-        if withdrawn:
-            activities.append("Withdrew results with altered or missing output: " + ", ".join(withdrawn) + ".")
+            state.update(candidate=candidate, phase="verifying", integration={
+                "number": state["integration"]["number"] + 1, "commit": candidate["commit"]})
+            activities.insert(0, f"Integrated candidate {candidate['commit']} and entered verifying.")
         outstanding = self.captured.outstanding
         if outstanding and not initial:
-            activities.append("Retried outstanding checks on the pinned candidate.")
+            activities += ["Retried outstanding checks on the pinned candidate.",
+                           *(problem + "." for problem in inputs.altered)]
         if activities:
             self._save("integrate" if initial else "integrate-retry", " ".join(activities))
         checks = []
@@ -548,12 +551,11 @@ class Run:
         for check_id in outstanding:
             try:
                 observed = read_candidate(self.root)
-                checked = self._read_checked_inputs(observed).fingerprint
+                self._read_integration_inputs(observed)
             except (OSError, ValueError, KeyError, TypeError, Refused) as error:
                 problem = str(error)
                 break
-            result = self.evidence.run_check(check_id, self.progress, observed, checked, self._save,
-                                             lambda checkout: self._read_checked_inputs(checkout).fingerprint)
+            result = self.evidence.run_check(check_id, self.progress, observed, self._save, self._read_integration_inputs)
             checks.append(result)
             if result["outcome"] == "interrupted":
                 break
@@ -578,21 +580,15 @@ class Run:
     def _note_unreported_changes(self, commit):
         """Keep on record that no Builder report covers what changed since the previous integration, or the start.
 
-        The order of the history decides, because the clock can go back.
+        No integration happens while a Builder works, so its number still tells when its report came.
         """
-        history = self._state["history"]
-        base, reported = self.facts.starting_commit, False
-        for entry in reversed(history):
-            if entry["event"] == "integrate":
-                integrated = re.match(INTEGRATED.format("([0-9a-f]+)"), entry["reason"])
-                require_record(integrated, self.directory, "history: missing integrated commit")
-                base = integrated[1]
-                break
-            if entry["event"] in {"dispatch-return", "dispatch-recovered"}:
-                reported = reported or bool(re.fullmatch(REGISTERED.format("builder", r"\S+"), entry["reason"]))
-        if commit != base and not reported:
-            history.append({"at": now(), "event": UNREPORTED,
-                            "reason": f"No Builder report covers the changes from {base} to {commit}."})
+        previous = self._state["integration"]
+        reported = any(item["role"] == "builder" and item["integration"] == previous["number"]
+                       for item in self.sessions.summary().registered)
+        if commit != previous["commit"] and not reported:
+            self._state["history"].append({
+                "at": now(), "event": UNREPORTED,
+                "reason": f"No Builder report covers the changes from {previous['commit']} to {commit}."})
 
     def amend(self, *, amendment, approval):
         """Add to the agreement in the user's words. The original stays as it is and the work is judged again."""
@@ -609,9 +605,8 @@ class Run:
                                  "path": path, "sha256": digest(data)})
         state.update(phase="building", candidate=None, accepted_input_fingerprint=_accepted_fingerprint(
             state, map(_input_identity, state["inputs"])))
-        description = f"Amended the agreement with {path}."
-        self.evidence.invalidate(description)
-        return {**self._save("amend", description), "known_problems": inputs.drift}
+        return {**self._save("amend", f"Amended the agreement with {path}."),
+                "known_problems": inputs.drift + inputs.altered}
 
     def repair(self, *, assignment=None, approval=None):
         """Start a new attempt or revised assignment, releasing the pin.
@@ -626,11 +621,11 @@ class Run:
             require(exhausted, "This run still has repairs left. Approval applies once they are used.")
         brief = _read_assignment(assignment) if assignment else None
         self._begin()
-        problems = self._read_protected_inputs().drift
+        inputs = self._read_protected_inputs()
+        problems = inputs.drift + inputs.altered
         if approval is not None:
             self._state["history"].append({"at": now(), "event": REPAIR_APPROVAL, "reason": approval.strip()})
         description = self._advance_assignment(brief)
-        self.evidence.invalidate(description)
         return {**self._save("repair", " ".join([description, *problems])), "known_problems": problems}
 
     def cancel(self, *, reason=None):
@@ -673,8 +668,8 @@ class Run:
     def _verify_completion(self):
         problems = self._find_mismatches(read_candidate(self.root))
         require(not problems, "; ".join(problems))
-        problems = self.evidence.completion_problems(self.progress)
-        require(not problems, "; ".join(problems))
+        problem = self.completion.problem
+        require(not problem, problem)
 
     def complete_if_verified(self):
         """Save completion once the current pin and evidence qualify."""
@@ -683,9 +678,8 @@ class Run:
         require(state["phase"] == "verifying", "Completion requires the verifying phase.")
         self._verify_completion()
         status = self._save("complete", "Current candidate, accepted inputs, required checks and verifier hashes agree.")
-        report = self.captured.review_report
-        verifier = next(item for item in self.sessions.summary().invocations if item.get("report_id") == report)
-        return {**status, "candidate_commit": state["candidate"]["commit"], "verifier_report": report,
+        verifier = self._latest_review()
+        return {**status, "candidate_commit": state["candidate"]["commit"], "verifier_report": verifier["report_id"],
                 "verifier": {key: verifier[key] for key in ("requested", "observed", "mismatches")}}
 
     def refresh_handoff(self):
@@ -711,7 +705,7 @@ class Run:
         """Use the same observations in the handoff and the command response."""
         run, state, captured = self.directory, self._state, self.captured
         return {"run_id": state["run_id"], "phase": state["phase"], "original_assignment": state["assignments"][0]["path"],
-                "unresolved_invocations": [{key: value for key, value in item.items() if key not in {"settled", "recovered"}}
+                "unresolved_invocations": [self.sessions.status(item["invocation_id"])
                                            for item in self.sessions.summary().unsettled],
                 "starting_commit": state["starting_commit"], "checkout": candidate,
                 "candidate": state["candidate"], "mismatches": problems,
@@ -733,11 +727,17 @@ class Run:
                                "text": data.decode() if data is not None else None})
         return amendments
 
-    def _read_checked_inputs(self, checkout=None):
-        """Read inputs that verification can rely on."""
+    def _read_integration_inputs(self, checkout):
+        """Read inputs that a check can rely on. The altered output of another result does not matter to it."""
         inputs = self._inspect_inputs(checkout)
         problems = inputs.changed + inputs.drift
         require(not problems, "; ".join(problems))
+        return inputs
+
+    def _read_checked_inputs(self, checkout):
+        """Read inputs that verification can rely on."""
+        inputs = self._read_integration_inputs(checkout)
+        require(not inputs.altered, "; ".join(inputs.altered))
         return inputs
 
     def _read_protected_inputs(self, checkout=None):
@@ -765,8 +765,8 @@ class Run:
             if fingerprint != state["accepted_input_fingerprint"]:
                 drift.append(INPUT_DRIFT)
         drift += guide_problems + check_directory_problems(self.root, config["checks"])
-        drift += self.evidence.altered_outputs()
-        return _Inputs(config, entries, fingerprint, changed + self._find_artifact_problems(), drift)
+        return _Inputs(config, entries, fingerprint, changed + self._find_artifact_problems(), drift,
+                       list(self.captured.altered_outputs))
 
     def _running_revision(self):
         return running_revision(self.facts.framework_revision, self._state["inputs"])
@@ -774,7 +774,7 @@ class Run:
     def _find_mismatches(self, checkout=None):
         try:
             inputs = self._inspect_inputs(checkout)
-            return inputs.changed + inputs.drift + self.evidence.report_problems()
+            return [*inputs.changed, *inputs.drift, *inputs.altered, *self.captured.altered_report]
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
             if self._state["candidate"] is not None and checkout is not None and checkout != self._state["candidate"]:
                 return ["Cannot resolve current inputs: " + str(error), CANDIDATE_DRIFT]
@@ -881,8 +881,12 @@ class Run:
                 *(status["constraints"] or ["none"]), "",
                 "## Captured checks (not agent claims)", ""]
         rows.extend(self.captured.lines)
+        sessions = self.sessions.summary()
+        rows += ["", "## Reports / claims", ""]
+        rows += [f"- {item['role']}: {item['report']['path']} (sha256 {item['report']['sha256']})"
+                 for item in sessions.registered]
         rows += ["", "## Worker invocations", ""]
-        for item in self.sessions.summary().invocations:
+        for item in sessions.invocations:
             detail = item.get("return_problem") or item.get("capture_problem") or item.get("report_id")
             settings = ", ".join(item["requested"][field] for field in role.ROLE_FIELDS)
             differences = "".join(f" Differs from the request: {text}." for text in item.get("mismatches") or [])
@@ -915,7 +919,8 @@ class Run:
         if state["phase"] == "verifying":
             if captured.outstanding:
                 constraints.append("Outstanding required checks: " + ", ".join(captured.outstanding))
-            constraints.extend(self.evidence.completion_problems(self.progress))
+            if problem := self.completion.problem:
+                constraints.append(problem)
         for worker in ("builder", "verifier"):
             problem = self.sessions.problem(worker, self.progress)
             if problem:

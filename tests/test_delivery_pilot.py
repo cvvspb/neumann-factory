@@ -472,7 +472,7 @@ class ScoredPilotTests(unittest.TestCase):
         """Save each worker turn's rollout and the invocation the Factory recorded for it."""
         private = attempt / "private-runtime/sessions"
         run = folder / "factory-runs/run"
-        reports, invocations, opened = [], [], set()
+        invocations, opened = [], set()
         for index, (role, session_number) in enumerate(turns, start=1):
             invocation, session = str(UUID(int=index + 10)), str(UUID(int=session_number))
             resumed = session in opened
@@ -495,15 +495,13 @@ class ScoredPilotTests(unittest.TestCase):
             }))
             report = capture_dir / "report.json"
             report.write_text("{}")
-            artifact = {"path": f"{path}/report.json", "sha256": grading.sha256(report.read_bytes())}
-            invocations.append({"id": invocation, "role": role, "context": {}, "requested": {}, "settlement": {
-                "capture": {"sha256": grading.sha256(capture.read_bytes())}, "report": artifact,
-                "report_id": invocation, "outcome": "registered",
-            }})
-            reports.append({**artifact, "id": invocation, "invocation_id": invocation, "kind": role,
-                            "assignment_id": 1, "attempt": 1, "review_context": None, "capture": []})
+            invocations.append({
+                "id": invocation, "role": role, "integration": 1, "context": {"checks": {}}, "requested": {}, "settlement": {
+                    **{key: {"path": f"{path}/{file.name}", "sha256": grading.sha256(file.read_bytes())}
+                       for key, file in (("capture", capture), ("report", report))},
+                    "outcome": "registered"}})
         write_run(run, project=self.root, config={"project_id": "fixture", "checks": [{"id": "unit", "argv": ["true"]}]},
-                  base="a" * 40, candidate="b" * 40, reports=reports, invocations=invocations)
+                  base="a" * 40, candidate="b" * 40, reviewed=False, invocations=invocations)
         return report
 
     def test_dispatch_preflight_links_three_turns_to_captures_and_distinct_receipts(self):

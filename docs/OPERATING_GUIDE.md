@@ -563,7 +563,9 @@ from the agreement, which cites them by project-relative proposal path. It
 checks that each replayed change matches the verified feature before archiving.
 A delivery without an OpenSpec change lands without that step.
 It judges the saved evidence with the same rules as `complete`. The run can come
-from a different Factory version. Later steps compare the recorded hashes.
+from a different Factory version that saves
+[the same record format](#continue-a-run-with-a-newer-factory). Later steps compare
+the recorded hashes.
 
 ```sh
 python3 tools/land.py prepare --project "$PROJECT" --feature-branch "$FEATURE_BRANCH" \
@@ -916,12 +918,21 @@ start, `integrate` still goes ahead and notes the two commits. `integrate`,
 `unreported_changes` in the results. The Factory cannot tell who typed a change.
 If a Builder reported before that integration, edits by others are not listed.
 
+Each `integrate` that pins a candidate gets the next number, and every check and
+worker invocation saves the number in force when it started. The Factory works
+out what counts from the numbers, the order of results and the saved files each
+time, and never saves the answer. A check counts if it belongs to the pinned
+integration, is the latest execution of that check, passed with a sound capture
+and has intact output. A review counts if it is the run's latest Verifier
+invocation, belongs to the pinned integration and covers the latest check
+executions. While the run is building, nothing counts.
+
 Each configured check writes under `checks/check-<execution-id>/`. Its record
-includes the command, before and after checkout, inputs, attempt, output paths
+includes the integration number, command, before and after checkout, output paths
 and hashes. If a check fails, restore any drift and retry `integrate` on the
-same candidate for failed or missing results. It also reruns a check whose saved
-output was altered. The altered result never counts. Running another check withdraws
-previous review approval.
+same candidate. This keeps the number and runs only the checks that do not count,
+including one whose saved output was altered. After any check runs again, you need
+a new review.
 
 Use `dispatch` for the Verifier. It can start while a check fails and sees the
 current results. Use `complete` once every check has passed and the review of
@@ -948,12 +959,12 @@ git -C "$FACTORY" worktree add --detach "$MATCHING_FACTORY" "$FRAMEWORK_REV"
 python3 "$MATCHING_FACTORY/neumann-factory" --project "$PROJECT" start /path/to/assignment.md
 ```
 
-A run whose `run.json` lacks the `run`, `evidence` and `sessions` sections needs
-the Factory version that created it. The current helper refuses it while it is
-active. A run whose record says that it completed or was cancelled never blocks
-another, whatever its format or damage. A run folder whose phase cannot be read
-could be the active run, so commands refuse and name it. Other files in
-`.agent/runs/` have no effect.
+A run whose `run.json` lacks the `run`, `evidence` and `sessions` sections or the
+integration number needs the Factory version that created it, also to land it. The
+current helper refuses it while it is active and names that version. A run whose
+record says that it completed or was cancelled never blocks another, whatever its
+format or damage. A run folder whose phase cannot be read could be the active run,
+so commands refuse and name it. Other files in `.agent/runs/` have no effect.
 
 ### Resume a run
 

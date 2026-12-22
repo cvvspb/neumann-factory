@@ -38,7 +38,7 @@ class FactoryRevisionTests(FactoryCase):
 
         path.write_bytes(pinned)
         self.assertFalse(self.call("resume")["mismatches"])
-        self.assertTrue(self.state()["checks"][-1]["eligible"])
+        self.assertTrue(self.counting_checks()[-1])
 
     def test_stray_files_in_the_installation_never_replace_a_module(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
@@ -277,6 +277,6 @@ class FactoryRevisionTests(FactoryCase):
         state = self.state()
         for field in ("framework_revision", "role_settings", "config", "accepted_input_fingerprint", "inputs"):
             self.assertEqual(state[field], saved[field])
-        self.assertTrue(self.state()["checks"][-1]["eligible"])
+        self.assertTrue(self.counting_checks()[-1])
         self.report()
         self.assertEqual(self.call("complete")["phase"], "complete")

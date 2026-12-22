@@ -14,7 +14,7 @@ import uuid
 
 from commands import write_python_command
 from evaluation.runtime_evidence import dispatch_records
-from factory_case import FactoryCase, git, read_run
+from factory_case import FactoryCase, git, read_run, registered_reports
 from neumann_factory.common import is_held
 
 
@@ -41,7 +41,7 @@ class DispatchTests(FactoryCase):
         self.assertTrue(interrupted["interrupted"])
         self.assertEqual(interrupted["claude_session_id"], fallback["claude_session_id"])
         self.assertEqual(len(list(self.directory.glob("artifacts/*-*/invocation.json"))), 4)
-        self.assertEqual(len(self.state()["reports"]), 2)
+        self.assertEqual(len(registered_reports(self.state())), 2)
         replacement = json.loads(self.dispatch("--role", "builder", expected=0, env=self.worker_env()).stdout)
         self.assertFalse(replacement["resumed"])
         self.assertNotEqual(replacement["claude_session_id"], interrupted["claude_session_id"])
@@ -94,18 +94,19 @@ class DispatchTests(FactoryCase):
                 self.assertIn(latest, opening)
                 self.assertNotIn(first_check, opening)
                 state = self.state()
-                self.assertEqual(state["review"]["report"], fallback["report_id"])
-                for report in state["reports"]:
+                self.assertEqual(self.counting_review(), fallback["report_id"])
+                reports = registered_reports(state)
+                for report in reports:
                     self.assertTrue(report["path"].endswith("/report.json"))
                     data = (self.directory / report["path"]).read_bytes()
                     self.assertEqual(hashlib.sha256(data).hexdigest(), report["sha256"])
-                self.assertEqual(len(list(self.directory.glob("artifacts/*/report.json"))), len(state["reports"]))
+                self.assertEqual(len(list(self.directory.glob("artifacts/*/report.json"))), len(reports))
                 self.call("complete")
                 saved = self.area / ("evaluated-" + runtime)
                 shutil.copytree(self.directory, saved / "factory-runs" / self.run_id)
                 evaluated = dispatch_records(saved)
                 self.assertEqual([(row["invocation_id"], row["settlement"], row["report_intact"]) for row in evaluated],
-                                 [(item["id"], item["settlement"]["outcome"], bool(item["settlement"]["report_id"]))
+                                 [(item["id"], item["settlement"]["outcome"], item["settlement"]["outcome"] == "registered")
                                   for item in state["invocations"]])
 
     def test_the_next_command_records_a_finished_handoff_that_its_launcher_could_not(self):
@@ -163,7 +164,7 @@ class DispatchTests(FactoryCase):
         self.assertEqual(self.state()["invocations"][0]["settlement"]["outcome"], "lost")
         self.assertIn("stopped without a usable result", (self.directory / "handoff.md").read_text())
         self.assertTrue((self.directory / "artifacts" / ("builder-" + invocation) / "report.json").is_file())
-        self.assertEqual(self.state()["reports"], [])
+        self.assertEqual(registered_reports(self.state()), [])
 
     def test_a_builder_that_closes_its_locks_still_excludes_another(self):
         self.create_run()
@@ -232,14 +233,14 @@ class DispatchTests(FactoryCase):
         settled = self.state()["invocations"][0]
         self.assertEqual(settled["settlement"]["report"], interrupted["report"])
         self.assertIn("altered or missing", settled["settlement"]["return_problem"])
-        self.assertFalse(self.state()["reports"])
+        self.assertFalse(registered_reports(self.state()))
         self.assertTrue(settled["recovered"])
         current = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         original = self.directory / current["report"]["path"]
         original.unlink()
         self.assertIn("Verifier report altered or missing", self.call("complete", expected=2).stderr)
         self.assertEqual(list(self.directory.rglob("report.json")), [report])
-        self.assertEqual(self.state()["reports"][0]["sha256"], current["report"]["sha256"])
+        self.assertEqual(registered_reports(self.state())[0]["sha256"], current["report"]["sha256"])
 
     def test_a_dispatch_can_choose_other_settings_and_completion_shows_the_verifier(self):
         self.start()
@@ -300,13 +301,13 @@ class DispatchTests(FactoryCase):
         self.assertIn("no longer active", result["return_problem"])
         original = read_run(old)
         self.assertEqual(original["phase"], "cancelled")
-        self.assertEqual(original["reports"], [])
+        self.assertEqual(registered_reports(original), [])
         self.assertEqual(original["invocations"][-1]["id"], result["dispatch_id"])
         self.assertNotIn("settlement", original["invocations"][-1])
         self.assertTrue((Path(result["capture_directory"]) / "report.json").is_file())
         active = self.call("resume")
         replacement = read_run(self.runs / active["run_id"])
-        self.assertEqual(replacement["reports"], [])
+        self.assertEqual(replacement["invocations"], [])
         self.assertEqual(len(replacement["coordinators"]), 1)
 
     def test_dispatch_requires_intact_agreement_snapshots_and_allows_recovery(self):

@@ -21,28 +21,18 @@ PROBLEMS = (OSError, ValueError, KeyError, TypeError, AttributeError, Refused)
 
 
 @dataclass(frozen=True)
-class Producer:
-    """One finished worker turn, identified by its invocation ID."""
-    invocation_id: str
-    role: str
-    session_id: str
-    assignment_id: int
-    attempt: int
-    review_context: dict | None
-    capture: tuple          # artifacts that must stay intact for the report to count
-    report: dict | None
-    data: bytes | None
-    problem: str | None     # why the return cannot be attributed or is out of date
-
-
-@dataclass(frozen=True)
 class SessionSummary:
     """What other modules and outside readers can know about the sessions."""
-    invocations: tuple      # identity and settlement or observed state
+    invocations: tuple      # identity, integration, checks to review, and settlement or observed state
 
     @property
     def unsettled(self):
         return tuple(item for item in self.invocations if not item["settled"])
+
+    @property
+    def registered(self):
+        """Return the invocations whose report was accepted as a claim."""
+        return tuple(item for item in self.invocations if item["outcome"] == "registered")
 
     def latest(self, role):
         return next((item for item in reversed(self.invocations) if item["role"] == role), None)
@@ -69,10 +59,12 @@ class Sessions:
             and isinstance(item.get("observed"), dict) for item in coordinators), directory, "coordinators")
         require_record(isinstance(invocations, list) and all(
             isinstance(item, dict) and _valid_invocation_id(item.get("id"))
-            and item.get("role") in (*REPORT_ROLES, "observer")  # Older runs can hold finished Observer turns.
+            and item.get("role") in REPORT_ROLES
+            and type(item.get("integration")) is int
             and isinstance(item.get("context"), dict)
+            and (item["role"] != "verifier" or isinstance(item["context"].get("checks"), dict))
             and isinstance(item.get("requested"), dict)
-            and (item.get("settlement") is None or isinstance(item["settlement"], dict))
+            and (item.get("settlement") is None or _valid_settlement(item))
             for item in invocations) and len({item["id"] for item in invocations}) == len(invocations),
             directory, "invocations")
         return cls(directory, record, facts)
@@ -128,9 +120,11 @@ class Sessions:
             return f"Active run {self._facts.run_id} records a different Coordinator."
         return None
 
-    def begin_dispatch(self, role, progress, evidence, checkout, *, requested, fresh, problems, fallback=None):
+    def begin_dispatch(self, role, progress, evidence, checkout, *, integration, requested, fresh, problems,
+                       fallback=None):
         """Reserve the role's slot and create its capture directory.
 
+        `integration` is the number of the last integration, which a Builder also carries without a pin.
         Another choice of `requested` settings starts a fresh conversation.
         `problems` are observed differences the worker needs to know about.
         `fallback` is the refused resume that this fresh launch replaces.
@@ -138,7 +132,7 @@ class Sessions:
         pending = [item["id"] for item in self._invocations if item["role"] == role and not item.get("settlement")]
         require(not pending, f"The {role} is still running as invocation {', '.join(pending)}.",
                 "Wait for it or stop it before another launch.")
-        context = self._context(role, progress, evidence.review_context, checkout)
+        context = self._context(role, progress, evidence.executions, checkout)
         latest = self._latest(role)
         if fallback:
             require(latest and fallback["run_id"] == self._facts.run_id and latest["id"] == fallback["dispatch_id"]
@@ -146,7 +140,7 @@ class Sessions:
             terminal, artifact = _read_terminal(self._directory, latest)
             require(latest["settlement"]["capture"] == artifact and terminal["resume_unavailable"],
                     "The resume refusal cannot support fresh fallback.")
-        invocation = {"id": str(uuid.uuid4()), "role": role, "context": context,
+        invocation = {"id": str(uuid.uuid4()), "role": role, "integration": integration, "context": context,
                       "requested": requested,
                       "resume_session": None if fresh or fallback else self._reusable(latest, requested),
                       "fallback_from": latest["id"] if fallback else None}
@@ -158,30 +152,32 @@ class Sessions:
         directory.parent.mkdir(exist_ok=True)
         directory.mkdir()
         (directory / "worker.lock").touch(exist_ok=False)
+        reviews = [item["report"]["path"] for item in self.summary().registered if item["role"] == "verifier"]
         self._invocations.append(invocation)
-        return Dispatch(self._directory, self._facts, progress, evidence, tuple(problems), invocation)
+        return Dispatch(self._directory, self._facts, progress, evidence, reviews[-1] if reviews else None,
+                        tuple(problems), invocation)
 
     def require_current(self, invocation_id, progress, evidence, checkout):
         """Check that an invocation still owns its role's return slot in the same context."""
         invocation = self._find(invocation_id)
         require(not invocation.get("settlement") and self._latest(invocation["role"]) is invocation,
                 "Invocation is stale: it no longer owns the worker return slot.")
-        require(self._context(invocation["role"], progress, evidence.review_context, checkout) == invocation["context"],
+        require(self._context(invocation["role"], progress, evidence.executions, checkout) == invocation["context"],
                 "Invocation is stale for the current assignment or verification context.")
 
-    def accept_capture(self, invocation_id, revalidate) -> Producer:
-        """Read a finished capture and check its outcome, currency, identity and report file.
+    def settle(self, invocation_id, revalidate, *, recovery=False):
+        """Validate a finished capture, then record its report or return the problem that keeps it from counting.
 
-        Refuses if the outcome is untrustworthy. Any later problem is returned with
-        the producer so the invocation can still be settled. `revalidate` checks the
-        invocation against the present checkout.
+        Refuses if the outcome is untrustworthy, which leaves the invocation unsettled.
+        `revalidate` checks the invocation against the present checkout. `recovery` says
+        that a later command had to do this.
         """
         invocation = self._find(invocation_id)
         try:
             record, artifact = _read_terminal(self._directory, invocation)
         except PROBLEMS as error:
             raise Refused(f"Invocation {invocation_id} has no trustworthy outcome. {error}") from error
-        report, data, problem = record.get("report"), None, None
+        report = record.get("report")
         try:
             problem = _terminal_problem(record)
             require(not problem, problem)
@@ -191,30 +187,20 @@ class Sessions:
                     "Worker did not write its assigned report.json.")
             data = read_intact(self._directory, report)
             require(data is not None, "Worker report altered or missing after terminal capture.")
+            if invocation["role"] == "verifier":    # The Coordinator reads a Builder report as written.
+                _validate_verifier_report(data)
         except PROBLEMS as error:
-            problem = str(error)
-        invocation.update(observed=record["observed"], mismatches=record["mismatches"], settlement={
-            "outcome": "returned", "capture": artifact, "report": report, "report_id": None,
-            "exit_status": record["exit_status"], "session_id": record["session_id"]})
-        identity = invocation["context"]["identity"]
-        return Producer(invocation_id, invocation["role"], record["session_id"], identity["assignment_id"],
-                        identity["attempt"], invocation["context"].get("review_context"),
-                        (artifact, *record["capture_outputs"]), report, data, problem)
-
-    def settle(self, producer, outcome, *, recovery=False):
-        """Record what became of an accepted capture, and if a later command had to do it."""
-        invocation = self._find(producer.invocation_id)
-        invocation["recovered"] = recovery
-        settlement = invocation["settlement"]
-        if outcome.problem:
-            settlement.update(outcome="failed", return_problem=outcome.problem)
-        else:
-            settlement.update(outcome="registered", report_id=outcome.report_id)
+            problem = str(error) or repr(error)
+        invocation.update(observed=record["observed"], mismatches=record["mismatches"], recovered=recovery, settlement={
+            "outcome": "failed" if problem else "registered", "capture": artifact, "report": report,
+            "exit_status": record["exit_status"], "session_id": record["session_id"],
+            **({"return_problem": problem} if problem else {})})
+        return problem
 
     def settle_lost(self, invocation_id):
         """Close an invocation whose worker stopped without a trustworthy outcome."""
         self._find(invocation_id)["settlement"] = {
-            "outcome": "lost", "report_id": None,
+            "outcome": "lost",
             "return_problem": "The worker stopped without a usable result. Its edits can remain in the checkout.",
         }
 
@@ -225,8 +211,9 @@ class Sessions:
         for key in ("observed", "mismatches"):
             if key in invocation:
                 result[key] = invocation[key]
-        if invocation.get("settlement"):
-            return {**result, **invocation["settlement"]}
+        if settlement := invocation.get("settlement"):
+            registered = settlement["outcome"] == "registered"
+            return {**result, **settlement, "report_id": f"{invocation['role']}-{invocation_id}" if registered else None}
         if is_held(self._lock(invocation)):
             return {**result, "outcome": "running"}
         try:
@@ -241,15 +228,11 @@ class Sessions:
                        and item.get("settlement") and item["context"]["identity"] == self._identity(progress)), None)
         return latest["settlement"].get("return_problem") if latest else None
 
-    def producers(self) -> dict:
-        """Map each registered report to the invocation and role that settled with it."""
-        return {item["settlement"]["report_id"]: (item["id"], item["role"]) for item in self._invocations
-                if item.get("settlement") and item["settlement"].get("report_id")}
-
     def summary(self) -> SessionSummary:
         return SessionSummary(tuple(
             {**self.status(item["id"]), "settled": bool(item.get("settlement")),
-             "recovered": item.get("recovered", False)} for item in self._invocations))
+             "recovered": item.get("recovered", False), "integration": item["integration"],
+             "checks": item["context"].get("checks")} for item in self._invocations))
 
     def _lock(self, invocation):
         return local(self._directory, _lock_path(invocation))
@@ -270,10 +253,11 @@ class Sessions:
                 "assignment_sha256": assignment["sha256"],
                 "agreement_sha256": [item["sha256"] for item in progress.agreement]}
 
-    def _context(self, role, progress, review_context, checkout):
+    def _context(self, role, progress, checks, checkout):
+        """Name what a return depends on. A Verifier covers one checkout and the check executions on it."""
         context = {"identity": self._identity(progress), "phase": progress.phase}
         if role == "verifier":
-            context.update(review_context=review_context, checkout=checkout)
+            context.update(checks=checks, checkout=checkout)
         return context
 
     def _reusable(self, latest, requested):
@@ -306,6 +290,17 @@ def _valid_invocation_id(value):
         return False
 
 
+def _valid_settlement(invocation):
+    """Require a registered report to come from the invocation's own capture."""
+    settlement = invocation["settlement"]
+    if not isinstance(settlement, dict) or settlement.get("outcome") not in ("registered", "failed", "lost"):
+        return False
+    expected = {"capture": _capture_path(invocation), "report": _capture_directory(invocation) + "/report.json"}
+    return settlement["outcome"] != "registered" or all(
+        isinstance(settlement.get(key), dict) and settlement[key].get("path") == path
+        and isinstance(settlement[key].get("sha256"), str) for key, path in expected.items())
+
+
 def _capture_directory(invocation):
     return f"artifacts/{invocation['role']}-{invocation['id']}"
 
@@ -325,6 +320,7 @@ class Dispatch:
     _facts: RunFacts
     _progress: Progress
     _evidence: EvidenceSummary
+    _prior_review: str | None
     _problems: tuple
     _invocation: dict
 
@@ -375,8 +371,8 @@ class Dispatch:
                                for change in progress.configuration_changes).encode()
             context += (b"Follow the recheck scenario procedure.\n" if self._invocation["resume_session"]
                         else b"Follow the initial independent review procedure.\n")
-            if evidence.last_review_path:
-                context += (f"Prior Verifier findings: {run / evidence.last_review_path}\n"
+            if self._prior_review:
+                context += (f"Prior Verifier findings: {run / self._prior_review}\n"
                             "On an initial review, consult earlier findings after deriving scenarios.\n").encode()
         elif role_name == "builder":
             context += (
@@ -384,8 +380,8 @@ class Dispatch:
                 "Inspect Git HEAD, status and relevant changes in this checkout before editing. "
                 "Preserve work integrated since your last turn.\n"
             ).encode()
-            if evidence.last_review_path:
-                context += f"Prior Verifier findings: {run / evidence.last_review_path}\n".encode()
+            if self._prior_review:
+                context += f"Prior Verifier findings: {run / self._prior_review}\n".encode()
             if self._progress.phase == "verifying":
                 context += b"Preserve the pinned candidate. Use this invocation for investigation.\n"
             if self._problems:
@@ -494,9 +490,23 @@ def _review_diff(project, base, candidate):
 
 
 def _unique_fields(pairs):
-    fields = dict(pairs)
-    require(len(fields) == len(pairs), "Duplicate runtime stream field.")
+    fields = {}
+    for key, value in pairs:
+        require(key not in fields, "Duplicate JSON field: " + key)
+        fields[key] = value
     return fields
+
+
+def _validate_verifier_report(data):
+    """Check what the Factory uses from a Verifier report. The rest is for the Coordinator."""
+    report = json.loads(data, object_pairs_hook=_unique_fields)
+    require(isinstance(report, dict), "Verifier report must be an object.")
+    require(report.get("verdict") in {"pass", "fail", "inconclusive"}, "Invalid verifier verdict.")
+    require(isinstance(report.get("omissions"), list), "Missing verifier omissions array.")
+    for omission in report["omissions"]:
+        require(isinstance(omission, dict) and isinstance(omission.get("description"), str)
+                and omission["description"] and type(omission.get("blocking")) is bool,
+                "Each omission needs a description and boolean blocking field.")
 
 
 def _turn_result(record, stdout, stderr):

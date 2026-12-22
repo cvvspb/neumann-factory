@@ -96,9 +96,9 @@ class BriefTests(ObserverCase):
             {"at": "2026-12-22T02:00:00+00:00", "event": "cancel", "reason": "Cancelled the run. No longer needed."}]
         output = write("checks/slow/stdout", "start" + "x" * 5000 + "stuck in test_export")
         evidence["checks"].insert(0, {**evidence["checks"][0], "id": "slow", "outcome": "timeout", "exit_status": -9,
-                                      "eligible": False, "timeout_seconds": 300, "output_paths": [output["path"], "checks/slow/stderr"],
+                                      "timeout_seconds": 300, "output_paths": [output["path"], "checks/slow/stderr"],
                                       "outputs": [output]})
-        report = evidence["reports"][0]
+        report = record["sessions"]["invocations"][0]["settlement"]["report"]
         report.update(write(report["path"], '{"verdict": "pass", "omissions": [], "findings": "' + "y" * 20_000 + ' the end"}'))
         path.write_text(json.dumps(record))
         self.assertEqual(observer.prepare(Run.read(self.project, "run"), "cancelled"), "run")

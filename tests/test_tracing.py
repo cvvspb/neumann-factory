@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 import uuid
 
 from commands import wait_until_gone, write_python_command
-from factory_case import SOURCE, commit, FactoryCase, git, run_record
+from factory_case import SOURCE, commit, FactoryCase, git, registered_reports, run_record
 from neumann_factory import tracing
 
 
@@ -454,7 +454,7 @@ class TracingTests(FactoryCase):
                 self.report()
             self.assertEqual(self.state()["invocations"][-1]["role"], "verifier")
 
-            self.assertTrue(self.state()["checks"][-1]["eligible"])
+            self.assertTrue(self.counting_checks()[-1])
             with patch.dict(os.environ, {"TRACE_FIXTURE_FAIL": "run_completed"}):
                 self.assertEqual(self.call("complete")["phase"], "complete")
         wait_until_gone(int((self.area / "callback-child").read_text()))
@@ -478,7 +478,7 @@ class TracingTests(FactoryCase):
             self.assertIn("verifier Claude Code with model claude-opus-5-5 and effort high", result.stderr)
             self.assertNotIn("Tracing", result.stderr)
             self.assertFalse(self.call("resume")["mismatches"])
-            self.assertTrue(self.state()["checks"][-1]["eligible"])
+            self.assertTrue(self.counting_checks()[-1])
             self.report()
             self.assertEqual(self.call("complete")["phase"], "complete")
         self.assertEqual(receipt.read_text(), "old receipt")
@@ -613,7 +613,7 @@ class TracingTests(FactoryCase):
                 time.sleep(0.01)
             self.assertEqual(json.loads(receipt.read_bytes())["status"], "paused")
         self.assertEqual(self.state()["checks"], state["checks"])
-        self.assertEqual(self.state()["reports"], state["reports"])
+        self.assertEqual(registered_reports(self.state()), registered_reports(state))
         failures = self.state()["invocations"][len(state["invocations"]):]
         self.assertEqual(len(failures), 2)
         self.assertTrue(all("exit status 17" in item["settlement"]["return_problem"] for item in failures))

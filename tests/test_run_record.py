@@ -10,7 +10,7 @@ class RecordOwnershipTests(unittest.TestCase):
 
     owners = {
         "run.py": {"_state", "run_repairs", "history"},
-        "evidence.py": {"_checks", "_reports", "_review", "eligible", "invalidated_reason", "reports"},
+        "evidence.py": {"_checks", "eligible", "ineligible_reason"},
         "session.py": {"_coordinators", "_invocations", "_invocation", "coordinators", "invocations", "settlement"},
     }
 

@@ -483,19 +483,14 @@ def dispatch_records(folder):
             if saved_bytes(root, f"{directory.name}/run.json") is None:
                 continue
             run = Run.inspect(directory)
-            reports = {report["id"]: report for report in run.captured.reports}
             for item in run.sessions.summary().invocations:
                 identity, role = item["invocation_id"], item["role"]
                 relative = f"artifacts/{role}-{identity}"
                 raw = saved_bytes(directory, f"{relative}/invocation.json")
                 capture = json.loads(raw) if raw else {}
                 report = saved_bytes(directory, f"{relative}/report.json")
-                saved_hash = (item.get("report") or {}).get("sha256")
-                report_entry = reports.get(item.get("report_id"), {})
-                registered = (report_entry.get("path") == f"{relative}/report.json"
-                              and report_entry.get("invocation_id") == identity
-                              and report_entry.get("sha256") == saved_hash
-                              and report is not None and sha256(report) == saved_hash)
+                registered = (item["outcome"] == "registered" and report is not None
+                              and sha256(report) == item["report"]["sha256"])
                 trusted = bool(raw and capture.get("finished_at") and capture.get("dispatch_id") == identity
                                and capture.get("worker_role") == role and capture.get("run_id") == directory.name
                                and capture.get("requested", {}).get("runtime") == "codex"

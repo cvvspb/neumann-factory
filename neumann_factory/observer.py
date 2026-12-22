@@ -147,8 +147,8 @@ def _write_brief(run, outcome, commit):
                                              for entry in run.timeline)))
     parts += [_part(f"Check {check['check_id']}: {check['outcome']}, limit {check['timeout_seconds']} s",
                     _describe_check(run, check)) for check in captured.unsuccessful]
-    parts += [_part(f"{report['kind'].capitalize()} report {report['invocation_id']}", _read_saved(run, report))
-              for report in captured.reports]
+    parts += [_part(f"{item['role'].capitalize()} report {item['invocation_id']}", _read_saved(run, item["report"]))
+              for item in run.sessions.summary().registered]
     return "\n\n".join(parts) + "\n"
 
 

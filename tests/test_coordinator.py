@@ -76,12 +76,12 @@ class CoordinatorTests(FactoryCase):
             self.assertTrue(resumed["mismatches"])
             self.assertIn("different Coordinator", self.call("repair", expected=2).stderr)
             self.call("resume", "--takeover")
-            for key in ("phase", "candidate", "run_repairs", "checks", "review"):
+            for key in ("phase", "candidate", "run_repairs", "integration", "checks", "invocations"):
                 self.assertEqual(self.state()[key], before[key])
             self.assertIn("Pinned candidate", self.call("integrate", expected=2).stderr)
             self.call("repair")
             self.assertIsNone(self.state()["candidate"])
-            self.assertIsNone(self.state()["review"]["report"])
+            self.assertIsNone(self.counting_review())
             self.assertEqual(self.state()["run_repairs"], 1)
 
     def test_uncommitted_factory_changes_cannot_change_the_active_run(self):
@@ -161,5 +161,5 @@ class CoordinatorTests(FactoryCase):
             returned = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         state = self.state()
         self.assertEqual(len(state["coordinators"]), 2)
-        self.assertEqual(state["review"]["report"], returned["report_id"])
+        self.assertEqual(self.counting_review(), returned["report_id"])
         self.assertEqual(self.call("complete")["phase"], "complete")

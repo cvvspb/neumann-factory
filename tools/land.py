@@ -229,12 +229,11 @@ def judge_runs(project, ids):
         delivery = runs[0]
         require(delivery.progress.phase == "complete", "The delivery run must be complete.")
         agreement = "\n".join(delivery.read_agreement())
-        problems = delivery.evidence.completion_problems(delivery.progress)
-        require(not problems, "The delivery run no longer qualifies: " + "; ".join(problems))
+        completion = delivery.completion
+        require(not completion.problem, f"The delivery run no longer qualifies: {completion.problem}")
     except common.Refused as error:
         raise Refused(str(error)) from error
-    relied_on = [*delivery.progress.agreement, *delivery.captured.relied_on]
-    return runs, agreement, {item["path"]: item["sha256"] for item in relied_on}
+    return runs, agreement, {item["path"]: item["sha256"] for item in completion.relied_on}
 
 
 def select_changes(project, feature, agreement):

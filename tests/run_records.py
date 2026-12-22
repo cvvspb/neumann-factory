@@ -15,54 +15,46 @@ def sha256(path):
 
 
 def write_run(root, *, project, config, base, candidate, phase="complete", agreement="Deliver the change.\n",
-              helper=None, reports=None, invocations=()):
-    """Save a passing run. `helper` replaces the recorded helper hashes and `reports` the review."""
+              helper=None, reviewed=True, invocations=()):
+    """Save a run with passing checks and, if `reviewed`, a passing review. `helper` replaces the recorded helper hashes."""
     def write(name, body):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body)
         return {"path": name, "sha256": sha256(path)}
 
-    checks, names = config["checks"], [check["id"] for check in config["checks"]]
+    checks = config["checks"]
     pin = {"commit": candidate, "status": "", "dirty_fingerprint": "0" * 64}
     assignment = {"id": 1, "attempt": 1, **write("assignments/001.md", agreement)}
     inputs = [{"role": "framework", "source": name, "path": "inputs/" + name,
                "sha256": helper or sha256(SOURCE / name)} for name in HELPER_SOURCES]
     files = [(item["role"], item["source"], item["sha256"]) for item in inputs]
     fingerprint = fingerprint_inputs(base, [*files, ("agreement", assignment["path"], assignment["sha256"])])
-    attempt = {"assignment_id": 1, "attempt": 1}
-    results = [{"id": check["id"], "check_id": check["id"], "outcome": "passed", "exit_status": 0,
-                "eligible": True, "started_at": "recorded", "finished_at": "recorded",
+    results = [{"id": check["id"], "check_id": check["id"], "integration": 1, "outcome": "passed", "exit_status": 0,
+                "started_at": "recorded", "finished_at": "recorded",
                 "command": check["argv"], "cwd": check.get("cwd", "."),
                 "timeout_seconds": check.get("timeout_seconds", 300), "before": pin, "after": pin,
-                "outputs": [write(f"checks/{check['id']}/{name}", "captured") for name in ("stdout", "stderr")],
-                "accepted_input_fingerprint": fingerprint, "required_check_ids": names, **attempt}
+                "outputs": [write(f"checks/{check['id']}/{name}", "captured") for name in ("stdout", "stderr")]}
                for check in checks]
-    if reports is None:
+    if reviewed:
         folder = f"artifacts/verifier-{REVIEW}"
         output = write(f"{folder}/stdout.jsonl", "captured")
-        manifest = write(f"{folder}/invocation.json", json.dumps({"capture_outputs": [output]}))
-        reports = [{
-            "id": "review", "kind": "verifier", "invocation_id": REVIEW, **attempt, "capture": [manifest, output],
-            "review_context": {"candidate": pin, "integration": 1, "accepted_input_fingerprint": fingerprint,
-                               "checks": {name: name for name in names}},
-            **write(f"{folder}/report.json", json.dumps({
-                "verdict": "pass", "omissions": [], "findings": "R1 holds."})),
-        }]
-        invocations = [{"id": REVIEW, "role": "verifier", "context": {}, "requested": {}, "settlement": {
-            "outcome": "registered", "report_id": "review"}}, *invocations]
+        capture = write(f"{folder}/invocation.json", json.dumps({"capture_outputs": [output]}))
+        report = write(f"{folder}/report.json", json.dumps({"verdict": "pass", "omissions": [], "findings": "R1 holds."}))
+        invocations = [{"id": REVIEW, "role": "verifier", "integration": 1, "requested": {},
+                        "context": {"checks": {check["id"]: check["id"] for check in checks}},
+                        "settlement": {"outcome": "registered", "capture": capture, "report": report}}, *invocations]
     settings = {"runtime": "codex", "model": "fixture", "effort": "high",
                 "sources": dict.fromkeys(("runtime", "model", "effort"), "fixture")}
     write("run.json", json.dumps({
         "run": {"run_id": root.name, "project_id": config["project_id"], "checkout_root": str(project),
                 "created_at": "recorded", "updated_at": "recorded", "framework_revision": base,
                 "accepted_input_fingerprint": fingerprint, "inputs": inputs, "config": config,
-                "starting_commit": base, "candidate": pin,
+                "starting_commit": base, "candidate": pin, "integration": {"number": 1, "commit": candidate},
                 "phase": phase, "assignments": [assignment], "run_repairs": 0,
                 "role_settings": dict.fromkeys(RUN_ROLES, settings),
                 "history": [{"at": "recorded", "event": "integrate", "reason": "fixture"}]},
-        "evidence": {"checks": results, "reports": reports, "review": {
-            "pending": None, "report": next((item["id"] for item in reports if item["kind"] == "verifier"), None)}},
+        "evidence": {"checks": results},
         "sessions": {"coordinators": [], "invocations": list(invocations)},
     }))
     return root / "run.json"

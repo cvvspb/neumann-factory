@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 
-from factory_case import commit, FactoryCase, git, run_record
+from factory_case import commit, FactoryCase, git, registered_reports, run_record
 
 
 class RepairTests(FactoryCase):
@@ -44,8 +44,8 @@ class RepairTests(FactoryCase):
                     self.assertIn(known, " ".join(recovered["known_problems"]))
                 self.assertIn(problem, " ".join(recovered["constraints"]))
                 building = self.state()
-                self.assertEqual((building["phase"], building["candidate"], building["review"]["report"]), ("building", None, None))
-                self.assertFalse(building["checks"][-1]["eligible"])
+                self.assertEqual((building["phase"], building["candidate"], self.counting_review()), ("building", None, None))
+                self.assertFalse(any(self.counting_checks()))
                 self.assertEqual(building["inputs"], pinned["inputs"])
                 commit(self.root)
                 self.assertIn(problem, self.call("integrate", expected=2).stderr)
@@ -81,9 +81,9 @@ class RepairTests(FactoryCase):
         repaired = self.call("repair", str(self.assignment))
         self.assertIsNone(self.state()["candidate"])
         self.assertEqual(self.state()["run_repairs"], 1)
-        self.assertEqual(self.state()["reports"], pinned["reports"])
-        self.assertIsNone(self.state()["review"]["report"])
-        self.assertFalse(any(c["eligible"] for c in self.state()["checks"]))
+        self.assertEqual(self.state()["invocations"], pinned["invocations"])
+        self.assertIsNone(self.counting_review())
+        self.assertFalse(any(self.counting_checks()))
         self.assertTrue(any(message.startswith(problem) for message in repaired["constraints"]))
         self.fixture_executable("claude")
         settings = ("--runtime", "claude-code", "--model", "claude-opus-5-5", "--effort", "high")
@@ -132,14 +132,12 @@ class RepairTests(FactoryCase):
                 cwd.rmdir()
                 cwd.symlink_to(self.area)
 
-        fingerprint = progress.accepted_input_fingerprint
-        result = evidence.run_check("unit", progress, read_candidate(self.root), fingerprint, save,
-                                        lambda _checkout: fingerprint)
+        result = evidence.run_check("unit", progress, read_candidate(self.root), save, lambda _checkout: None)
         self.assertEqual(events, ["check-running", "check-finished"])
         self.assertEqual(result["outcome"], "unavailable")
         self.assertFalse(result["eligible"])
         self.assertIsNotNone(evidence.to_record()["checks"][0]["finished_at"])
-        self.assertFalse(evidence.summary(progress).unfinished)
+        self.assertFalse(instance.captured.unfinished)
         self.assertFalse((self.area / "ran").exists())
 
     def test_new_candidate_requires_new_checks_and_report(self):
@@ -154,7 +152,7 @@ class RepairTests(FactoryCase):
         self.assertEqual(self.state(), before)
         self.call("repair")
         self.assertIsNone(self.state()["candidate"])
-        self.assertFalse(self.state()["checks"][0]["eligible"])
+        self.assertEqual(self.counting_checks(), [False])
         candidate = self.call("integrate")
         self.assertNotEqual(candidate["candidate_commit"], stale)
         self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
@@ -224,11 +222,12 @@ class RepairTests(FactoryCase):
         first, second = state["assignments"]
         self.assertEqual(first, previous["assignments"][0])
         self.assertEqual((second["id"], second["attempt"]), (2, 1))
-        self.assertEqual(state["reports"], previous["reports"])
-        self.assertIsNone(state["review"]["report"])
-        self.assertTrue(all(not check["eligible"] and check["invalidated_reason"] for check in state["checks"]))
+        self.assertEqual((state["checks"], state["invocations"]), (previous["checks"], previous["invocations"]))
+        self.assertIsNone(self.counting_review())
+        self.assertFalse(any(self.counting_checks()))
         handoff = (self.directory / "handoff.md").read_text()
-        for text in ("Repairs used: 2/10", previous["checks"][-1]["id"], previous["reports"][-1]["path"]):
+        report, = registered_reports(previous)
+        for text in ("Repairs used: 2/10", previous["checks"][-1]["id"], report["path"]):
             self.assertIn(text, handoff)
 
     def test_only_the_user_can_allow_more_repairs_and_the_last_attempt_can_complete(self):

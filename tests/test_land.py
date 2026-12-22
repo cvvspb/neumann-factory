@@ -59,7 +59,7 @@ class LandingTests(LandingFixture):
         saved = json.loads(record.read_bytes())
         saved["sessions"]["invocations"][0]["id"] = "0b0b9a52-6f0e-4c39-a3c3-64f6a1f7a1d5"
         record.write_text(json.dumps(saved))
-        self.prepare(error="(report producers)")
+        self.prepare(error="(invocations)")
         record.write_text(json.dumps({"phase": "complete", "framework_revision": self.base}))
         self.prepare(error="does not use the sectioned run format")
         self.assertFalse(list(report.parents[1].glob("landing-*")))
@@ -103,11 +103,11 @@ class LandingTests(LandingFixture):
         other = "openspec/changes/other/proposal.md"
         self.write(self.project, other, "also accepted")
         self.feature = self.commit(self.project)
-        # The run used another Factory revision and has a turn of the earlier Observer role.
-        observer = {"id": "b7a1d1a0-6c1c-4a6e-9a55-0c0f6f0e7d11", "role": "observer", "context": {}, "requested": {},
-                    "settlement": {"outcome": "lost", "report_id": None}}
+        # The run used another Factory revision and lost a Builder.
+        builder = {"id": "b7a1d1a0-6c1c-4a6e-9a55-0c0f6f0e7d11", "role": "builder", "integration": 1, "context": {},
+                   "requested": {}, "settlement": {"outcome": "lost"}}
         self.make_run("run", "complete", self.feature, agreement=f"Deliver {self.proposal} and `./{other}`.\n",
-                      helper="0" * 64, invocations=(observer,))
+                      helper="0" * 64, invocations=(builder,))
         attempt = self.prepare()
         self.assertEqual(list(self.prepared(attempt)["archived"]), ["example", "other"])
         landed = self.land(attempt)
@@ -162,7 +162,8 @@ class LandingTests(LandingFixture):
     def test_replayed_delivery_archives_linked_runs_and_recovers_original_tip(self):
         tree = self.git(self.primary, "rev-parse", self.base + "^{tree}")
         linked = self.git(self.primary, "commit-tree", tree, "-p", self.base, "-m", "linked run")
-        worker = {"id": "0b0b9a52-6f0e-4c39-a3c3-64f6a1f7a1d5", "role": "builder", "context": {}, "requested": {}}
+        worker = {"id": "0b0b9a52-6f0e-4c39-a3c3-64f6a1f7a1d5", "role": "builder", "integration": 1, "context": {},
+                  "requested": {}}
         self.make_run("linked", "cancelled", linked, helper="0" * 64, invocations=[worker])
         lock = self.write(self.project, f".agent/runs/linked/artifacts/builder-{worker['id']}/worker.lock", "")
         with lock.open() as held:

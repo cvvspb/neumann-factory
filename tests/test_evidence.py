@@ -13,11 +13,11 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from factory_case import commit, FactoryCase, git, run_record
+from factory_case import commit, FactoryCase, git, registered_reports, run_record
 from neumann_factory.common import Refused, is_held
 from neumann_factory.project import read_candidate
 from neumann_factory.run import Run
-from run_records import REVIEW, sha256, write_run
+from run_records import sha256, write_run
 
 
 class SavedEvidenceTests(unittest.TestCase):
@@ -32,48 +32,77 @@ class SavedEvidenceTests(unittest.TestCase):
             "project_id": "fixture", "checks": [{"id": "unit", "argv": ["true"]}]})
         self.saved = json.loads(self.record.read_bytes())
         self.check, = self.saved["evidence"]["checks"]
-        self.review, = self.saved["evidence"]["reports"]
+        self.review, = self.saved["sessions"]["invocations"]
 
-    def load(self, **evidence):
-        """Read the run back with some fields of its evidence replaced."""
-        self.record.write_text(json.dumps(self.saved | {"evidence": self.saved["evidence"] | evidence}))
+    def load(self, checks=None, reviews=None):
+        """Read the run back with its checks or its Verifier invocations replaced."""
+        self.record.write_text(json.dumps(self.saved | {
+            "evidence": {"checks": [self.check] if checks is None else checks},
+            "sessions": self.saved["sessions"] | {"invocations": [self.review] if reviews is None else reviews}}))
         return Run.read(self.project, "run")
 
-    def problems(self, **evidence):
-        run = self.load(**evidence)
-        return run.evidence.completion_problems(run.progress)
+    def problem(self, **records):
+        return self.load(**records).completion.problem
+
+    def settled(self, **fields):
+        """Return the review with some fields of its settlement replaced."""
+        return self.review | {"settlement": self.review["settlement"] | fields}
 
     def test_only_a_current_pass_with_its_required_results_supports_completion(self):
-        self.assertEqual(self.problems(), [])
-        context = self.review["review_context"]
-        other = {"commit": "c" * 40, "status": "", "dirty_fingerprint": "0" * 64}
-        for label, evidence, problem in (
-            ("no report", {"review": {"pending": None, "report": None}}, "Missing current Verifier report."),
-            ("review in progress", {"review": {"pending": REVIEW, "report": None}}, "awaiting reconciliation"),
-            ("earlier attempt", {"reports": [self.review | {"attempt": 2}]}, "previous assignment or attempt"),
-            ("other checks", {"reports": [self.review | {"review_context": context | {"checks": {}}}]},
-             "does not match the current integrated candidate, inputs and checks"),
-            ("missing check", {"checks": [], "reports": [self.review | {"review_context": context | {"checks": {}}}]},
+        self.assertIsNone(self.problem())
+        pending = {key: value for key, value in self.review.items() if key != "settlement"}
+        newer = {"id": str(uuid.uuid4())}
+        failed = self.check | {"id": "again", "outcome": "failed", "exit_status": 1}
+        covering_none = self.review | {"context": {"checks": {}}}
+        for label, records, problem in (
+            ("no review", {"reviews": []}, "Missing current Verifier report."),
+            ("review in progress", {"reviews": [pending]}, "awaiting reconciliation"),
+            ("newer review in progress", {"reviews": [self.review, pending | newer]}, "awaiting reconciliation"),
+            *((f"newer review {outcome}", {"reviews": [self.review, pending | newer | {"settlement": {"outcome": outcome}}]},
+               "Missing current Verifier report.") for outcome in ("failed", "lost")),
+            ("earlier integration", {"reviews": [self.review | {"integration": 0}]}, "Missing current Verifier report."),
+            ("other checks", {"reviews": [covering_none]}, "Missing current Verifier report."),
+            ("newer check", {"checks": [self.check, self.check | {"id": "again"}]}, "Missing current Verifier report."),
+            ("missing check", {"checks": [], "reviews": [covering_none]}, "Missing required checks: unit"),
+            ("check of an earlier integration", {"checks": [self.check | {"integration": 0}], "reviews": [covering_none]},
              "Missing required checks: unit"),
-            ("failed check", {"checks": [self.check | {"outcome": "failed", "exit_status": 1, "eligible": False}]},
+            ("failed check", {"checks": [self.check, failed],
+                              "reviews": [self.review | {"context": {"checks": {"unit": "again"}}}]},
              "failed, unfinished or ineligible"),
-            ("stale check", {"checks": [self.check | {"before": other, "after": other}]}, "Required evidence is stale"),
-            *((f"capture of {len(capture)} files", {"reports": [self.review | {"capture": capture}]}, "left incomplete")
-              for capture in ([], self.review["capture"][:1], self.review["capture"][1:])),
+            ("unsound check", {"checks": [self.check | {"ineligible_reason": "The checkout changed."}]},
+             "failed, unfinished or ineligible"),
         ):
             with self.subTest(label):
-                found, = self.problems(**evidence)
-                self.assertIn(problem, found)
-        capture = self.review["capture"][1]["path"]
+                self.assertIn(problem, self.problem(**records))
+        report, capture = (self.review["settlement"][key]["path"] for key in ("report", "capture"))
+        output = json.loads((self.directory / capture).read_bytes())["capture_outputs"][0]["path"]
         for path, problem in ((self.check["outputs"][0]["path"], "Check output hash mismatch"),
-                              (self.review["path"], "Verifier report hash mismatch"),
-                              (capture, "Worker capture was altered")):
+                              (report, "Verifier report hash mismatch"),
+                              *((path, "Worker capture was altered") for path in (capture, output))):
             with self.subTest(altered=path):
                 file = self.directory / path
                 original = file.read_bytes()
                 file.write_bytes(original + b"altered")
-                self.assertIn(problem, self.problems()[0])
+                self.assertIn(problem, self.problem())
                 file.write_bytes(original)
+        manifest = self.directory / capture
+        manifest.write_text(json.dumps({"capture_outputs": []}))
+        self.assertIn("left incomplete", self.problem(
+            reviews=[self.settled(capture={"path": capture, "sha256": sha256(manifest)})]))
+
+    def test_nothing_counts_without_a_pin(self):
+        self.saved["run"].update(phase="building", candidate=None)
+        run = self.load()
+        self.assertEqual(run.completion.problem, "Missing current Verifier report.")
+        self.assertEqual(run.captured.outstanding, ("unit",))
+        self.assertEqual(run.captured.current_checks["unit"]["outcome"], "missing")
+
+    def test_a_registered_report_must_come_from_its_own_invocation(self):
+        for reviews in ([self.review | {"id": str(uuid.uuid4())}], [self.settled(report=None)],
+                        [self.settled(capture=self.review["settlement"]["report"])], [self.settled(outcome="unknown")],
+                        [self.review | {"integration": None}], [self.review | {"context": {}}]):
+            with self.subTest(reviews=reviews), self.assertRaisesRegex(Refused, r"\(invocations\)"):
+                self.load(reviews=reviews)
 
     def test_the_verdict_and_blocking_omissions_decide(self):
         omission = {"description": "No access to the device.", "blocking": True}
@@ -82,18 +111,19 @@ class SavedEvidenceTests(unittest.TestCase):
                                 ({"omissions": [omission]}, "acceptance-blocking omission"),
                                 ({"omissions": [omission | {"blocking": False}]}, None)):
             with self.subTest(fields=fields):
-                report = self.directory / self.review["path"]
+                path = self.review["settlement"]["report"]["path"]
+                report = self.directory / path
                 report.write_text(json.dumps({"verdict": "pass", "omissions": []} | fields))
-                found = self.problems(reports=[self.review | {"sha256": sha256(report)}])
-                self.assertEqual(len(found), 1 if problem else 0)
-                self.assertIn(problem or "", " ".join(found))
+                found = self.problem(reviews=[self.settled(report={"path": path, "sha256": sha256(report)})])
+                self.assertEqual(found is None, problem is None)
+                self.assertIn(problem or "", found or "")
 
     def test_a_check_with_impossible_saved_values_is_refused(self):
-        running = self.check | {"outcome": "running", "eligible": False, "exit_status": None, "finished_at": None}
+        running = self.check | {"outcome": "running", "exit_status": None, "finished_at": None}
         pin = self.check["before"]
         damaged = [("status", running | {"outcome": value}) for value in (None, "unknown", "passed", "interrupted")]
         damaged += [("status", self.check | fields)
-                    for fields in ({"eligible": "false"}, {"outcome": "failed", "exit_status": 1})]
+                    for fields in ({"exit_status": 1}, {"outcome": "failed", "exit_status": 0})]
         damaged += [("before observation", self.check | {"before": before}) for before in (
             None, [], *(pin | {field: value} for field, value in (
                 ("commit", "a" * 41), ("commit", "z" * 40), ("commit", None), ("status", []), ("status", None),
@@ -104,20 +134,21 @@ class SavedEvidenceTests(unittest.TestCase):
             with self.subTest(kind=kind, check=check), \
                     self.assertRaisesRegex(Refused, f"invalid saved {kind} for unit"):
                 self.load(checks=[check])
-        self.assertTrue(self.load(checks=[running]).evidence.summary(self.load().progress).unfinished)
+        for integration in (None, "1", True):
+            with self.subTest(integration=integration), self.assertRaisesRegex(Refused, r"\(checks\)"):
+                self.load(checks=[self.check | {"integration": integration}])
+        self.assertTrue(self.load(checks=[running]).captured.unfinished)
 
     def test_the_summary_keeps_every_check_run_that_did_not_count(self):
         paths = {"output_paths": ["checks/unit/stdout"]}
-        slow = self.check | paths | {"id": "slow", "outcome": "timeout", "exit_status": -9, "eligible": False,
-                                     "ineligible_reason": "The check outcome is timeout.",
-                                     "invalidated_reason": "Repaired."}
-        gone = self.check | {"id": "gone", "outcome": "unavailable", "exit_status": None, "eligible": False,
+        slow = self.check | paths | {"id": "slow", "outcome": "timeout", "exit_status": -9, "integration": 0,
+                                     "ineligible_reason": "The check outcome is timeout."}
+        gone = self.check | {"id": "gone", "outcome": "unavailable", "exit_status": None,
                              "error": "No such command", "ineligible_reason": "The check outcome is unavailable."}
-        dirty = self.check | paths | {"id": "dirty", "eligible": False, "ineligible_reason": "The checkout changed."}
+        dirty = self.check | paths | {"id": "dirty", "ineligible_reason": "The checkout changed."}
         run = self.load(checks=[slow, gone, dirty, self.check])
         self.assertEqual(
-            [(item["id"], item["outcome"], item["output_paths"], item["problem"])
-             for item in run.evidence.summary(run.progress).unsuccessful],
+            [(item["id"], item["outcome"], item["output_paths"], item["problem"]) for item in run.captured.unsuccessful],
             [("slow", "timeout", ["checks/unit/stdout"], "The check outcome is timeout."),
              ("gone", "unavailable", [], "No such command"),
              ("dirty", "passed", ["checks/unit/stdout"], "The checkout changed.")])
@@ -166,15 +197,41 @@ class EvidenceTests(FactoryCase):
         output = self.directory / altered["outputs"][0]["path"]
         output.write_text("Altered evidence.")
         self.assertIn("Check output altered", self.call("complete", expected=2).stderr)
+        self.assertEqual(self.counting_checks(), [False, True])
         rerun, = self.call("integrate")["checks"]
         self.assertEqual(rerun["check_id"], altered["check_id"])
         state = self.state()
-        self.assertFalse(state["checks"][0]["eligible"])
-        self.assertIn("Check output altered", state["checks"][0]["invalidated_reason"])
-        self.assertEqual(state["checks"][1], sibling)
-        self.assertIsNone(state["review"]["report"])
+        self.assertEqual(self.counting_checks(), [False, True, True])
+        self.assertIn("Check output altered", next(
+            item["reason"] for item in state["history"] if item["event"] == "integrate-retry"))
+        self.assertEqual(state["checks"][:2], [altered, sibling])
+        self.assertIsNone(self.counting_review())
+        self.assertEqual(state["integration"]["number"], 1)
         self.assertEqual(state["run_repairs"], 0)
         self.assertEqual(output.read_text(), "Altered evidence.")
+
+    def test_integrate_reruns_every_check_with_altered_output(self):
+        self.add_check()
+        self.start()
+        for check in self.state()["checks"]:
+            (self.directory / check["outputs"][0]["path"]).write_text("Altered evidence.")
+        self.assertEqual({(item["check_id"], item["eligible"]) for item in self.call("integrate")["checks"]},
+                         {("second", True), ("unit", True)})
+        self.assertEqual(self.counting_checks(), [False, False, True, True])
+
+    def test_an_earlier_integration_of_the_same_commit_never_counts(self):
+        self.start()
+        self.report()
+        self.assertIsNotNone(self.counting_review())
+        self.call("repair")
+        self.assertEqual((self.counting_checks(), self.counting_review()), ([False], None))
+        first = self.state()
+        self.call("integrate")
+        state = self.state()
+        self.assertEqual([check["integration"] for check in state["checks"]], [1, 2])
+        self.assertEqual((state["checks"][0], state["invocations"]), (first["checks"][0], first["invocations"]))
+        self.assertEqual((self.counting_checks(), self.counting_review()), ([False, True], None))
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
 
     def test_initial_integration_reobserves_checkout_and_inputs_after_preparation(self):
         from neumann_factory import run as delivery
@@ -223,8 +280,8 @@ class EvidenceTests(FactoryCase):
         self.call("integrate")
         accepted = self.state()
         self.assertEqual(accepted["candidate"]["commit"], git(self.root, "rev-parse", "HEAD"))
-        self.assertEqual(accepted["reports"], [])
-        self.assertTrue(accepted["checks"][0]["eligible"])
+        self.assertEqual(accepted["integration"], {"number": 1, "commit": accepted["candidate"]["commit"]})
+        self.assertEqual(self.counting_checks(), [True])
 
     def test_integrate_requires_guide_changes_in_the_candidate_commit(self):
         guide = self.root / "local-guide.md"
@@ -250,13 +307,13 @@ class EvidenceTests(FactoryCase):
     def assert_evidence_context_unchanged(self, initial):
         state = self.state()
         self.assertFalse(initial["candidate"]["status"])
-        for field in ("candidate", "accepted_input_fingerprint", "config"):
+        for field in ("candidate", "accepted_input_fingerprint", "config", "integration"):
             self.assertEqual(state[field], initial[field])
         for check in state["checks"]:
             self.assertEqual(check["before"], initial["candidate"])
             self.assertEqual(check["after"], initial["candidate"])
-            self.assertEqual(check["accepted_input_fingerprint"], initial["accepted_input_fingerprint"])
-            self.assertEqual(check["required_check_ids"], sorted(item["id"] for item in initial["config"]["checks"]))
+        for check in state["checks"][len(initial["checks"]):]:
+            self.assertEqual(check["integration"], initial["integration"]["number"])
 
     def start_toggleable_evidence_check(self):
         self.change_command("from pathlib import Path; run, = Path('.agent/runs').glob('*/run.json'); "
@@ -324,7 +381,7 @@ class EvidenceTests(FactoryCase):
         self.assertEqual((results["second"]["outcome"], results["second"]["eligible"]), ("passed", False))
         self.assertIn("working-tree contents changed", results["second"]["ineligible_reason"])
         self.assertEqual(results["unit"], {"outcome": "missing", "eligible": False, "output_paths": []})
-        self.assertEqual(set(reviewed["launch_context"]["review_context"]["checks"]), {"second"})
+        self.assertEqual(set(reviewed["launch_context"]["checks"]), {"second"})
 
     def test_a_verifier_can_review_failing_checks_without_unlocking_completion(self):
         failure = self.start_toggleable_evidence_check()
@@ -359,7 +416,7 @@ class EvidenceTests(FactoryCase):
         retried = self.call("integrate")
         retry_ids = {check["check_id"] for check in retried["checks"]}
         self.assertEqual(retry_ids, {name for name, result in checks.items() if not result["eligible"]})
-        self.assertIsNone(self.state()["review"]["report"])
+        self.assertIn("Missing current Verifier report.", self.call("resume")["constraints"])
         self.assertEqual(self.state()["run_repairs"], 1)
         self.assert_evidence_context_unchanged(initial)
         retried_event, = [item for item in self.state()["history"] if item["event"] == "integrate-retry"]
@@ -374,7 +431,7 @@ class EvidenceTests(FactoryCase):
         self.report()
         state = self.state()
         output = self.directory / state["checks"][0]["outputs"][0]["path"]
-        active = self.directory / state["reports"][0]["path"]
+        active = self.directory / registered_reports(state)[0]["path"]
         evidence = [output.read_bytes(), active.read_bytes()]
         output.write_text("altered output")
         active.write_text("altered report")
@@ -395,8 +452,7 @@ class EvidenceTests(FactoryCase):
     def test_completion_gate_uses_the_same_verifier_bytes_for_hash_and_verdict(self):
         self.start()
         self.report(verdict="fail")
-        state = self.state()
-        report, = state["reports"]
+        report, = registered_reports(self.state())
         active = self.directory.resolve() / report["path"]
         failing = active.read_bytes()
         passing = json.dumps(json.loads(failing) | {"verdict": "pass"}).encode()
@@ -410,9 +466,9 @@ class EvidenceTests(FactoryCase):
 
         instance = Run.read(self.root.resolve(), self.run_id)
         with patch.object(Path, "read_bytes", replace_after_read):
-            self.assertEqual(instance.evidence.completion_problems(instance.progress), ["Verifier is fail, not pass."])
+            self.assertEqual(instance.completion.problem, "Verifier is fail, not pass.")
         self.assertEqual(active.read_bytes(), passing)
-        self.assertEqual(instance.evidence.completion_problems(instance.progress), ["Verifier report hash mismatch."])
+        self.assertEqual(instance.completion.problem, "Verifier report hash mismatch.")
 
     def test_completion_revalidates_candidate_inputs_and_evidence_after_preparing_save(self):
         from neumann_factory import run as delivery
@@ -422,7 +478,7 @@ class EvidenceTests(FactoryCase):
         result = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
         state = self.state()
         check, = state["checks"]
-        report, = state["reports"]
+        report, = registered_reports(state)
         record, handoff = (self.directory / name for name in ("run.json", "handoff.md"))
         before = record.read_bytes(), handoff.read_bytes()
         render = delivery.Run._render_handoff
@@ -454,22 +510,19 @@ class EvidenceTests(FactoryCase):
                 finally:
                     path.write_bytes(original)
         produced, = state["invocations"]
-        for identity, problem in (("broken-id", "(invocations)"), (str(uuid.uuid4()), "(report producers)")):
+        for identity in ("broken-id", str(uuid.uuid4())):
             with self.subTest(identity=identity):
                 damaged = run_record(state | {"invocations": [produced | {"id": identity}]}).encode()
                 record.write_bytes(damaged)
                 for command in (("resume",), ("dispatch",), ("complete",)):
-                    self.assertIn(problem, self.call(*command, expected=2).stderr)
+                    self.assertIn("(invocations)", self.call(*command, expected=2).stderr)
                 self.assertEqual((record.read_bytes(), handoff.read_bytes()), (damaged, before[1]))
-        emptied = state | {"reports": [report | {"capture": []}]}
-        record.write_text(run_record(emptied))
-        self.assertIn("left incomplete", self.call("complete", expected=2).stderr)
         record.write_bytes(before[0])
         completed = self.call("complete")
-        self.assertEqual((completed["phase"], completed["verifier_report"]), ("complete", report["id"]))
+        self.assertEqual((completed["phase"], completed["verifier_report"]), ("complete", result["report_id"]))
         self.assertEqual(completed["mismatches"], [])
         saved = self.state()
-        for key in ("checks", "reports", "review", "coordinators", "invocations", "inputs"):
+        for key in ("checks", "integration", "coordinators", "invocations", "inputs"):
             self.assertEqual(saved[key], state[key])
         self.assertEqual(saved["history"][:-1], state["history"])
 
@@ -510,7 +563,7 @@ class EvidenceTests(FactoryCase):
                             "(p / 'result').write_text('ignored')")
         self.start()
         self.assertTrue((self.root / "__pycache__/result").is_file())
-        self.assertTrue(self.state()["checks"][-1]["eligible"])
+        self.assertEqual(self.counting_checks(), [True])
 
     def test_unignored_byproducts_stop_remaining_checks_until_pin_is_restored(self):
         self.change_command("from pathlib import Path; run, = Path('.agent/runs').glob('*/run.json'); "
@@ -751,9 +804,9 @@ class EvidenceTests(FactoryCase):
         progress, seen = run.progress, []
 
         def save(event, _reason):
-            seen.append((event, [check["running"] for check in run.evidence.summary(progress).unfinished]))
+            seen.append((event, [check["running"] for check in run.captured.unfinished]))
 
-        result = run.evidence.run_check("unit", progress, read_candidate(self.root), "", save, lambda _checkout: "")
+        result = run.evidence.run_check("unit", progress, read_candidate(self.root), save, lambda _checkout: None)
         self.assertEqual(result["outcome"], "passed")
         # A record never names a running check whose lock is still free to take.
         self.assertEqual(seen, [("check-running", [True]), ("check-finished", [])])
@@ -788,7 +841,7 @@ class EvidenceTests(FactoryCase):
         self.start()
         state = self.state()
         check, = state["checks"]
-        check.update(outcome="running", eligible=False, exit_status=None, finished_at=None, outputs=[])
+        check.update(outcome="running", exit_status=None, finished_at=None, outputs=[])
         record = self.directory / "run.json"
         record.write_text(run_record(state))
         self.assertEqual(self.call("resume")["unfinished_check_ids"], [check["id"]])
@@ -799,7 +852,7 @@ class EvidenceTests(FactoryCase):
         self.assertEqual(after["candidate"], state["candidate"])
         self.assertEqual(after["checks"][0]["outcome"], "interrupted")
         self.assertEqual(len(after["checks"][0]["outputs"]), 2)
-        self.assertFalse(after["checks"][0]["eligible"])
+        self.assertEqual(self.counting_checks(), [False])
         self.assertIn("Confirmed worker stopped", after["history"][-1]["reason"])
         self.assertEqual(cancelled["unfinished_check_ids"], [])
         self.assertIn("No active run", self.call("resume", expected=2).stderr)

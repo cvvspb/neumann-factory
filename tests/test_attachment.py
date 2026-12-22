@@ -104,9 +104,9 @@ class AttachmentTests(FactoryCase):
         self.assertCountEqual(project_files, [".agent/project.json", "AGENTS.md", "docs/policy.md", "requirements.md"])
         snapshot = next(entry for entry in state["inputs"] if entry["role"] == "configuration")
         self.assertEqual((self.directory / snapshot["path"]).read_bytes(), raw)
+        self.assertEqual(self.counting_checks(), [True, True])
         for identity, cwd, timeout in (("unit", ".", 300), ("local", "docs", 7)):
             evidence = next(check for check in state["checks"] if check["check_id"] == identity)
-            self.assertTrue(evidence["eligible"])
             self.assertEqual((evidence["cwd"], evidence["timeout_seconds"]), (cwd, timeout))
             output = self.directory / evidence["outputs"][0]["path"]
             self.assertEqual(output.read_text().strip(), str((self.root / cwd).resolve()))

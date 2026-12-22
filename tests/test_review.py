@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from commands import write_command
-from factory_case import commit, FactoryCase, git
+from factory_case import commit, FactoryCase, git, registered_reports
 
 
 class ReviewTests(FactoryCase):
@@ -58,7 +58,7 @@ class ReviewTests(FactoryCase):
                 self.assertIn(message, self.dispatch(env=self.worker_env(), expected=2).stderr)
                 after = self.state()
                 self.assertEqual(after["checks"], before["checks"])
-                self.assertEqual(after["reports"], before["reports"])
+                self.assertEqual(registered_reports(after), [])
                 self.assertEqual(after["invocations"][-1]["settlement"]["outcome"], "failed")
                 (self.root / "code.py").write_bytes(original)
 
@@ -119,7 +119,7 @@ class ReviewTests(FactoryCase):
         outcome = json.loads((capture / "events.jsonl").read_text().splitlines()[-1])
         self.assertIn("Pinned candidate", outcome["review_problem"])
         self.assertIn("Pinned candidate", result["return_problem"])
-        self.assertIsNone(self.state()["review"]["report"])
+        self.assertIsNone(self.counting_review())
 
     def test_claude_verifier_continues_after_repair_and_revised_assignment(self):
         self.start()
@@ -128,7 +128,7 @@ class ReviewTests(FactoryCase):
         self.call("complete", expected=2)
         first_path = Path(first["capture_directory"])
         original = {path: path.read_bytes() for path in first_path.iterdir()}
-        earlier_report = self.directory / self.state()["reports"][-1]["path"]
+        earlier_report = self.directory / registered_reports(self.state())[-1]["path"]
         self.call("repair")
         (self.root / "code.py").write_text("print('repaired')\n")
         commit(self.root)
@@ -143,7 +143,7 @@ class ReviewTests(FactoryCase):
         self.assertEqual(len({item["capture_directory"] for item in (first, second, third)}), 3)
         self.assertEqual(len({item["report_id"] for item in (first, second, third)}), 3)
         # One conversation wrote all three reports, so only the invocation tells them apart.
-        self.assertEqual([item["invocation_id"] for item in self.state()["reports"]],
+        self.assertEqual([item["invocation_id"] for item in registered_reports(self.state())],
                          [item["dispatch_id"] for item in (first, second, third)])
         self.assertEqual((second["assignment_id"], second["attempt"]), (1, 2))
         self.assertEqual((third["assignment_id"], third["attempt"]), (2, 1))
@@ -165,7 +165,7 @@ class ReviewTests(FactoryCase):
         self.assertFalse(unknown["recorded"])
         self.assertEqual(unknown["claude_session_id"], fresh["claude_session_id"])
         self.release_checkout_lock()
-        self.assertIsNone(self.state()["review"]["report"])
+        self.assertIsNone(self.counting_review())
         self.assertEqual(self.call("complete")["verifier_report"], "verifier-" + unknown["dispatch_id"])
 
     def test_claude_verifier_isolates_conversations_by_run_checkout_and_role(self):
@@ -204,7 +204,7 @@ class ReviewTests(FactoryCase):
             })
             self.assertEqual(first["mismatches"], ["model: requested claude-opus-5-5, observed claude-sonnet-5",
                                                    "effort: requested high, observed low"])
-            self.assertEqual(self.state()["review"]["report"], first["report_id"])
+            self.assertEqual(self.counting_review(), first["report_id"])
             self.assertEqual(self.state()["invocations"][-1]["requested"], first["requested"])
             self.assertEqual(self.state()["invocations"][-1]["observed"], first["observed"])
             with patch.dict(os.environ, {"FACTORY_OBSERVED_EFFORT": "high"}):
@@ -213,7 +213,7 @@ class ReviewTests(FactoryCase):
             second = json.loads(self.dispatch(*launch, expected=0).stdout)
             self.assertEqual(second["observed"], second["requested"] | {"effort": "unknown"})
             self.assertNotEqual(second["claude_session_id"], first["claude_session_id"])
-            self.assertEqual(self.state()["review"]["report"], second["report_id"])
+            self.assertEqual(self.counting_review(), second["report_id"])
             self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_verifier_report_needs_only_a_verdict_and_omissions(self):
@@ -224,7 +224,7 @@ class ReviewTests(FactoryCase):
             with self.subTest(report=report):
                 env = self.worker_env(FACTORY_FIXTURE_RESULT=json.dumps(report))
                 self.assertIn(problem, self.dispatch(env=env, expected=2).stderr)
-                self.assertEqual(self.state()["reports"], [])
+                self.assertEqual(registered_reports(self.state()), [])
         env = self.worker_env(FACTORY_FIXTURE_RESULT=json.dumps({"verdict": "pass", "omissions": []}))
         self.dispatch(env=env, expected=0)
         self.call("complete")

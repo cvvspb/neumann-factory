@@ -56,9 +56,8 @@ class Progress:
     """Where a run stands now. Run builds a fresh view for each question."""
     phase: str
     candidate: dict | None
-    accepted_input_fingerprint: str
+    integration: int | None         # the number of the pinned integration, or None without a pin
     assignment: dict
-    integration: int
     config: dict                    # the project configuration in use
     configuration_changes: tuple    # what integration adopted after the start
     agreement: tuple                # the original assignment, then each amendment
