@@ -1,4 +1,5 @@
 """Shared values and the file, process and Git operations behind the Factory commands."""
+import calendar
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -164,17 +165,64 @@ def intact(run, artifact):
 
 @contextmanager
 def hold_lock(path, busy):
-    """Hold an exclusive lock. A process that inherits the descriptor keeps it held after this one ends."""
+    """Hold an exclusive lock. A process that inherits it or signed it keeps it held after this one ends."""
     with path.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Refused(busy)
+        require(not _signer_lives(path), busy)
         yield lock.fileno()
 
 
+def sign_locks(descriptors):
+    """Return a `preexec_fn` that writes the new process's ID into the locks it inherits.
+
+    It runs before the program does. A program that closes its descriptors gives up the lock, and
+    the ID still shows that it runs.
+    """
+    def sign():
+        for descriptor in descriptors:
+            os.ftruncate(descriptor, 0)
+            os.write(descriptor, str(os.getpid()).encode())
+    return sign
+
+
+def read_signer(path):
+    """Return the ID of the last process that signed the lock, or None."""
+    try:
+        return int(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+
+
+def _signer_lives(path):
+    """Say if the process that signed the lock, or the rest of the group it led, is alive.
+
+    The system gives its ID to no new process while either exists. A process with the ID that started
+    after the signature is other work.
+    """
+    signer = read_signer(path)
+    if signer is None:
+        return False
+    try:
+        os.kill(signer, 0)
+    except PermissionError:
+        return False
+    except ProcessLookupError:
+        try:
+            os.killpg(signer, 0)
+            return True
+        except (ProcessLookupError, PermissionError):
+            return False
+    listed = subprocess.run(["ps", "-o", "lstart=", "-p", str(signer)], capture_output=True, text=True,
+                            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout.strip()
+    # The start time has whole seconds and can be off by one.
+    return not listed or calendar.timegm(time.strptime(listed, "%a %b %d %H:%M:%S %Y")) <= path.stat().st_mtime + 1
+
+
 def is_held(path):
-    """Say if any process still holds the lock. A lock that was never created has no holder."""
+    """Say if a process still holds the lock or signed it and runs. A lock that was never created has no holder."""
     if not path.is_file():
         return False
     try:

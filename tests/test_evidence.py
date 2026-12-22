@@ -574,8 +574,8 @@ class EvidenceTests(FactoryCase):
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 checks = self.state()["checks"]
-                if len(checks) == 2 and checks[-1]["pid"] and (self.directory / "side-effect").exists():
-                    child = checks[-1]["pid"]
+                if len(checks) == 2 and (self.directory / "side-effect").exists():
+                    child = self.process_group(checks[-1])
                     break
                 time.sleep(0.02)
             self.assertIsNotNone(child)
@@ -635,7 +635,7 @@ class EvidenceTests(FactoryCase):
             while not leader or len(self.group_members(leader)) < 2:
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(.02)
-                leader = next((check["pid"] for check in self.state()["checks"]), None)
+                leader = next(map(self.process_group, self.state()["checks"]), None)
             worker.kill()
             worker.wait()
         try:
@@ -654,30 +654,32 @@ class EvidenceTests(FactoryCase):
         self.assertEqual(self.state()["checks"][0]["outcome"], "interrupted")
 
     def test_a_check_that_closes_its_lock_still_blocks_delivery(self):
-        self.change_command("import os, time; os.closerange(3, 256); time.sleep(30)", timeout=45)
+        marker = self.area / "started"
+        self.change_command(f"import os, time; os.closerange(3, 256); open({str(marker)!r}, 'x'); time.sleep(30)", timeout=45)
         self.create_run()
         with subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "--project", str(self.root),
                                "integrate"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as worker:
             deadline = time.monotonic() + 8
-            leader = None
-            while not leader:
+            while not marker.exists():
                 self.assertLess(time.monotonic(), deadline)
-                time.sleep(.02)
-                leader = next((check["pid"] for check in self.state()["checks"]), None)
-            time.sleep(.5)
             worker.kill()
             worker.wait()
+        check, = self.state()["checks"]
+        leader = self.process_group(check)
         try:
-            self.assertTrue(self.call("resume")["unfinished_checks"][0]["running"])
+            unfinished, = self.call("resume")["unfinished_checks"]
+            self.assertEqual((unfinished["running"], unfinished["pid"]), (True, leader))
             for command in ("integrate", "repair", "cancel"):
                 self.assertIn(f"still running as process group {leader}", self.call(command, expected=2).stderr)
             # The same ID can later belong to other work, which started at another time.
-            state = self.state()
-            state["checks"][0]["process_started"] = "Thu Jan 1 00:00:00 1970"
-            (self.directory / "run.json").write_text(run_record(state))
+            os.utime(self.directory / "checks" / check["id"] / "running.lock", (0, 0))
             self.assertFalse(self.call("resume")["unfinished_checks"][0]["running"])
         finally:
             os.killpg(leader, signal.SIGKILL)
+
+    def process_group(self, check):
+        lock = self.directory / "checks" / check["id"] / "running.lock"
+        return int(lock.read_text() or 0) if lock.exists() else None
 
     @staticmethod
     def group_members(group):

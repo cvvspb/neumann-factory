@@ -32,7 +32,7 @@ def write_run(root, *, project, config, base, candidate, phase="complete", agree
     fingerprint = fingerprint_inputs(base, [*files, ("agreement", assignment["path"], assignment["sha256"])])
     attempt = {"assignment_id": 1, "attempt": 1}
     results = [{"id": check["id"], "check_id": check["id"], "outcome": "passed", "exit_status": 0,
-                "eligible": True, "started_at": "recorded", "finished_at": "recorded", "pid": 1,
+                "eligible": True, "started_at": "recorded", "finished_at": "recorded",
                 "command": check["argv"], "cwd": check.get("cwd", "."),
                 "timeout_seconds": check.get("timeout_seconds", 300), "before": pin, "after": pin,
                 "outputs": [write(f"checks/{check['id']}/{name}", "captured") for name in ("stdout", "stderr")],

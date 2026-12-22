@@ -14,6 +14,7 @@ import uuid
 
 from evaluation.runtime_evidence import dispatch_records
 from factory_case import SOURCE, FactoryCase, git, read_run
+from neumann_factory.common import is_held
 
 
 class DispatchTests(FactoryCase):
@@ -173,6 +174,35 @@ class DispatchTests(FactoryCase):
         self.assertIn("stopped without a usable result", (self.directory / "handoff.md").read_text())
         self.assertTrue((self.directory / "artifacts" / ("builder-" + invocation) / "report.json").is_file())
         self.assertEqual(self.state()["reports"], [])
+
+    def test_a_builder_that_closes_its_locks_still_excludes_another(self):
+        self.create_run()
+        executable = self.fixture_executable("codex")
+        shebang, fixture = executable.read_text().split("\n", 1)
+        executable.write_text(f"{shebang}\nimport os\nos.closerange(3, 256)\n" + fixture)
+        marker = self.area / "live"
+        environment = self.worker_env(FACTORY_FIXTURE_PAUSE=str(marker))
+        with subprocess.Popen([sys.executable, str(self.framework / "neumann-factory"), "dispatch"], cwd=self.root,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment) as launch:
+            deadline = time.monotonic() + 8
+            while not marker.exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            launch.kill()
+            launch.wait()
+        try:
+            self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "running")
+            for command in ("integrate", "dispatch"):
+                self.assertIn("Builder is active", self.call(command, expected=2).stderr)
+            self.call("cancel")
+            self.create_run()
+            self.assertIn("Builder is active", self.call("dispatch", expected=2).stderr)
+        finally:
+            marker.unlink()
+        while is_held(self.runs / ".builder.lock"):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        self.dispatch(expected=0, env=self.worker_env())
 
     def test_invalid_input_changes_nothing_while_a_lost_worker_awaits_its_record(self):
         self.create_run()

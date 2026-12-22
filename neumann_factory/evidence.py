@@ -1,14 +1,13 @@
 """Capture checks, record claims and decide what can count towards completion."""
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import uuid
 
-from .common import (Refused, digest, hold_lock, intact, is_held, local, now, read_intact, require,
-                     require_record, session_identity, stop_group)
+from .common import (Refused, digest, hold_lock, intact, is_held, local, now, read_intact, read_signer, require,
+                     require_record, session_identity, sign_locks, stop_group)
 from .project import effective_check, read_candidate, require_check_directory
 
 OUTPUT_NAMES = ("stdout", "stderr")
@@ -113,7 +112,7 @@ class Evidence:
         return {"checks": self._checks, "reports": self._reports, "review": self._review}
 
     def run_check(self, check_id, progress, checkout, fingerprint, save, read_fingerprint):
-        """Persist the running check, PID and final evidence through Run's save callback."""
+        """Persist the running check and final evidence through Run's save callback."""
         root, run = Path(self._facts.checkout_root), self._directory
         definition = _definition(progress, check_id)
         require(definition is not None, "Unknown configured check: " + check_id)
@@ -122,14 +121,14 @@ class Evidence:
         record = {"id": identity, "check_id": check_id, "command": definition["argv"],
                   "cwd": definition["cwd"], "timeout_seconds": definition["timeout_seconds"],
                   "started_at": now(), "finished_at": None, "outcome": "running", "exit_status": None,
-                  "before": checkout, "after": None, "eligible": False, "pid": None,
+                  "before": checkout, "after": None, "eligible": False,
                   "accepted_input_fingerprint": fingerprint,
                   "assignment_id": progress.assignment["id"], "attempt": progress.assignment["attempt"],
                   "required_check_ids": list(progress.required_check_ids), "output_paths": paths, "outputs": []}
         self._checks.append(record)
         self._review["report"] = None
         save("check-running", identity + ": " + check_id)
-        _run_command(root, run, record, definition, save)
+        _run_command(root, run, record, definition)
         _record_result(root, run, record, definition, read_fingerprint)
         save("check-finished", identity + ": " + record["outcome"])
         return {"id": identity, "check_id": check_id, "outcome": record["outcome"], "eligible": record["eligible"],
@@ -141,7 +140,7 @@ class Evidence:
         for check in self._checks:
             if check["outcome"] == "running":
                 require(not self._still_runs(check),
-                        f"Check {check['check_id']} is still running as process group {check['pid']} after its "
+                        f"Check {check['check_id']} is still running as process group {self._process_group(check)} after its "
                         "command was interrupted.", "Wait for it or stop it.")
                 stopped.append(check["id"])
                 outputs = []
@@ -234,8 +233,8 @@ class Evidence:
         if report:
             relied_on += [{key: report[key] for key in ("path", "sha256")}, *report["capture"]]
         return EvidenceSummary(
-            unfinished=tuple({**{key: item.get(key) for key in ("id", "check_id", "pid", "started_at", "output_paths")},
-                              "running": self._still_runs(item)} for item in self._checks if item["outcome"] == "running"),
+            unfinished=tuple({**{key: item.get(key) for key in ("id", "check_id", "started_at", "output_paths")},
+                              "pid": self._process_group(item), "running": self._still_runs(item)} for item in self._checks if item["outcome"] == "running"),
             outstanding=tuple(self._outstanding(progress)),
             current_checks={name: self._describe_result(latest.get(name)) for name in progress.required_check_ids},
             review_context=self._review_context(progress),
@@ -260,7 +259,10 @@ class Evidence:
                 for output in check["outputs"] if not intact(self._directory, output)]
 
     def _still_runs(self, check):
-        return is_held(local(self._directory, _lock_path(check["id"]))) or _group_lives(check.get("pid"), check.get("process_started"))
+        return is_held(local(self._directory, _lock_path(check["id"])))
+
+    def _process_group(self, check):
+        return read_signer(local(self._directory, _lock_path(check["id"])))
 
     def _current_checks(self):
         """Return the latest result of each check, leaving out results that a repair or alteration withdrew."""
@@ -348,7 +350,7 @@ class Evidence:
             rows.append(f'- {check["id"]}: {check["check_id"]} {check["outcome"]}; eligible={check["eligible"]}; '
                         f'candidate={check["before"]["commit"]}; outputs=' +
                         ", ".join(check.get("output_paths", []))
-                        + (f'; process group={check["pid"]}' if check.get("pid") else ""))
+                        + (f"; process group={self._process_group(check)}" if check["outcome"] == "running" else ""))
         latest = self._current_checks()
         rows += ["- " + name + ": missing" for name in progress.required_check_ids if name not in latest]
         rows += ["", "## Reports / claims", ""]
@@ -365,7 +367,7 @@ def _lock_path(identity):
     return f"checks/{identity}/running.lock"
 
 
-def _run_command(root, run, record, definition, save):
+def _run_command(root, run, record, definition):
     process = None
     try:
         outpath, errpath = [local(run, p) for p in record["output_paths"]]
@@ -373,9 +375,8 @@ def _run_command(root, run, record, definition, save):
         with (outpath.open("xb") as out, errpath.open("xb") as err,
               hold_lock(local(run, _lock_path(record["id"])), "The check is already running.") as lock):
             process = subprocess.Popen(definition["argv"], cwd=require_check_directory(root, definition),
-                                       stdout=out, stderr=err, start_new_session=True, pass_fds=(lock,))
-            record.update(pid=process.pid, process_started=_start_time(process.pid))
-            save("check-started", record["id"] + ": process " + str(process.pid))
+                                       stdout=out, stderr=err, start_new_session=True, pass_fds=(lock,),
+                                       preexec_fn=sign_locks((lock,)))
             try:
                 code = process.wait(timeout=definition["timeout_seconds"])
                 record.update(outcome="passed" if code == 0 else "failed", exit_status=code)
@@ -415,32 +416,6 @@ def _record_result(root, run, record, definition, read_fingerprint):
             record["ineligible_reason"] = " ".join(reasons)
     except (OSError, ValueError, KeyError, TypeError, Refused) as error:
         record.update(eligible=False, ineligible_reason=str(error))
-
-
-def _start_time(pid):
-    """Return when a process started, or None if it is gone or cannot be observed."""
-    try:
-        result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
-                                env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return " ".join(result.stdout.split()) or None
-
-
-def _group_lives(group, started):
-    """Say if a check's process group is alive even though none of its members holds the lock.
-
-    A check or its child can close the lock. The system gives this ID to no new process while the
-    group exists. So a leader that started at another time belongs to other work, which came later.
-    """
-    if group is None:
-        return False
-    try:
-        os.killpg(group, 0)
-    except (ProcessLookupError, PermissionError):
-        return False
-    leader = _start_time(group)
-    return leader is None or started is None or leader == started
 
 
 def _unique_report_fields(pairs):

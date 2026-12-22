@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import uuid
 
-from .common import FEEDBACK_CHAT_ENV, Refused, require
+from .common import FEEDBACK_CHAT_ENV, Refused, require, sign_locks
 
 RUNTIMES = {"codex": "Codex", "claude-code": "Claude Code"}
 _IDENTITY_ENV = ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
@@ -88,7 +88,7 @@ class Turn:
             with starting():
                 process = subprocess.Popen(self._command(), cwd=self._cwd, env=self.env, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE if on_session else stdout, stderr=stderr,
-                                           pass_fds=pass_fds)
+                                           pass_fds=pass_fds, preexec_fn=sign_locks(pass_fds))
         except (OSError, ValueError, Refused, subprocess.SubprocessError) as error:
             raise NotStarted(str(error), getattr(error, "remedy", None)) from error
         with process:
