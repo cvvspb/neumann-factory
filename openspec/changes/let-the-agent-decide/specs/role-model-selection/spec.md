@@ -297,7 +297,7 @@ Each conversation SHALL have at most one unresolved turn.
 #### Scenario: Request a review while a check fails
 
 - **WHEN** the Coordinator dispatches a Verifier during verification with a failed or missing required check
-- **THEN** the Verifier starts and its opening shows the current result of each required check, whether it can count and which are missing
+- **THEN** the Verifier starts and its opening shows the latest result of each required check
 - **AND** no verdict permits completion until every required check passes and a current review covers those results
 
 #### Scenario: Refuse conflicting launch inputs

@@ -206,8 +206,8 @@ class FactoryRevisionTests(FactoryCase):
         self.assertEqual(launch["role_settings"], saved["role_settings"])
         mismatches = launch["mismatches"]
         self.assertIn(f"Helper differs from selected Factory revision {original}", mismatches[0])
-        self.assertIn("git worktree add --detach", mismatches[0])
-        self.assertIn(original, self.call("integrate", expected=2).stderr)
+        self.assertNotIn("git worktree add", mismatches[0] + (self.directory / "handoff.md").read_text())
+        self.assertIn("git worktree add --detach", self.call("integrate", expected=2).stderr)
         self.assertIn(original, self.call("complete", expected=2).stderr)
         self.assertEqual(self.state(), saved)
 

@@ -157,7 +157,7 @@ class AttachmentTests(FactoryCase):
         target.write_text('{"documents": ["requirements.md"]}')
         before = target.read_bytes()
         refusal = self.call("init", root=project, expected=2)
-        self.assertIn("Configure at least one verification command.", refusal.stderr)
+        self.assertIn("No verification command is configured.", refusal.stderr)
         self.assertEqual(target.read_bytes(), before)
         self.assertFalse(ignore.exists())
 

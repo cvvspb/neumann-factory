@@ -286,7 +286,7 @@ completion.
 
 #### Scenario: Rerun a check whose output was altered
 
-- **WHEN** the saved output of a current check, passed or failed, was altered or removed and the Coordinator runs `integrate` on the same clean pin
+- **WHEN** the saved output of a passing check was altered or removed and the Coordinator runs `integrate` on the same clean pin
 - **THEN** the altered result stops counting, any review of it is withdrawn and integration runs that check again
 - **AND** the altered files, the original record and the other passing results stay as they are
 
@@ -432,25 +432,13 @@ The Factory SHALL report the phase, observed checkout, pinned candidate,
 mismatches, constraints, unresolved invocations, outstanding checks and
 repairs used and allowed. It SHALL NOT suggest a next step. The command
 result, the handoff and `resume` SHALL agree for the same state and
-observations. A refused command MAY say how to resolve the refusal.
-Inspection with `resume` SHALL leave the run record unchanged.
+observations. Inspection with `resume` SHALL leave the run record unchanged.
 
 #### Scenario: Read the state after a failed check
 
 - **WHEN** a configured check fails and the Coordinator reads the integration result, the handoff or `resume`
 - **THEN** each names the outstanding check and the constraint it causes
 - **AND** the Coordinator decides whether to retry, repair, request a review or cancel
-
-#### Scenario: Read the state from a command that starts work
-
-- **WHEN** the Coordinator starts a run or dispatches a worker
-- **THEN** the response includes the same state that `resume` would report
-- **AND** a dispatch keeps the worker's own settings differences apart from the mismatches of the run
-
-#### Scenario: Inspect a run that another Coordinator owns
-
-- **WHEN** a Coordinator that does not own the run uses `resume`
-- **THEN** the response says so and the shared handoff does not
 
 #### Scenario: Read the state with a worker outstanding
 

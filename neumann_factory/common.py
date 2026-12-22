@@ -18,12 +18,22 @@ TERMINAL = {"complete", "cancelled"}
 
 
 class Refused(Exception):
-    pass
+    """State a problem. The remedy is only for the caller, so it never reaches a saved record."""
+
+    def __init__(self, problem, remedy=None):
+        super().__init__(problem)
+        self.remedy = remedy
 
 
-def require(condition, message):
+def require(condition, problem, remedy=None):
     if not condition:
-        raise Refused(message)
+        raise Refused(problem, remedy)
+
+
+def explain(error):
+    """Return the problem and any remedy for the caller of a refused command."""
+    remedy = getattr(error, "remedy", None)
+    return f"{error} {remedy}" if remedy else str(error)
 
 
 @dataclass(frozen=True)

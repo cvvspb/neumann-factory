@@ -25,7 +25,8 @@ from .tracing import observe_run
 
 PHASES = {"building", "verifying", *TERMINAL}
 REPAIR_ALLOWANCE = 10       # repairs per run, and per approval once they are used
-UNFINISHED_CHECKS = ("Unfinished checks need investigation. Account for their effects, workers and descendants. "
+UNFINISHED_CHECKS = ("Unfinished checks need investigation.",
+                     "Account for their effects, workers and descendants. "
                      "After they stop, explicitly retry integrate on the clean pin or cancel.")
 CANDIDATE_DRIFT = "Pinned candidate HEAD or working-tree contents changed."
 DOCUMENT_DRIFT = "Project guide inputs differ from the pinned verification inputs."
@@ -47,7 +48,7 @@ def lock_checkout(root):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Refused("Another helper is active. Inspect its worker; do not assume it has stopped.")
+            raise Refused("Another helper is active.", "Inspect its worker; do not assume it has stopped.")
         try:
             yield
         finally:
@@ -399,7 +400,7 @@ class Run:
         """Select the worker and observe the checkout, the inputs it will use and any problem with them."""
         self.sessions.require_current_coordinator()
         progress = self.progress
-        require(not self.captured.unfinished, UNFINISHED_CHECKS)
+        require(not self.captured.unfinished, *UNFINISHED_CHECKS)
         worker, _ = role.select_worker(progress.phase, self.facts.role_settings, requested_role)
         checkout = read_candidate(self.root)
         fingerprint, problems = self.read_worker_inputs(worker, checkout)
@@ -425,7 +426,7 @@ class Run:
 
     def require_current_invocation(self, invocation_id, checkout):
         captured = self.captured
-        require(not captured.unfinished, UNFINISHED_CHECKS)
+        require(not captured.unfinished, *UNFINISHED_CHECKS)
         self.sessions.require_current(invocation_id, self.progress, captured, checkout)
 
     def abandon(self, invocation_id):
@@ -533,11 +534,11 @@ class Run:
         `approval` quotes the user allowing more repairs after the run has stopped.
         """
         self.sessions.require_current_coordinator()
-        require(not self.captured.unfinished, UNFINISHED_CHECKS)
+        require(not self.captured.unfinished, *UNFINISHED_CHECKS)
         _, problems = self._read_protected_inputs()
         exhausted = self._repair_limit_problem()
         if approval is None:
-            require(not exhausted, f"{exhausted} Quote their words with repair --approval.")
+            require(not exhausted, exhausted, "Quote their words with repair --approval.")
         else:
             require(approval.strip(), "Quote the user's words allowing more repairs.")
             require(exhausted, "This run still has repairs left. Approval applies once they are used.")
@@ -593,7 +594,7 @@ class Run:
     def _verify_completion(self):
         problems = self._find_mismatches(read_candidate(self.root))
         require(not problems, "; ".join(problems))
-        require(not self.captured.unfinished, UNFINISHED_CHECKS)
+        require(not self.captured.unfinished, *UNFINISHED_CHECKS)
         problems = self.evidence.completion_problems(self.progress)
         require(not problems, "; ".join(problems))
 

@@ -103,7 +103,7 @@ class TurnTests(AgentCase):
                         SIGNED_IN | {"apiProvider": "bedrock"}):
             with self.subTest(account=account):
                 self.cli.sign_in(account)
-                with self.assertRaisesRegex(agents.NotStarted, "sign in to your Claude subscription"):
+                with self.assertRaisesRegex(agents.NotStarted, "not signed in to a Claude subscription"):
                     agents.Turn(CLAUDE, self.project).run(b"", starting=refuse)
         self.assertEqual(len(started), 1)
         with patch.dict(os.environ, PATH=str(self.root)):

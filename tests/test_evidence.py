@@ -173,6 +173,21 @@ class EvidenceTests(FactoryCase):
         return json.loads(next(line.partition(": ")[2] for line in prompt.splitlines()
                                if line.startswith("Current result of each required check: ")))
 
+    def test_saved_state_names_a_problem_and_only_a_refusal_adds_its_remedy(self):
+        remedy, problem = "Run init", "framework_ref must be a full Factory commit ID."
+        self.change_command("import json; from pathlib import Path; path = Path('.agent/project.json'); "
+                            "config = json.loads(path.read_bytes()); config.pop('framework_ref'); "
+                            "path.write_text(json.dumps(config))")
+        self.create_run()
+        result = json.loads(self.call("integrate", expected=1).stdout)
+        self.assertIn(problem, str(result["constraints"]))
+        self.assertIn(problem, self.state()["checks"][0]["ineligible_reason"])
+        self.assertIn(problem, str(self.call("resume")["mismatches"]))
+        for saved in (json.dumps(result), (self.directory / "run.json").read_text(),
+                      (self.directory / "handoff.md").read_text()):
+            self.assertNotIn(remedy, saved)
+        self.assertIn(f"{problem} {remedy}", self.call("repair", expected=2).stderr)
+
     def test_altered_output_of_a_failed_check_blocks_review_until_it_runs_again(self):
         failure = self.start_toggleable_evidence_check()
         self.call("integrate", expected=1)

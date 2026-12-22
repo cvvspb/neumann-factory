@@ -77,13 +77,13 @@ def validate_config(root, config, *, require_documents=True, require_check_direc
     slug(config.get("project_id"))
     require(isinstance(config.get("framework_ref"), str)
             and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", config["framework_ref"]),
-            "framework_ref must be a full Factory commit ID. Run init to fill a missing pin.")
+            "framework_ref must be a full Factory commit ID.", "Run init to fill a missing pin.")
     paths = _document_paths(root, config.get("documents"))
     if require_documents:
         for path in paths:
             require(local(root, path).is_file(), "Missing canonical document: " + path)
     checks = config.get("checks")
-    require(isinstance(checks, list) and checks, "Configure at least one verification command.")
+    require(isinstance(checks, list) and checks, "No verification command is configured.")
     ids = []
     for check in checks:
         require(isinstance(check, dict), "Each check must be an object.")
@@ -200,7 +200,7 @@ def select_framework_revision(framework, config):
 
 def read_pinned_helper(framework, revision, *, definitions=False):
     """Read the fixed Factory paths in one Git batch for each checkout observation."""
-    require(re.fullmatch(r"[0-9a-f]{40,64}", revision), "Pin framework_ref to a full commit using init.")
+    require(re.fullmatch(r"[0-9a-f]{40,64}", revision), "framework_ref is not a full commit ID.", "Pin it using init.")
     git(framework, "rev-parse", "--verify", revision + "^{commit}")
     paths = (*HELPER_SOURCES, *DEFINITIONS) if definitions else HELPER_SOURCES
     request = "".join(f"{revision}:{path}\n" for path in paths).encode()
@@ -214,9 +214,9 @@ def read_pinned_helper(framework, revision, *, definitions=False):
     for path in HELPER_SOURCES:
         detail = "" if path == "neumann-factory" else f" ({path})"
         require(local(FACTORY_ROOT, path).read_bytes() == sources[path],
-                f"Helper differs from selected Factory revision {revision}{detail}. In the Factory checkout, run "
-                f"'git worktree add --detach /path/to/factory-at-revision {revision}' and invoke that "
-                "worktree's neumann-factory with the same project and run arguments.")
+                f"Helper differs from selected Factory revision {revision}{detail}.",
+                f"In the Factory checkout, run 'git worktree add --detach /path/to/factory-at-revision {revision}' and "
+                "invoke that worktree's neumann-factory with the same project and run arguments.")
     return sources
 
 
@@ -226,7 +226,7 @@ def verify_run_sources(framework_revision, inputs):
                 if entry["role"] == "framework"}
     for path in HELPER_SOURCES:
         require(digest(local(FACTORY_ROOT, path).read_bytes()) == recorded.get(path),
-                f"Helper differs from selected Factory revision {framework_revision} ({path}). "
+                f"Helper differs from selected Factory revision {framework_revision} ({path}).",
                 "Use the matching Factory checkout for this run.")
 
 

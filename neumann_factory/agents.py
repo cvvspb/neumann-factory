@@ -90,7 +90,7 @@ class Turn:
                                            stdout=subprocess.PIPE if on_session else stdout, stderr=stderr,
                                            pass_fds=pass_fds)
         except (OSError, ValueError, Refused, subprocess.SubprocessError) as error:
-            raise NotStarted(str(error)) from error
+            raise NotStarted(str(error), getattr(error, "remedy", None)) from error
         with process:
             try:
                 if on_session:
@@ -117,7 +117,7 @@ class Turn:
         account = json.loads(auth.stdout) if auth.returncode == 0 else {}
         require(isinstance(account, dict) and account.get("loggedIn") is True and account.get("authMethod") == "claude.ai"
                 and account.get("apiProvider") == "firstParty",
-                "Cannot launch Claude Code: sign in to your Claude subscription in Terminal.")
+                "Claude Code is not signed in to a Claude subscription.", "Sign in from Terminal.")
 
     def _follow(self, process, prompt, on_session):
         try:

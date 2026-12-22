@@ -26,7 +26,7 @@ if __name__ == "__main__":
     import neumann_factory
     sys.path.remove(HERE)
 
-from neumann_factory.common import FACTORY_ROOT, Refused, checkout
+from neumann_factory.common import FACTORY_ROOT, Refused, checkout, explain
 from neumann_factory.project import initialize
 from neumann_factory.role import REPORT_ROLES, ROLE_DEFAULTS, RUN_ROLES
 from neumann_factory.run import Run, dispatch_session, lock_checkout, lookup_role_settings
@@ -161,7 +161,7 @@ def main():
         print(json.dumps(result, indent=2))
         return result.get("exit_code", 0)
     except (Refused, OSError, ValueError, KeyError, TypeError, IndexError) as error:
-        print("Refused: " + str(error), file=sys.stderr)
+        print("Refused: " + explain(error), file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130

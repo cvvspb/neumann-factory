@@ -93,7 +93,7 @@ class Sessions:
 
     def require_current_coordinator(self):
         problem = self.coordinator_problem()
-        require(not problem, f"{problem} Inspect with resume, then explicitly take over with resume --takeover.")
+        require(not problem, problem, "Inspect with resume, then explicitly take over with resume --takeover.")
 
     def coordinator_problem(self):
         """Say if another Coordinator owns the run.
