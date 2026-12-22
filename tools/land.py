@@ -562,26 +562,25 @@ def land(path, attempt, args):
             save(path.parent / "update.json", receipt)
             require(receipt["after"]["head"] == candidate["head"], "Unexpected target after fast-forward.")
         # Cleanup removes the run records that the Observer's briefs are made from.
-        return with_observer(prepare_reviews, attempt) or []
+        return [run_id for run_id in sorted(attempt["runs"]) if with_observer(prepare_review, attempt, run_id)]
 
 
-def with_observer(step, *args):
-    """Run one step of the Observer's reviews. The landing is done, so a problem is only shown."""
+def with_observer(step, attempt, run_id):
+    """Take one step of a run's review. The landing is done, so a problem is only shown."""
     try:
         load_factory()
-        return step(*args)
+        return step(attempt, run_id)
     except Exception as error:
-        print(f"No Observer review: {error or type(error).__name__}", file=sys.stderr)
+        print(f"No Observer review of run {run_id}: {error or type(error).__name__}", file=sys.stderr)
 
 
-def prepare_reviews(attempt):
-    """Save a brief of each run that this landing completes, oldest first. Return the IDs."""
+def prepare_review(attempt, run_id):
+    """Save the brief of a run that this landing completes. Return its ID, or None if it needs no review."""
     from neumann_factory import observer, run as factory_run
 
-    runs = [factory_run.Run.read(Path(attempt["project"]), run_id) for run_id in sorted(attempt["runs"])]
-    briefs = [observer.prepare(run, "landed", attempt["candidate"]["head"])
-              for run in runs if run.progress.phase == "complete"]
-    return [run_id for run_id in briefs if run_id]
+    run = factory_run.Run.read(Path(attempt["project"]), run_id)
+    if run.progress.phase == "complete":
+        return observer.prepare(run, "landed", attempt["candidate"]["head"])
 
 
 def show_review(attempt, run_id):

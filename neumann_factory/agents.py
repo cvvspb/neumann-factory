@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import uuid
 
 from .common import Refused, require, sign_locks
@@ -82,7 +83,7 @@ class Turn:
         """
         try:
             if self._claude:
-                self._require_subscription()
+                _require_subscription(self._cwd, self.env, 15)
             with starting():
                 process = subprocess.Popen(self._command(), cwd=self._cwd, env=self.env, stdin=subprocess.PIPE,
                                            stdout=stdout, stderr=stderr, pass_fds=pass_fds,
@@ -105,14 +106,6 @@ class Turn:
             return ["claude", "-p", "--verbose", "--output-format", "stream-json", *session,
                     "--permission-prompts", "none", *settings]
         return ["codex", "exec", *(["resume", self._resume] if self._resume else []), "--json", *settings, "-"]
-
-    def _require_subscription(self):
-        auth = subprocess.run(["claude", "auth", "status", "--json"], cwd=self._cwd, env=self.env,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
-        account = json.loads(auth.stdout) if auth.returncode == 0 else {}
-        require(isinstance(account, dict) and account.get("loggedIn") is True and account.get("authMethod") == "claude.ai"
-                and account.get("apiProvider") == "firstParty",
-                "Claude Code is not signed in to a Claude subscription.", "Sign in from Terminal.")
 
 
 def read_turn(selection, session_id, resumed, exit_status, stdout, stderr):
@@ -146,9 +139,12 @@ def ask(selection, prompt, timeout):
         command = ["codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check", *launch_args(selection), "-"]
     else:
         command = ["claude", *launch_args(selection), "-p", "--output-format", "json", "--no-session-persistence"]
+    env, deadline = _agent_environment(selection), time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix="neumann-question-") as working:
-        result = subprocess.run(command, input=prompt.encode(), capture_output=True,
-                                cwd=working, env=_agent_environment(selection), timeout=timeout)
+        if not codex:
+            _require_subscription(working, env, timeout)
+        result = subprocess.run(command, input=prompt.encode(), capture_output=True, cwd=working, env=env,
+                                timeout=max(0, deadline - time.monotonic()))
     said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
     require(result.returncode == 0, f"The agent ended with exit status {result.returncode}. {said[-500:]}".strip())
     if codex:
@@ -176,6 +172,15 @@ def launch_args(selection):
     if selection["runtime"] == "codex":
         return ["--model", model, "-c", f"model_reasoning_effort={json.dumps(effort)}"]
     return ["--model", model, "--effort", effort]
+
+
+def _require_subscription(cwd, env, timeout):
+    auth = subprocess.run(["claude", "auth", "status", "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+    account = json.loads(auth.stdout) if auth.returncode == 0 else {}
+    require(isinstance(account, dict) and account.get("loggedIn") is True and account.get("authMethod") == "claude.ai"
+            and account.get("apiProvider") == "firstParty",
+            "Claude Code is not signed in to a Claude subscription.", "Sign in from Terminal.")
 
 
 def _agent_environment(selection):

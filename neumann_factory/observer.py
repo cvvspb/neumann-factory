@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 from .agents import ask
@@ -23,7 +24,7 @@ PART_LIMIT = 12_000         # characters of one part of the brief
 OUTPUT_LIMIT = 4_000        # characters from the end of each output of a check
 FACTORY_LINE = "Factory: "
 MISSING = "missing from the answer"
-PARTS = ("title", "what_happened", "suggestion", "check")
+WORDING = ("title", "suggestion", "check")
 ANSWER = """Answer with one JSON object:
 
 {"note": "one or two sentences on how the run went",
@@ -92,8 +93,8 @@ def issues(root, issue_id=None):
         return _describe_in_full(_find(data, issue_id))
     current = [issue for issue in data["issues"] if _state(issue) not in CLOSED]
     closed = [f"{issue['id']} ({_state(issue)})" for issue in data["issues"] if _state(issue) in CLOSED]
-    rows = [f"{issue['id']} ({_state(issue)}, {_count_runs(issue)}): {issue['title'] or MISSING}\n"
-            f"  Suggestion: {_wording(issue)['suggestion'] or MISSING}" for issue in current]
+    rows = [f"{issue['id']} ({_state(issue)}, {_count_runs(issue)}): {wording['title'] or MISSING}\n"
+            f"  Suggestion: {wording['suggestion'] or MISSING}" for issue in current for wording in [_wording(issue)]]
     return "\n".join([*(rows or ["No open issues."]), *(["Closed: " + ", ".join(closed)] if closed else [])])
 
 
@@ -183,11 +184,14 @@ def _describe_check(run, check):
 
 def _read_answer(answer):
     """Return the answer's object, also from inside a code block. None if it has no list of issues."""
-    try:
-        returned = json.loads(answer[answer.find("{"):answer.rfind("}") + 1])
-    except ValueError:
-        return None
-    return returned if isinstance(returned, dict) and isinstance(returned.get("issues"), list) else None
+    fenced = re.search(r"```\w*\n(.*)```", answer, re.DOTALL)
+    for text in (answer, fenced[1] if fenced else ""):
+        try:
+            returned = json.loads(text)
+        except ValueError:
+            continue
+        return returned if isinstance(returned, dict) and isinstance(returned.get("issues"), list) else None
+    return None
 
 
 def _text(value):
@@ -207,34 +211,33 @@ def _record(data, run_id, returned, known, revisions):
         return next((issue for issue in data["issues"] if issue["id"] == given and given in known), None)
 
     for item in returned["issues"]:
-        parts = {part: _text(item.get(part)) for part in PARTS} if isinstance(item, dict) else {}
-        if not any(parts.values()):
+        parts = {part: _text(item.get(part)) for part in ("what_happened", *WORDING)} if isinstance(item, dict) else {}
+        issue = named(item) if parts else None
+        if not issue and not any(parts.values()):
             rows.append(f"The answer has an issue without content: {json.dumps(item)}")
             continue
-        issue = named(item)
         if issue and any(seen["run"] == run_id for seen in issue["occurrences"]):
             rows.append(f"The answer names {issue['id']} more than once. Only the first entry counts.")
             continue
-        if issue:
-            before, wording = _state(issue), _wording(issue)
-        else:
-            before, wording = None, dict.fromkeys(("suggestion", "check"))
-            issue = {"id": f"OBS-{data['next_id']}", "title": parts["title"],
-                     "occurrences": [], "decisions": [], "fix_held": []}
+        before = _state(issue) if issue else None
+        if not issue:
+            issue = {"id": f"OBS-{data['next_id']}", "occurrences": [], "decisions": [], "fix_held": []}
             data["next_id"] += 1
             data["issues"].append(issue)
         fix = _fix(issue)
-        occurrence = {**entry, "what_happened": parts["what_happened"],
+        # Keep only what this answer said. A repeated review may withdraw the others.
+        occurrence = {**entry, "what_happened": parts["what_happened"], "title": parts["title"],
                       "despite": fix if fix and _runs_with(fix, revisions) else None}
         issue["occurrences"].append(occurrence)
         state = _state(issue)
         if state == "open":
-            occurrence.update({key: parts[key] or wording[key] for key in wording})
+            occurrence.update(suggestion=parts["suggestion"], check=parts["check"])
         if state not in CLOSED:
+            wording = _wording(issue)
             label = {None: "New issue", "fixed": "Reopened"}.get(before, "Happened again:")
-            rows.append(f"{label} {issue['id']} ({_count_runs(issue)}): {issue['title'] or MISSING}\n"
+            rows.append(f"{label} {issue['id']} ({_count_runs(issue)}): {wording['title'] or MISSING}\n"
                         f"  What happened: {parts['what_happened'] or MISSING}\n"
-                        f"  Suggestion: {_wording(issue)['suggestion'] or MISSING}")
+                        f"  Suggestion: {wording['suggestion'] or MISSING}")
         if before is None and item.get("id"):
             rows.append(f"  The answer called it {item['id']}, which is not on the list.")
     held = returned.get("fixes_that_held") or []
@@ -266,10 +269,13 @@ def _fix(issue):
 
 
 def _wording(issue):
-    """Return the latest suggestion and its check. Only occurrences of an open issue carry them."""
-    latest = max((item for item in issue["occurrences"] + issue["decisions"] if "suggestion" in item),
-                 key=lambda item: item["at"])
-    return {key: latest[key] for key in ("suggestion", "check")}
+    """Return the first title and the latest suggestion and check that the entries still give.
+
+    Only a decision or an occurrence of an open issue carries a suggestion and a check.
+    """
+    entries = sorted(issue["occurrences"] + issue["decisions"], key=lambda item: item["at"])
+    given = {part: [item[part] for item in entries if item.get(part)] or [None] for part in WORDING}
+    return {"title": given["title"][0], "suggestion": given["suggestion"][-1], "check": given["check"][-1]}
 
 
 def _runs_with(fix, revisions):
@@ -288,7 +294,7 @@ def _count_runs(issue):
 def _describe_to_observer(issue, revisions):
     """Show an issue with its decisions. A closed one goes without its evidence."""
     state, fix = _state(issue), _fix(issue)
-    shown = {"id": issue["id"], "title": issue["title"], "state": state, **_wording(issue),
+    shown = {"id": issue["id"], "state": state, **_wording(issue),
              "decisions": [{key: item[key] for key in ("decision", "words")} for item in issue["decisions"]]}
     if state not in CLOSED:
         shown["occurrences"] = [{key: item[key] for key in ("run", "what_happened")} for item in issue["occurrences"]]
@@ -299,7 +305,7 @@ def _describe_to_observer(issue, revisions):
 
 def _describe_in_full(issue):
     wording = _wording(issue)
-    rows = [f"{issue['id']} ({_state(issue)}): {issue['title'] or MISSING}",
+    rows = [f"{issue['id']} ({_state(issue)}): {wording['title'] or MISSING}",
             f"Suggestion: {wording['suggestion'] or MISSING}", f"Shown to help by: {wording['check'] or MISSING}"]
     rows += [f"Run {item['run']}{', with the fix in place' if item['despite'] else ''}: "
              f"{item['what_happened'] or MISSING}" for item in issue["occurrences"]]

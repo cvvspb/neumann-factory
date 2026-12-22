@@ -166,6 +166,25 @@ class ReviewTests(ObserverCase):
         self.assertEqual(observer.issues(self.project), "No open issues.")
         self.assertIn("OBS-2", self.review("run-3", TIMEOUT))
 
+    def test_a_repeated_review_withdraws_its_wording_from_later_runs(self):
+        self.review("run-a", {**TIMEOUT, "title": "First title"})
+        self.review("run-b", {"id": "OBS-1", "title": "Second title", "suggestion": "Only B", "check": "B check"})
+        self.assertIn("Suggestion: Only B", self.review("run-c", {"id": "OBS-1", "what_happened": "It stopped again."}))
+        self.answer()
+        observer.review(self.project, "run-b")
+        self.assertIn("OBS-1 (open): First title\nSuggestion: Split the unit check.\n"
+                      "Shown to help by: The next run finishes the unit check.", observer.issues(self.project, "OBS-1"))
+        observer.review(self.project, "run-a")
+        full = observer.issues(self.project, "OBS-1")
+        self.assertIn("OBS-1 (open): missing from the answer\nSuggestion: missing from the answer", full)
+        self.assertIn("Run run-c: It stopped again.", full)
+
+    def test_naming_a_listed_issue_is_enough_to_count_the_run(self):
+        self.review("run-1", TIMEOUT)
+        printed = self.review("run-2", {"id": "OBS-1"})
+        self.assertIn("Happened again: OBS-1 (2 runs): Unit check runs out of time\n"
+                      "  What happened: missing from the answer\n  Suggestion: Split the unit check.", printed)
+
     def test_the_usable_parts_of_an_answer_count(self):
         long = "word " * 2000
         printed = self.review("run", {"id": "OBS-9", "title": "Partial", "what_happened": long}, "nonsense", {"id": None},
@@ -185,14 +204,14 @@ class ReviewTests(ObserverCase):
     def test_an_unreadable_answer_changes_no_issue_and_is_shown(self):
         self.review("run-1", TIMEOUT)
         before = (self.storage / "issues.json").read_bytes()
-        self.prepare("run-2")
-        for text in ("All went well.", "[]", '{"note": "fine"}', '{"issues": "none"}'):
+        for text in ("All went well.", "[]", '[{"issues": []}]', '```json\n[{"issues": []}]\n```', '{"note": "fine"}',
+                     '{"issues": "none"}'):
             with self.subTest(text=text):
                 self.reply(text)
                 with self.assertRaises(Refused) as refused:
-                    observer.review(self.project, "run-2")
+                    observer.review(self.project, "run-1")
                 self.assertTrue(str(refused.exception).endswith(text))
-                self.assertEqual((self.storage / "reviews/run-2/answer.txt").read_text(), text)
+                self.assertEqual((self.storage / "reviews/run-1/answer.txt").read_text(), text)
         self.assertEqual((self.storage / "issues.json").read_bytes(), before)
 
     def test_a_review_that_gets_no_answer_says_why_and_can_be_repeated(self):

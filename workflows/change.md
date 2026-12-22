@@ -125,7 +125,8 @@ mandatory, block the dependent step and continue independent work.
    their output hashes and the Verifier verdict. Tell the user of the amendments
    and configuration changes it lists and which model verified the work. Use `cancel` after accounting
    for surviving workers if delivery must end. History is automatic. An optional
-   explanation on `cancel [REASON]` stays local. Link replacement runs to the
+   explanation on `cancel [REASON]` stays in local history, and goes to the
+   Observer in a project that turned it on. Link replacement runs to the
    previous run in the new assignment. Keep an OpenSpec change active across
    bounded runs and sync/archive after verification of the whole accepted change.
 8. For a feature worktree, the Coordinator prepares a committed candidate

@@ -1020,7 +1020,8 @@ The history and handoff keep the quote. Stop earlier when progress stalls.
 Use `cancel` to end the run. Stop any worker that still runs.
 You can include one optional explanation, for example
 `cancel "The user no longer needs this"`. The helper keeps it in local
-history and omits it from traces. Without an explanation the helper generates
+history and omits it from traces. The Observer's review includes it if the
+project turned that on. Without an explanation the helper generates
 a cancellation message. Integration and repair record their own history.
 
 ## Worker sessions in the installed runtime

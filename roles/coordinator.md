@@ -167,7 +167,8 @@ building through `repair` or `repair FILE`, which release the pin. Repair and
 Builder dispatch go ahead and list the known problems. Resolve them before
 integrating again.
 Use `cancel [REASON]` to end delivery. The optional explanation stays in
-local history. Integration and repair generate their own history.
+local history, and goes to the Observer in a project that turned it on.
+Integration and repair generate their own history.
 
 Honour binding decisions and make delegated choices within acceptance. If a
 cheaper alternative appears and the agreed outcome remains worthwhile, deliver

@@ -236,6 +236,13 @@ class AskTests(AgentCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             agents.ask(CODEX, "", timeout=0.5)
 
+    def test_a_question_goes_only_to_a_claude_subscription(self):
+        self.cli.answer('{"result": "final"}')
+        self.cli.sign_in(SIGNED_IN | {"authMethod": "api_key"})
+        with self.assertRaisesRegex(agents.Refused, "not signed in to a Claude subscription"):
+            agents.ask(CLAUDE, "private", timeout=30)
+        self.assertIsNone(self.cli.call())
+
 
 class ChatTests(unittest.TestCase):
     def test_the_current_chat_is_known_only_when_one_cli_claims_it(self):
