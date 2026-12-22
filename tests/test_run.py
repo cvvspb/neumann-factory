@@ -7,7 +7,7 @@ import sys
 from unittest.mock import patch
 import uuid
 
-from factory_case import commit, FactoryCase, git, read_run, run_record
+from factory_case import FactoryCase, git, read_run, run_record
 
 
 class RunLifecycleTests(FactoryCase):

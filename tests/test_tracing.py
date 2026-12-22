@@ -6,7 +6,6 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
-import sys
 from textwrap import dedent
 import time
 from unittest.mock import Mock, patch

@@ -1,6 +1,5 @@
 """Attaching a project and validating its configuration."""
 import json
-import os
 import shutil
 import sys
 
