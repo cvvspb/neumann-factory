@@ -17,8 +17,7 @@ VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
 CHECK_DIRECTORY_PROBLEM = "Unavailable check working directory for "
 PACKAGE_SOURCES = tuple(
     f"neumann_factory/{module}.py"
-    for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "agents", "feedback",
-                   "feedback_hosts")
+    for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "agents", "observer")
 )
 HELPER_SOURCES = ("neumann-factory", *PACKAGE_SOURCES)
 DEFINITIONS = ["AGENTS.md", "workflows/change.md"] + ["roles/" + role + ".md" for role in RUN_ROLES]

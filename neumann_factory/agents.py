@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import uuid
 
-from .common import FEEDBACK_CHAT_ENV, Refused, require, sign_locks
+from .common import Refused, require, sign_locks
 
 RUNTIMES = {"codex": "Codex", "claude-code": "Claude Code"}
 _IDENTITY_ENV = ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
@@ -73,30 +73,25 @@ class Turn:
         self.options = []
         self.env = _agent_environment(selection)
 
-    def run(self, prompt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, *, on_session=None,
-            starting=nullcontext, pass_fds=()):
+    def run(self, prompt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, *, starting=nullcontext, pass_fds=()):
         """Send the prompt, wait for the turn and return its exit status.
 
-        `starting` is held only while the process starts. `on_session` receives
-        the session ID once the CLI reports it, and takes the place of `stdout`.
-        Raises NotStarted if the process did not start. An OSError means that
-        it started and the exchange with it broke.
+        `starting` is held only while the process starts. Raises NotStarted if the
+        process did not start. An OSError means that it started and the exchange
+        with it broke.
         """
         try:
             if self._claude:
                 self._require_subscription()
             with starting():
                 process = subprocess.Popen(self._command(), cwd=self._cwd, env=self.env, stdin=subprocess.PIPE,
-                                           stdout=subprocess.PIPE if on_session else stdout, stderr=stderr,
-                                           pass_fds=pass_fds, preexec_fn=sign_locks(pass_fds))
+                                           stdout=stdout, stderr=stderr, pass_fds=pass_fds,
+                                           preexec_fn=sign_locks(pass_fds))
         except (OSError, ValueError, Refused, subprocess.SubprocessError) as error:
             raise NotStarted(str(error), getattr(error, "remedy", None)) from error
         with process:
             try:
-                if on_session:
-                    self._follow(process, prompt, on_session)
-                else:
-                    process.communicate(prompt)
+                process.communicate(prompt)
             except KeyboardInterrupt:
                 process.kill()
                 process.wait()
@@ -118,24 +113,6 @@ class Turn:
         require(isinstance(account, dict) and account.get("loggedIn") is True and account.get("authMethod") == "claude.ai"
                 and account.get("apiProvider") == "firstParty",
                 "Claude Code is not signed in to a Claude subscription.", "Sign in from Terminal.")
-
-    def _follow(self, process, prompt, on_session):
-        try:
-            process.stdin.write(prompt)
-            process.stdin.close()
-        except BrokenPipeError:
-            pass
-        reported = None
-        for _, event in _json_objects(process.stdout):
-            if event.get("type") == "thread.started":
-                session = event.get("thread_id")
-            elif event.get("type") == "system" and event.get("subtype") == "init":
-                session = event.get("session_id")
-            else:
-                continue
-            if isinstance(session, str) and session and reported is None:
-                reported = session
-                on_session(session)
 
 
 def read_turn(selection, session_id, resumed, exit_status, stdout, stderr):
@@ -164,37 +141,24 @@ def read_activity(stdout, session_id):
 
 def ask(selection, prompt, timeout):
     """Return the final answer to one question. The agent keeps no session and sees no project."""
-    command = [_binary(selection), *launch_args(selection)]
     codex = selection["runtime"] == "codex"
     if codex:
-        command[1:1] = ["exec", "--json", "--ephemeral", "--skip-git-repo-check"]
-        command.append("-")
+        command = ["codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check", *launch_args(selection), "-"]
     else:
-        command += ["-p", "--output-format", "json", "--no-session-persistence"]
+        command = ["claude", *launch_args(selection), "-p", "--output-format", "json", "--no-session-persistence"]
     with tempfile.TemporaryDirectory(prefix="neumann-question-") as working:
-        result = subprocess.run(command, input=prompt.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        result = subprocess.run(command, input=prompt.encode(), capture_output=True,
                                 cwd=working, env=_agent_environment(selection), timeout=timeout)
-    require(result.returncode == 0, "The agent did not complete its answer.")
+    said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
+    require(result.returncode == 0, f"The agent ended with exit status {result.returncode}. {said[-500:]}".strip())
     if codex:
         answers = [event["item"]["text"] for _, event in _json_objects(result.stdout.splitlines())
                    if event.get("type") == "item.completed" and event.get("item", {}).get("type") == "agent_message"]
         require(answers, "The agent returned no final message.")
         return answers[-1]
     returned = json.loads(result.stdout)
-    require(not returned.get("is_error"), "The agent reported a failure.")
+    require(not returned.get("is_error"), f"The agent reported a failure. {returned.get('result') or ''}".strip())
     return returned["result"]
-
-
-def open_chat(selection, cwd, instructions, *, hooks=None, env=None):
-    """Open an interactive chat in this terminal and return its exit status."""
-    command = [_binary(selection), *launch_args(selection)]
-    if selection["runtime"] == "codex":
-        command += ["-c", "hooks=" + _toml(hooks)] if hooks else []
-        command += ["-c", "developer_instructions=" + json.dumps(instructions)]
-    else:
-        command += ["--settings", json.dumps({"hooks": hooks})] if hooks else []
-        command += ["--append-system-prompt", instructions]
-    return subprocess.run(command, cwd=cwd, env={**_agent_environment(selection), **(env or {})}).returncode
 
 
 def current_chat():
@@ -214,21 +178,10 @@ def launch_args(selection):
     return ["--model", model, "--effort", effort]
 
 
-def detached_environment():
-    """Return this environment without the identity of the current chat."""
-    return {key: value for key, value in os.environ.items() if key not in (*_IDENTITY_ENV, FEEDBACK_CHAT_ENV)}
-
-
 def _agent_environment(selection):
-    env = detached_environment()
-    if selection["runtime"] == "claude-code":
-        for key in _OTHER_CLAUDE_ACCOUNTS:
-            env.pop(key, None)
-    return env
-
-
-def _binary(selection):
-    return "codex" if selection["runtime"] == "codex" else "claude"
+    """Return this environment without the identity of the current chat or another Claude account."""
+    removed = _IDENTITY_ENV + (_OTHER_CLAUDE_ACCOUNTS if selection["runtime"] == "claude-code" else ())
+    return {key: value for key, value in os.environ.items() if key not in removed}
 
 
 def _environment_uuid(key):
@@ -238,14 +191,6 @@ def _environment_uuid(key):
     except ValueError:
         return None
     return normalized if normalized == raw.lower() else None
-
-
-def _toml(value):
-    if isinstance(value, dict):
-        return "{" + ", ".join(f"{key} = {_toml(item)}" for key, item in value.items()) + "}"
-    if isinstance(value, list):
-        return "[" + ", ".join(map(_toml, value)) + "]"
-    return json.dumps(value)
 
 
 def _json_objects(lines):

@@ -56,6 +56,7 @@ Revisit each item when its trigger applies.
 | Scheduler, parallel builders, worktree management | Serial execution is a measured bottleneck and integration ownership is clear. |
 | Database or remote run storage | Real transactional concurrency, cross-machine access or substantial queries are needed. |
 | Full runtime hooks and transcript ingestion | Useful diagnoses repeatedly lack specific available evidence. |
+| Observer reviews of conversations | Reviews of finished runs have led to changes the user wanted. |
 | Continuous observer or automatic actions | Advisory findings are demonstrably accurate and allowed actions can be bounded. |
 | Observer calibration / false positives / framing comparisons | The advisory observer is useful enough to consider broader authority. One demonstration is not calibration. |
 | Automatic prompt/playbook optimisation | Recurring failure classes and representative independent evaluations exist. |

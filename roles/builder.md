@@ -32,7 +32,3 @@ Coordinator. Cover what you changed, the checks you actually ran with their
 outcomes, the requirements you worked from and anything unresolved. Factory
 registers this file as a claim. The Coordinator captures verification evidence
 during integration.
-
-When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),
-continue the user's ordinary request within this role's authority. A separate
-Coordinator owns any approved Factory delivery.

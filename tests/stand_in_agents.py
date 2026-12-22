@@ -20,8 +20,7 @@ time.sleep(float((here / "delay").read_text()))
 sys.exit(int((here / "status").read_text()))
 """
 # Everything a child agent must not inherit from the chat that starts it.
-INHERITED = {"CODEX_THREAD_ID": CHAT, "CODEX_SESSION_ID": CHAT, "CLAUDE_CODE_SESSION_ID": CHAT,
-             "NEUMANN_FACTORY_FEEDBACK_CHAT": "{}"}
+INHERITED = {"CODEX_THREAD_ID": CHAT, "CODEX_SESSION_ID": CHAT, "CLAUDE_CODE_SESSION_ID": CHAT}
 OTHER_ACCOUNTS = dict.fromkeys((
     "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"), "set")

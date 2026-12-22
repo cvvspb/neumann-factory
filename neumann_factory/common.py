@@ -16,7 +16,6 @@ import time
 import uuid
 
 FACTORY_ROOT = Path(__file__).resolve().parents[1]
-FEEDBACK_CHAT_ENV = "NEUMANN_FACTORY_FEEDBACK_CHAT"
 WORKER_RUN_ENV = "NEUMANN_FACTORY_WORKER_RUN"
 TERMINAL = {"complete", "cancelled"}
 

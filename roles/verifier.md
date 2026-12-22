@@ -113,7 +113,3 @@ Write a single JSON object at the assigned `report.json` path with `verdict`
 boolean `blocking`) and `findings`. The Factory already records which candidate,
 inputs and check results this review covers. Use the final chat response for a
 short status.
-
-When an interactive hook offers [Observer feedback](../workflows/change.md#act-on-observer-feedback),
-continue the user's ordinary request within this role's authority. A separate
-Coordinator owns any approved Factory delivery.

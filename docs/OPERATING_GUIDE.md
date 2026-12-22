@@ -605,13 +605,9 @@ worktrees and archive differences. After resolving the blocker, retry with
 use the copy of `attempt.json` under
 `~/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN/artifacts/`.
 
-For an approved Observer handoff, add `--feedback-handoff TOKEN` to the
-`land` command. After the checked fast-forward and before cleanup, the tool
-records the integrated commit against the handoff. For a project with feedback
-enabled it also records ordinary Factory landings. The attempted recording and
-any diagnostic stay with the archived landing evidence in
-`feedback-outcome.json`. Feedback availability is independent of landing checks
-and cleanup.
+With [the Observer](#review-finished-runs-with-the-observer) on, `land` then
+waits up to five minutes for a review of each run that landed, and prints it. A
+review that fails changes nothing about the landing or its cleanup.
 
 #### Manual and spec-only landing
 
@@ -1063,8 +1059,8 @@ Runtime permissions govern tool and file access, including the report path.
 For Claude Code, confirm that the user's consent covers the actual batch,
 recipient, material and rechecks before sending anything. Ordinary Claude Code
 startup requires subscription sign-in and uses `--permission-prompts none`.
-Every Claude Code session the Factory opens, including feedback chats, Observer
-reviews and approved handoffs, uses that subscription. The Factory removes
+Every Claude Code session the Factory opens, including an Observer review, uses
+that subscription. The Factory removes
 `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
 `CLAUDE_CODE_OAUTH_TOKEN` and the Bedrock, Vertex and Foundry switches from the
 session's environment.
@@ -1290,79 +1286,45 @@ this helper is not a security boundary against malicious commands or state edits
 Ignored records are not backed up by Git. Copy a stopped run directory to your
 chosen backup location when retention matters; review it for sensitive output.
 
-## Use project-local Observer feedback
+## Review finished runs with the Observer
 
-Use a Factory checkout containing the feedback CLI. The project can be any
-local Git repository, including one without a Factory attachment.
+The Observer looks for problems in the Factory itself. When a run lands or is
+cancelled, a fresh session reads what happened and can add to the project's list
+of issues. It is off until you turn it on for a project:
+
 ```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" feedback enable
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" feedback chat explorer
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" feedback inspect
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" feedback show OBS-12
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" feedback disable
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" observer on
 ```
 
-Start a new terminal session with feedback chat ROLE for any Factory role.
-It reads the selected revision's role instructions and resolves runtime, model
-and effort. Pass --overrides FILE for caller overrides. If Codex asks you to
-trust the hooks, review them with /hooks and reopen the session after trusting
-them. The project keeps its existing Factory pin.
+This sends each finished run's agreement, timeline, failed check output and
+reports to the provider in the project's [Observer settings](#choose-role-settings-before-launch).
+The setting covers every linked worktree of the repository. `observer off` stops
+reviews and keeps the issues.
 
-Codex shows a notice at prompt submission. Claude Code shows it after the
-ordinary response, in the same turn, once the native transcript confirms a
-typed human prompt. The notice leaves the original request in place. Start a decision
-with the exact command and ID, such as “Go OBS-12. Which customers were in the
-export?” The Designer can answer the question in the same exchange. The notice
-uses the Factory's own Verifier settings. With Claude Code selected, it says
-that go also approves sending the Factory change’s specs, relevant source,
-diff and check evidence to Anthropic via Claude Code for review and necessary
-rechecks. The handoff includes that approval and project-neutral Factory scope.
-The customer question and its evidence stay in the original project.
+`tools/land.py land` and `cancel` wait for the review, at most five minutes, and
+print it. `cancel` prints it on standard error, after its own result. A review
+that fails is reported and changes nothing else. There is no automatic retry.
+Repeat it from the saved brief. The new review replaces the earlier one:
 
-Defer and dismiss leave delivery unsent. Use `--inspect-only` to keep proposals
-ready for explicit retrieval. Use `feedback inspect ID` for status, evidence
-references and follow-up, then `feedback show ID` to display the exact scope
-including the current review disclosure. Reply in an eligible chat. A changed
-review supersedes the old suggestion ID and needs a go on the revised notice.
-If launch is confirmed unavailable, `feedback handoff ID` gives the manual
-opening and settings, or the revised notice if the review has changed.
-Native startup and an owning Coordinator receipt are separate states.
-Reconcile an uncertain attempt before any manual transfer.
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" observer review "$RUN"
+```
 
-The inbox lives in neumann-factory/.agent/runs/feedback/ under the project's Git
-common directory. It stores event metadata, native turn references, findings
-and decisions. Linked worktrees share it. Separate clones have separate inboxes.
-The runtime keeps its transcripts. A review sends bounded selected exchanges to
-the configured Observer model in a fresh session. The runtime controls tools,
-permissions and sandbox policy. Expired selected evidence or host format changes
-can limit findings. Feedback opt-in is independent of
-tracing. Disable stops new collection and notices. Past records remain available.
-The separate Factory handoff receipt carries approved project-neutral scope.
+A manual landing gets no review.
 
-Ten distinct interactions, a graceful session end or a recorded delivery outcome
-can trigger a review. The Coordinator records an explicit stall with
-`feedback outcome stall`. A normal cancel can contribute its saved cancellation.
-[Automated landing](#automated-delivery) records enabled Factory landings and
-approved handoffs before cleanup. For a manual landing, use
-`feedback outcome landing --run RUN_ID` while the run is available. Add
-`--commit COMMIT` if the landed commit differs from the run's candidate. An
-approved Factory handoff also passes `--handoff HANDOFF`. The command saves the
-commit and whether local `main` contains it. It checks nothing else. A suggestion
-counts as landed once its commit is on `main`. After cleanup the inbox retains
-the outcome. Follow-up uses the Factory revision actually in use, and can
-conclude improvement, recurrence or insufficient evidence.
+Read the open issues, or one with every run and decision:
 
-### Verified terminal boundaries
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" observer issues
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" observer issues OBS-1
+```
 
-Disposable interactive probes with Codex CLI 0.179.0-alpha.5.1 and Claude Code
-2.1.332 showed a harmless user-visible systemMessage. Codex displayed the
-message during submit. Claude Code displayed it at Stop, after the response.
-Both original prompts continued through loopback model fixtures, with the
-notices absent from model requests. The next submit could read the previous
-prompt and adjacent reply in the native transcript. Graceful exits produced
-session-end hooks. For Claude Code, a confirmed decision can also settle on
-session end if the Stop hook was missed. The review disclosure, revised
-notice IDs, mixed replies and separate local landing are exercised with
-disposable projects and hook fixtures. Desktop, Work Mode
-and remote role registration and presentation are unverified. Existing
-proposals remain inspectable locally.
+Tell any agent what you decide, such as “go on OBS-1” or “OBS-2 is not worth it”.
+It [records your words](../workflows/change.md#act-on-observer-issues). An
+approved issue keeps the suggestion you approved. A dismissed one still collects
+runs but is not raised again. A fixed one opens again if the problem returns in a
+run whose Factory contains the fix.
+
+The list, briefs and answers are plain files in
+`neumann-factory/.agent/observer/` under the project's Git common directory, so
+they outlive a feature worktree. Separate clones have separate lists.

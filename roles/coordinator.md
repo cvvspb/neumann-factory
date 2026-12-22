@@ -209,13 +209,11 @@ clean owned worktrees and delete the dedicated local feature branch only at
 the verified tip and when unused. Report incomplete cleanup separately from
 the landing result.
 
-## Observer feedback handoffs
+## Observer issues
 
-Claim the handoff before starting work. The project-neutral opening gives the
-exact approved scope and review decision. Record the change in Factory OpenSpec,
-retain the decision in the local assignment and use the ordinary
-verification and landing procedure in a dedicated worktree. Record the checked
-landing and evidence before cleanup. Pass the handoff token with
-`tools/land.py land --feedback-handoff TOKEN` so the supervisor records it
-before automatic cleanup. Return changed scope and required approval to the user.
-[Observer feedback workflow](../workflows/change.md#act-on-observer-feedback)
+In a project with the Observer on, `land` and `cancel` wait up to five minutes
+for a review of the run and print it, so allow for that in your command's time
+limit. Tell the user about each new, recurring or reopened issue in one or two
+lines: its ID, what happened and the suggestion. Say nothing when there are none.
+Do not argue with an issue or start work on it.
+[Act on Observer issues](../workflows/change.md#act-on-observer-issues)

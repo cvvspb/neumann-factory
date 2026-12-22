@@ -192,28 +192,25 @@ Coordinator, say so and give the user the same brief to open by hand. Correct a
 landed change through a new change, and a running one with an
 [amendment](../docs/OPERATING_GUIDE.md#amend-the-agreement).
 
-### Act on Observer feedback
+### Act on Observer issues
 
-A Factory role in an [enabled project](../docs/OPERATING_GUIDE.md#use-project-local-observer-feedback)
-can show one suggestion alongside the ordinary turn. After two Explorer
-walkthroughs in which the user asks where to start reading, Designer may show
-OBS-12 in a linked worktree. It proposes a verified entry-point link in Explorer
-walkthroughs and keeps file creation on request. The target is local Factory main.
-When the Factory selects a Claude Code Verifier, the notice discloses review
-and necessary rechecks by Anthropic using this Factory change's specs, relevant
-source, diff and check evidence. The originating project's Verifier selection
-has no bearing on that notice. The same scope is displayed by `feedback show`.
+In a project that [turned the Observer on](../docs/OPERATING_GUIDE.md#review-finished-runs-with-the-observer),
+each run that lands or is cancelled gets one review. It can add to the project's
+list of Factory issues. For example, OBS-1 says that the unit check ran out of
+time in three runs and suggests splitting it.
 
-“Go OBS-12. Which customers were in the export?” approves the displayed Factory
-scope and disclosed review. Designer answers the export question in the
-original chat. A fresh Coordinator receives the project-neutral scope and
-its specific approval, then records the agreement in Factory OpenSpec before
-starting delivery. The customer question, consumer conversation and Observer
-evidence stay in the originating project. That project keeps its Factory
-selection. A later review checks the link once the project uses a revision
-containing the fix.
+Only the user approves or dismisses an issue, in any chat and in their own words.
+Record the decision with those words:
 
-“Defer OBS-12” keeps the suggestion available by ID. “Dismiss OBS-12” closes
-equivalent suggestions. A changed review supersedes the old notice with a
-new ID and requires a fresh go. An uncertain launch stays associated with the
-original handoff.
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" observer decide OBS-1 approved --words "Go on OBS-1"
+```
+
+An approved issue becomes an ordinary change to Neumann Factory, with its own
+agreement, verification and landing. Name the issue in the agreement and leave
+out details of the project where it was seen. After it lands, its Coordinator
+records the fix on the list that holds the issue. A later run shows if it held.
+
+```sh
+python3 "$FACTORY/neumann-factory" --project "$PROJECT" observer decide OBS-1 fixed --commit "$COMMIT"
+```

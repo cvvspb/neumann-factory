@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 from uuid import UUID
@@ -75,18 +74,6 @@ class TurnTests(AgentCase):
                 turn.run(b"")
                 self.assertIn("--extra", self.cli.call()["argv"])
                 self.assertEqual(self.cli.call()["env"]["TRACE"], "on")
-
-    def test_the_session_is_reported_once_while_the_turn_is_still_running(self):
-        openings = ((CODEX, {"type": "thread.started", "thread_id": SESSION}),
-                    (CLAUDE, {"type": "system", "subtype": "init", "session_id": SESSION}))
-        for selection, opening in openings:
-            with self.subTest(runtime=selection["runtime"]):
-                self.cli.answer("not JSON\n" + lines({"type": "other"}, opening, opening), delay=0.5)
-                reported = []
-                status = agents.Turn(selection, self.project).run(
-                    b"Take over", on_session=lambda session: reported.append((session, time.monotonic())))
-                self.assertEqual((status, [session for session, _ in reported]), (0, [SESSION]))
-                self.assertGreater(time.monotonic() - reported[0][1], 0.3)
 
     def test_a_turn_that_cannot_start_says_so(self):
         started = []
@@ -250,27 +237,7 @@ class AskTests(AgentCase):
             agents.ask(CODEX, "", timeout=0.5)
 
 
-class ChatTests(AgentCase):
-    def test_a_chat_opens_with_its_role_instructions_and_hooks(self):
-        hooks = {"Stop": [{"hooks": [{"type": "command", "command": "factory hook", "timeout": 3}]}]}
-        toml = 'hooks={Stop = [{hooks = [{type = "command", command = "factory hook", timeout = 3}]}]}'
-        cases = (
-            (CODEX, ["codex", *CODEX_SETTINGS], ["-c", toml], ["-c", 'developer_instructions="Be \\"kind\\""']),
-            (CLAUDE, ["claude", *CLAUDE_SETTINGS], ["--settings", json.dumps({"hooks": hooks})],
-             ["--append-system-prompt", 'Be "kind"']),
-        )
-        for selection, argv, with_hooks, instructions in cases:
-            with self.subTest(runtime=selection["runtime"]):
-                self.cli.answer(status=4)
-                self.assertEqual(agents.open_chat(selection, self.project, 'Be "kind"', hooks=hooks,
-                                                  env={"MARKER": "chat"}), 4)
-                call = self.cli.call()
-                self.assertEqual((call["argv"], call["cwd"]), (argv + with_hooks + instructions, str(self.project)))
-                self.assertEqual(call["env"]["MARKER"], "chat")
-                self.assert_isolated(selection)
-                agents.open_chat(selection, self.project, 'Be "kind"')
-                self.assertEqual(self.cli.call()["argv"], argv + instructions)
-
+class ChatTests(unittest.TestCase):
     def test_the_current_chat_is_known_only_when_one_cli_claims_it(self):
         cases = (
             ({}, (None, None, None)),
@@ -285,7 +252,6 @@ class ChatTests(AgentCase):
                 for key in INHERITED.keys() - identity.keys():
                     os.environ.pop(key, None)
                 self.assertEqual(agents.current_chat(), agents.Chat(*expected))
-                self.assertFalse(INHERITED.keys() & agents.detached_environment().keys())
 
 
 if __name__ == "__main__":

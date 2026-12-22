@@ -26,6 +26,7 @@ if __name__ == "__main__":
     import neumann_factory
     sys.path.remove(HERE)
 
+from neumann_factory import observer
 from neumann_factory.common import FACTORY_ROOT, Refused, checkout, explain
 from neumann_factory.project import initialize
 from neumann_factory.role import REPORT_ROLES, ROLE_DEFAULTS, ROLE_FIELDS, RUN_ROLES
@@ -42,26 +43,18 @@ def add_dispatch_arguments(parser):
         parser.add_argument("--" + field, help=f"Use this {field} for this dispatch instead of the run's saved choice.")
 
 
-def add_feedback_arguments(subparsers):
-    parser = subparsers.add_parser("feedback", help="Use the local opt-in Observer feedback loop.")
-    sub = parser.add_subparsers(dest="feedback_command", required=True)
-    for name in ("enable", "disable", "hook", "review"):
-        sub.add_parser(name)
-    chat_parser = sub.add_parser("chat")
-    chat_parser.add_argument("role", choices=sorted(ROLE_DEFAULTS))
-    chat_parser.add_argument("--overrides", type=Path)
-    chat_parser.add_argument("--inspect-only", action="store_true")
-    sub.add_parser("inspect").add_argument("id", nargs="?")
-    for name in ("show", "handoff", "deliver", "claim"):
-        sub.add_parser(name).add_argument("id")
-    request = sub.add_parser("request")
-    request.add_argument("id")
-    request.add_argument("--message", required=True)
-    out = sub.add_parser("outcome")
-    out.add_argument("kind", choices=("landing", "cancellation", "stall"))
-    out.add_argument("--run")
-    out.add_argument("--handoff")
-    out.add_argument("--commit", help="Commit to report (default: the run's candidate).")
+def add_observer_arguments(subparsers):
+    parser = subparsers.add_parser("observer", allow_abbrev=False, help="Review finished runs and keep the list of Factory issues.")
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("on", help="Review each run that lands or is cancelled. This sends its records to the Observer's provider.")
+    sub.add_parser("off", help="Stop reviewing runs. The issues stay.")
+    sub.add_parser("issues", help="List the open issues, or show one in full.").add_argument("issue", nargs="?", metavar="ID")
+    sub.add_parser("review", help="Repeat the review of a run from its saved brief.").add_argument("run", metavar="RUN")
+    decide = sub.add_parser("decide", allow_abbrev=False, help="Record what the user decided, or the landed fix.")
+    decide.add_argument("issue", metavar="ID")
+    decide.add_argument("decision", choices=observer.DECISIONS)
+    decide.add_argument("--words", metavar="TEXT", help="Quote the user approving or dismissing the issue.")
+    decide.add_argument("--commit", help="The commit on local Factory main that fixed the issue.")
 
 
 def parser():
@@ -93,8 +86,8 @@ def parser():
     cancel.add_argument("reason", nargs="?", metavar="REASON", help="Optional explanation for ending the run.")
     resume = sub.add_parser("resume", allow_abbrev=False, help="Inspect the active run and regenerate its handoff.")
     resume.add_argument("--takeover", action="store_true", help="Record ownership of the active run.")
-    add_feedback_arguments(sub)
     sub.add_parser("complete", allow_abbrev=False, help="Validate the current checks and verdict and close the run.")
+    add_observer_arguments(sub)
     return p
 
 
@@ -120,14 +113,6 @@ def execute_record_command(args, root):
                 result = run.amend(amendment=args.amendment, approval=args.approval)
             elif args.command == "cancel":
                 result = run.cancel(reason=args.reason)
-                # Feedback is optional and cannot undo a saved cancellation.
-                from neumann_factory import feedback_hosts
-
-                try:
-                    if feedback_hosts.record_outcome(root, run, "cancellation"):
-                        feedback_hosts.spawn(root, "review")
-                except feedback_hosts.FAILURES:
-                    result["feedback_outcome"] = "unavailable"
             elif args.command == "complete":
                 result = run.complete_if_verified()
             else:
@@ -135,26 +120,41 @@ def execute_record_command(args, root):
         return {**result, **receipt}
 
 
+def execute_observer_command(args, root):
+    if args.action in ("on", "off"):
+        return observer.switch(root, args.action == "on")
+    if args.action == "review":
+        return observer.review(root, args.run)
+    if args.action == "decide":
+        return observer.decide(root, args.issue, args.decision, args.words, args.commit)
+    return observer.issues(root, args.issue)
+
+
+def review_cancelled(root, run_id):
+    """Have the Observer review a cancelled run. A problem is only shown, because the cancellation is saved."""
+    try:
+        if observer.prepare(Run.read(root, run_id), "cancelled"):
+            print(observer.review(root, run_id), file=sys.stderr)
+    except (Exception, KeyboardInterrupt) as error:
+        print("No Observer review: " + (explain(error) or type(error).__name__), file=sys.stderr)
+
+
 def main():
     cli = parser()
     args = cli.parse_args()
     try:
-        if args.command == "feedback":
-            from neumann_factory import feedback_hosts
-
-            os.umask(0o077)
-            if args.feedback_command == "hook":
-                return feedback_hosts.hook_cli()
-            result = feedback_hosts.execute(checkout(args.project), args)
-            if result.keys() != {"exit_code"}:
-                print(json.dumps(result, indent=2))
-            return result.get("exit_code", 0)
+        if args.command == "observer":
+            print(execute_observer_command(args, checkout(args.project)))
+            return 0
         if args.command == "dispatch":
             os.umask(0o077)
             # Dispatch emits its own capture summary, including on interrupted workers.
             return dispatch_session(checkout(args.project), args)
-        result = execute_record_command(args, checkout(args.project))
-        print(json.dumps(result, indent=2))
+        root = checkout(args.project)
+        result = execute_record_command(args, root)
+        print(json.dumps(result, indent=2), flush=True)
+        if args.command == "cancel":
+            review_cancelled(root, result["run_id"])
         return result.get("exit_code", 0)
     except (Refused, OSError, ValueError, KeyError, TypeError, IndexError) as error:
         print("Refused: " + explain(error), file=sys.stderr)

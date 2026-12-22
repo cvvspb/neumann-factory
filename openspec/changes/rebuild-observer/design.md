@@ -7,10 +7,10 @@ issue file. Callers know four functions.
 | --- | --- |
 | `prepare(run, outcome, commit)` | Save the brief of a finished run. Returns its ID, or nothing when the Observer is off. |
 | `review(root, run_id)` | Ask the Observer about a saved brief and update the issues. Returns what to print. |
-| `issues(root, issue_id=None)` | Read the open issues, or one issue in full. |
-| `decide(root, issue_id, decision, words, commit=None)` | Record the user's decision. |
+| `issues(root, issue_id=None)` | Describe the issues that are not closed, or one issue in full. |
+| `decide(root, issue_id, decision, words, commit)` | Record the user's decision, or the commit that fixed the issue. |
 
-`observer on` and `observer off` keep the existing local Git setting.
+`observer on` and `observer off` keep the existing local Git setting. `switch` sets it.
 
 # Where it runs
 
@@ -120,3 +120,21 @@ repository's live one. Two things decide whether to switch it on: the list has a
 user would act on, and ordinary runs add nothing. Archived runs in the earlier
 flat format are converted by a throwaway script, because no Factory code reads
 that format.
+
+## Result
+
+The finished module reviewed saved runs on 22 December 2026 with the shipped
+Observer settings. Every answer could be read, in 10 to 30 seconds.
+
+A first pass over 17 runs raised useful issues, but also one about a limit that
+had cost two ordinary runs nothing. The role now asks for a cost that the records
+show. After that change:
+
+- Ten ordinary runs, picked by their records before the pass, added nothing.
+- Eight runs with known trouble gave four issues: unit check timeouts without
+  timings in three runs, a Verifier that could not write its report, the
+  incomplete review diff in two runs and a helper mismatch that failed a review.
+
+The last two are problems that the user had already approved fixing, found again
+from the records alone. Both conditions hold, so the Observer stays on in this
+repository.

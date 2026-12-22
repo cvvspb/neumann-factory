@@ -27,6 +27,7 @@ class EvidenceSummary:
     unfinished: tuple       # checks without a recorded end, and if they still run
     outstanding: tuple      # required check IDs that cannot support completion
     current_checks: dict    # current result of each required check, or that it is missing
+    unsuccessful: tuple     # every check run that failed, did not finish or could not count, with its output files
     review_context: dict    # what a review of the current candidate covers
     review_report: str | None
     last_review_path: str | None
@@ -237,6 +238,10 @@ class Evidence:
                               "pid": self._process_group(item), "running": self._still_runs(item)} for item in self._checks if item["outcome"] == "running"),
             outstanding=tuple(self._outstanding(progress)),
             current_checks={name: self._describe_result(latest.get(name)) for name in progress.required_check_ids},
+            unsuccessful=tuple(
+                {**{key: item.get(key) for key in ("id", "check_id", "outcome", "timeout_seconds")},
+                 "output_paths": item.get("output_paths", []), "problem": item.get("error") or item.get("ineligible_reason")}
+                for item in self._checks if item["outcome"] != "passed" or item.get("ineligible_reason")),
             review_context=self._review_context(progress),
             review_report=self._review["report"],
             last_review_path=reviews[-1]["path"] if reviews else None,

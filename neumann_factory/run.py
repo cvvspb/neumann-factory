@@ -396,6 +396,17 @@ class Run:
     def updated_at(self):
         return self._state["updated_at"]
 
+    @property
+    def timeline(self):
+        """Return what happened in the run, in order, with the time and the reason."""
+        return tuple({key: entry[key] for key in ("at", "event", "reason")} for entry in self._state["history"])
+
+    @property
+    def repairs(self):
+        approvals = self._reported(REPAIR_APPROVAL)
+        return {"used": self._state["run_repairs"], "allowed": REPAIR_ALLOWANCE * (1 + len(approvals)),
+                "approvals": approvals}
+
     def read_agreement(self):
         """Return the text of the original assignment and each amendment after checking their hashes."""
         return [_read_saved_assignment(self.directory, item).decode() for item in self.progress.agreement]
@@ -604,13 +615,8 @@ class Run:
             return f"Started new assignment {current['id']} in building."
         return f"Started repair attempt {current['attempt']} for assignment {current['id']} in building."
 
-    def _repairs(self):
-        approvals = self._reported(REPAIR_APPROVAL)
-        return {"used": self._state["run_repairs"], "allowed": REPAIR_ALLOWANCE * (1 + len(approvals)),
-                "approvals": approvals}
-
     def _repair_limit_problem(self):
-        repairs = self._repairs()
+        repairs = self.repairs
         if repairs["used"] >= repairs["allowed"]:
             return f"The run has used all {repairs['allowed']} repairs. Only the user can allow more."
         return None
@@ -656,7 +662,7 @@ class Run:
                 "unfinished_check_ids": [item["id"] for item in captured.unfinished],
                 "unfinished_checks": list(captured.unfinished),
                 "outstanding_checks": list(captured.outstanding), "required_checks": captured.current_checks,
-                "repairs": self._repairs(),
+                "repairs": self.repairs,
                 "constraints": self._constraints(problems, captured),
                 "handoff": str(run / "handoff.md")}
 

@@ -197,21 +197,26 @@ def source_locks(project):
         yield descriptors
 
 
+def load_factory():
+    """Load the package beside this script and nothing else from the checkout."""
+    # Avoid cached bytecode, as the Factory helper does.
+    sys.dont_write_bytecode = True
+    sys.pycache_prefix = os.devnull
+    sys.path.insert(0, str(FACTORY))
+    try:
+        import neumann_factory
+    finally:
+        sys.path.remove(str(FACTORY))
+
+
 def judge_runs(project, ids):
     """Open the runs with the Factory's own modules, which decide whether the first is complete.
 
     The runs can be pinned to another Factory revision. The saved evidence is
-    judged by the rules beside this script. Only preparation loads the Factory.
-    Later steps compare the hashes it recorded, so they still work once main
-    contains newer Factory sources.
+    judged by the rules beside this script. Landing and cleanup compare the hashes
+    recorded here, so they still work once main contains newer Factory sources.
     """
-    # Avoid cached bytecode, as the Factory helper does.
-    sys.dont_write_bytecode = True
-    sys.pycache_prefix = os.devnull
-    # Load the package beside this script and nothing else from the checkout.
-    sys.path.insert(0, str(FACTORY))
-    import neumann_factory
-    sys.path.remove(str(FACTORY))
+    load_factory()
     from neumann_factory import common, run as factory_run
 
     try:
@@ -556,42 +561,37 @@ def land(path, attempt, args):
             receipt["after"] = target(attempt, expected=False)
             save(path.parent / "update.json", receipt)
             require(receipt["after"]["head"] == candidate["head"], "Unexpected target after fast-forward.")
-        # Keep the source available until the installed helper can inspect the checked landing.
-        record_feedback(path, attempt, args.feedback_handoff)
+        # Cleanup removes the run records that the Observer's briefs are made from.
+        return with_observer(prepare_reviews, attempt) or []
 
 
-def record_feedback(path, attempt, handoff):
-    primary, project = (Path(attempt[key]) for key in ("primary", "project"))
-    diagnostic = path.with_name("feedback-outcome.json")
-    run_id = attempt["runs"][0]
+def with_observer(step, *args):
+    """Run one step of the Observer's reviews. The landing is done, so a problem is only shown."""
     try:
-        if not handoff:
-            setting = subprocess.run(["git", "-C", str(project), "config", "--local", "--get-all",
-                                      "neumannFactory.observerFeedback"], env=GIT_ENV, capture_output=True)
-            require(setting.returncode in {0, 1} and not setting.stderr, "Cannot read Observer feedback opt-in.")
-            if setting.stdout != b"true\n":
-                return
-        argv = [sys.executable, str(safe(primary, "neumann-factory")), "--project", str(project),
-                "feedback", "outcome", "landing", "--run", run_id, "--commit", attempt["candidate"]["head"]]
-        if handoff:
-            argv += ["--handoff", handoff]
-        result = subprocess.run(argv, cwd=project, env=CHECK_ENV, capture_output=True, text=True, timeout=15)
-        report = {"status": "unavailable", "exit_code": result.returncode,
-                  "stdout": result.stdout, "stderr": result.stderr}
-        if result.returncode == 0:
-            outcome = json.loads(result.stdout)
-            require(outcome["outcome"] == "landing" and outcome["commit"] == attempt["candidate"]["head"],
-                    "Observer feedback confirmed a different outcome.")
-            report["status"] = "recorded"
-    except (OSError, Refused, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        report = {"status": "unavailable", "error": str(error)}
+        load_factory()
+        return step(*args)
+    except Exception as error:
+        print(f"No Observer review: {error or type(error).__name__}", file=sys.stderr)
+
+
+def prepare_reviews(attempt):
+    """Save a brief of each run that this landing completes, oldest first. Return the IDs."""
+    from neumann_factory import observer, run as factory_run
+
+    runs = [factory_run.Run.read(Path(attempt["project"]), run_id) for run_id in sorted(attempt["runs"])]
+    briefs = [observer.prepare(run, "landed", attempt["candidate"]["head"])
+              for run in runs if run.progress.phase == "complete"]
+    return [run_id for run_id in briefs if run_id]
+
+
+def show_review(attempt, run_id):
+    from neumann_factory import observer
+
+    print(f"Waiting for the Observer's review of run {run_id}.", flush=True)
     try:
-        save(diagnostic, {**report, "handoff": handoff, "landing": attempt["candidate"]["head"]})
-    except OSError as error:
-        print(f"Observer feedback diagnostic unavailable: {error}", file=sys.stderr)
-    if report["status"] != "recorded":
-        print("Observer feedback outcome unavailable. Inspect feedback-outcome.json in the landing artifacts.",
-              file=sys.stderr)
+        print(observer.review(Path(attempt["primary"]), run_id), flush=True)
+    except KeyboardInterrupt:
+        raise Refused("The wait was interrupted.") from None
 
 
 def inventory(directory):
@@ -736,7 +736,6 @@ def main():
     resume = commands.add_parser("finish-prepare", help="finish preparation after local setup or rebase resolution")
     update = commands.add_parser("land", help="run every required check, fast-forward, archive and clean up")
     update.add_argument("--candidate", required=True, metavar="COMMIT", help="full ID of the prepared candidate you checked")
-    update.add_argument("--feedback-handoff", metavar="TOKEN", help="record the approved Observer handoff before cleanup")
     recovery = commands.add_parser("cleanup", help="retry evidence archive and cleanup after landing")
     for command in (resume, update, recovery):
         command.add_argument("attempt", type=Path)
@@ -757,12 +756,16 @@ def main():
         if args.action == "finish-prepare":
             finish_prepare(path, attempt)
         else:
-            if args.action == "land":
-                land(path, attempt, args)
+            briefs = land(path, attempt, args) if args.action == "land" else []
+            problem = None
             try:
                 cleanup(path, attempt)
             except (Refused, OSError, ValueError, KeyError, TypeError, IndexError) as error:
-                raise Refused(f"Cleanup incomplete. Check the landing receipt before retrying cleanup. {error}") from error
+                problem = error
+            for run_id in briefs:
+                with_observer(show_review, attempt, run_id)
+            if problem:
+                raise Refused(f"Cleanup incomplete. Check the landing receipt before retrying cleanup. {problem}") from problem
 
 
 if __name__ == "__main__":
