@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import fcntl
 import json
 from pathlib import Path
+import re
 import sys
 import uuid
 
@@ -33,7 +34,9 @@ SECTIONS = {"run", "evidence", "sessions"}
 REPAIR_APPROVAL = "repairs-approved"
 AMENDMENT = "agreement-amended"
 CONFIGURATION = "configuration-changed"
+UNREPORTED = "unreported-changes"
 FACTORY_VERSION = "factory-version"
+INTEGRATED = "Integrated candidate {} and entered verifying."     # a later integration reads the commit from this
 BUILDER_ACTIVE = "Another Builder is active in this checkout."
 
 
@@ -504,8 +507,9 @@ class Run:
                                   f" {latest['return_problem']}")
             if inputs.fingerprint != state["accepted_input_fingerprint"]:
                 activities += self._adopt_inputs(inputs, candidate["commit"])
+            self._note_unreported_changes(candidate["commit"])
             state.update(candidate=candidate, phase="verifying")
-            activities.insert(0, f"Integrated candidate {candidate['commit']} and entered verifying.")
+            activities.insert(0, INTEGRATED.format(candidate["commit"]))
         if withdrawn:
             activities.append("Withdrew results with altered or missing output: " + ", ".join(withdrawn) + ".")
         outstanding = self.captured.outstanding
@@ -544,6 +548,19 @@ class Run:
         state.update(config=inputs.config, inputs=[*save_snapshot(self.directory, inputs.entries), *framework],
                      accepted_input_fingerprint=inputs.fingerprint)
         return ["Snapshotted the committed changes to project guides and configuration."]
+
+    def _note_unreported_changes(self, commit):
+        """Keep on record that no Builder report covers what changed since the previous integration, or the start."""
+        history = self._state["history"]
+        base, since = self.facts.starting_commit, ""
+        previous = next((entry for entry in reversed(history) if entry["event"] == "integrate"), None)
+        if previous:
+            integrated = re.match(INTEGRATED.format("([0-9a-f]+)"), previous["reason"])
+            require_record(integrated, self.directory, "history: missing integrated commit")
+            base, since = integrated[1], previous["at"]
+        if commit != base and not self.evidence.has_builder_report(since):
+            history.append({"at": now(), "event": UNREPORTED,
+                            "reason": f"No Builder report covers the changes from {base} to {commit}."})
 
     def amend(self, *, amendment, approval):
         """Add to the agreement in the user's words. The original stays as it is and the work is judged again."""
@@ -657,7 +674,7 @@ class Run:
                 "starting_commit": state["starting_commit"], "checkout": candidate,
                 "candidate": state["candidate"], "mismatches": problems,
                 "amendments": self._amendments(), "configuration_changes": list(self.progress.configuration_changes),
-                "factory_versions": self.factory_versions,
+                "unreported_changes": self._reported(UNREPORTED), "factory_versions": self.factory_versions,
                 "framework_revision": state["framework_revision"], "role_settings": state["role_settings"],
                 "unfinished_check_ids": [item["id"] for item in captured.unfinished],
                 "unfinished_checks": list(captured.unfinished),
@@ -810,7 +827,8 @@ class Run:
                 *(["Factory versions used: " + ", ".join(status["factory_versions"])]
                   if len(status["factory_versions"]) > 1 else []),
                 "Required checks: " + ", ".join(self.progress.required_check_ids),
-                *("Configuration changed: " + change for change in status["configuration_changes"]), "",
+                *("Configuration changed: " + change for change in status["configuration_changes"]),
+                *status["unreported_changes"], "",
                 "## Current assignment", "", assignment_text,
                 *([f"Apply this brief within the original agreement at {original['path']}.", ""]
                   if assignment["id"] != original["id"] else []),

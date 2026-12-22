@@ -192,6 +192,10 @@ class Evidence:
             self._review.update(pending=None, report=identity)
         return ReturnOutcome(report_id=identity)
 
+    def has_builder_report(self, since) -> bool:
+        """Say whether a Builder report was registered after the time `since`. An empty time covers the whole run."""
+        return any(item["kind"] == "builder" and item["at"] > since for item in self._reports)
+
     def altered_outputs(self) -> list[str]:
         """Name every altered output among the current results, passed or not."""
         return [problem for check in self._current_checks().values() for problem in self._output_problems(check)]

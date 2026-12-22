@@ -101,7 +101,7 @@ existing conversation.
 
 > Stay in this role. Group related decisions and show me one line per ready
 > batch. Wait for my “go” on each recap, then ask a background Coordinator to
-> implement, verify and land that batch on local `main`. Only interrupt for
+> get that batch built, verified and landed on local `main`. Only interrupt for
 > decisions. Show the full picture when I ask.
 
 For example, imagine a project that still has a `roles --run` option.
@@ -171,7 +171,7 @@ base commit, bounded outcome, accepted project revision, primary change and
 exact additional binding paths, plus delivery guidance and any spec landing
 revision. If using caller overrides, include the absolute path to the
 original overrides file for `start ASSIGNMENT --overrides FILE`. The Designer stops editing
-and the Coordinator takes over edits and delivery in that worktree. You can close the design chat.
+and the Coordinator takes over delivery in that worktree. You can close the design chat.
 [Designer role and handoff message](../roles/designer.md)
 
 If you already have a self-contained accepted assignment or an actionable
@@ -187,7 +187,8 @@ Each role has a runtime, concrete model ID and explicit reasoning effort.
 The selected Factory revision supplies the shipped settings. The current
 defaults are Codex `gpt-6.2-sol` at `high` for Explorer, Architect, Designer,
 Coordinator, Builder and Observer, and Claude Code
-`claude-opus-5-5` at `high` for Verifier.
+`claude-opus-5-5` at `high` for Verifier. If you choose one runtime or model for
+every role, each role still gets its own session.
 
 Explorer and Architect each have independent settings. For example, pass
 `--overrides "$OVERRIDES"` to the [Architect lookup](#review-modules-and-interfaces)
@@ -572,18 +573,20 @@ python3 tools/land.py prepare --project "$PROJECT" --feature-branch "$FEATURE_BR
 Preparation records the target tip, rebases in a detached worktree and commits
 the OpenSpec sync and archive there. It lists the commits on local `main` that
 the Verifier did not see. Keep the printed `attempt.json` path as `ATTEMPT` and
-the full candidate commit as `CANDIDATE`. If the rebase conflicts,
-inspect the capture, resolve within scope in the detached worktree and finish
-the rebase. Resume from the clean result with
-`python3 tools/land.py finish-prepare "$ATTEMPT"`.
+the full candidate commit as `CANDIDATE`. If the rebase conflicts, inspect the
+capture. The Coordinator can finish the rebase in the detached worktree when
+[keeping both sides unchanged](../roles/coordinator.md#leave-project-changes-to-the-builder)
+resolves it. Resume from the clean result with
+`python3 tools/land.py finish-prepare "$ATTEMPT"`. Any other conflict goes to a
+Builder in another run.
 
 Check the exact candidate even after a clean rebase. Compare the verified
 feature diff, the listed changes on `main` and the combined diff. Look for
 interactions and lost behaviour, and test plausible failures where useful.
-Resolve in-scope issues and ask the user to decide if accepted behaviours
-conflict. If a resolution changes the verified result, capture fresh feature
-checks and a fresh verdict in another run before landing. A moved target alone
-needs no extra Verifier. Then name the commit you checked:
+Hand in-scope issues to a Builder in another run and ask the user to decide if
+accepted behaviours conflict. If a resolution changes the verified result,
+capture fresh feature checks and a fresh verdict in another run before landing.
+A moved target alone needs no extra Verifier. Then name the commit you checked:
 
 ```sh
 python3 tools/land.py land "$ATTEMPT" --candidate "$CANDIDATE"
@@ -652,15 +655,16 @@ worktree for delivery.
    )
    ```
 
-   The Coordinator owns delivery conflicts and resolves them within both
-   accepted scopes. If resolution would change either feature's accepted
-   behaviour, leave the target untouched, retain the worktree and ask the
-   user to decide. If a resolution changes the verified feature result within
+   The Coordinator gets delivery conflicts resolved within both accepted
+   scopes, by a Builder in another run unless the
+   [rebase exception](../roles/coordinator.md#leave-project-changes-to-the-builder)
+   applies. Finish the rebase in the detached worktree. If resolution would
+   change either feature's accepted behaviour, leave the target untouched,
+   retain the worktree and ask the user to decide. If a resolution changes the verified feature result within
    scope, capture new feature checks and a fresh verdict before landing. Use
    a linked bounded run if the original run is already complete and retain
    both records. The Designer reports a conflict that would change the
-   accepted spec versions as a blocker. Resolve rebase conflicts in the
-   detached worktree. After a successful rebase, record the worktree path,
+   accepted spec versions as a blocker. After a successful rebase, record the worktree path,
    `BASE_COMMIT`, `FEATURE_COMMIT`, `EXPECTED_TIP`, the full `CANDIDATE`
    commit ID and the required project checks.
 
@@ -897,14 +901,20 @@ Keep `RUN` to locate saved evidence. The commands are `init`,
 sole active run. The helper refuses ambiguous selection or incomplete records.
 
 Open the handoff and run `dispatch` in the feature worktree to launch the
-Builder. During building, run development diagnostics directly. Review and
+Builder, who makes
+[every change to the project](../roles/coordinator.md#leave-project-changes-to-the-builder).
+During building, run development diagnostics directly. Review and
 commit authorised changes, then use `integrate` to pin the reviewed commit and
 capture every configured check. It adopts committed changes to the project's
 guides and configuration, runs the checks as they are now defined and shows each
 configuration change to the Verifier and at completion. Any Builder must have
-stopped. A failed handoff stays visible when its work is
-integrated. The Coordinator can also integrate reviewed work it produced
-directly.
+stopped. A failed handoff stays visible when its work is integrated.
+
+If no Builder report was registered since the previous integration, or since the
+start, `integrate` still goes ahead and notes the two commits. `integrate`,
+`resume`, the handoff and `complete` show the note for the rest of the run, under
+`unreported_changes` in the results. The Factory cannot tell who typed a change.
+If a Builder reported before that integration, edits by others are not listed.
 
 Each configured check writes under `checks/check-<execution-id>/`. Its record
 includes the command, before and after checkout, inputs, attempt, output paths
@@ -916,7 +926,8 @@ previous review approval.
 Use `dispatch` for the Verifier. It can start while a check fails and sees the
 current results. Use `complete` once every check has passed and the review of
 those results is a pass. Its result shows the Verifier's requested and observed
-model, any amendments and any configuration changes. Completion checks the registered report
+model, any amendments, configuration changes and changes without a Builder
+report. Completion checks the registered report
 at its original path together with its recorded hash and evidence.
 
 ## Pause, resume and repair
@@ -1003,8 +1014,8 @@ taking over or submitting a refused request leaves the count unchanged.
 A moved candidate, a missing guide or check directory and altered check output
 stop integration, a Verifier review and completion. `repair` and Builder
 dispatch go ahead and list them under `known_problems`. An altered agreement or
-a changed project identity stops both. Restore unavailable guides and
-directories before reintegrating. A missing or unsafe directory cannot redirect
+a changed project identity stops both. Have the Builder restore unavailable guides
+and directories before reintegrating. A missing or unsafe directory cannot redirect
 a check to the project root.
 
 The attempt started by the tenth repair can still be integrated, verified and

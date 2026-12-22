@@ -117,7 +117,7 @@ Delivery guidance: <checklist or other agreed guidance, if applicable>. Spec lan
 Coordinator launch: <selected runtime, concrete model ID and effort>. At start, use <current defaults or --overrides with the absolute path to the original caller file>.
 Start from roles/coordinator.md in the Factory. Follow the target instructions and pinned workflow.
 Check the selected files against the accepted revision, cite them in the original assignment and start the bounded run in this worktree.
-Take over edits here and own delivery, integration and cleanup with the user.
+Own delivery, integration and cleanup here with the user, and leave project changes to the Builder.
 ```
 
 For an ordinary handoff, when the user explicitly requests implementation in
@@ -128,7 +128,7 @@ If the host needs manual chat creation or model selection, give the user the
 opening and the settings to select before starting a chat in that worktree.
 Stop editing at handoff.
 The user can close the Designer chat and continue with the Coordinator, who owns
-implementation, delivery dispatch, run state, integration and cleanup.
+delivery dispatch, run state, integration and cleanup.
 
 When the user decides on an Observer issue, follow
 [the shared workflow](../workflows/change.md#act-on-observer-issues).

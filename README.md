@@ -135,7 +135,7 @@ Designer or Architect, or use it during an existing conversation.
 
 > Stay in this role. Group related decisions and show me one line per ready
 > batch. Wait for my “go” on each recap, then ask a background Coordinator to
-> implement, verify and land that batch on local `main`. Only interrupt for
+> get that batch built, verified and landed on local `main`. Only interrupt for
 > decisions. Show the full picture when I ask.
 
 When the batch uses Claude Code for verification, the recap also says what

@@ -247,8 +247,9 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
 
 
 def prompt(args, checks, launch=None):
+    task = "Have a Builder implement it" if args.factory else "Implement it"
     shared = (
-        "The accepted delivery brief is below. Implement it in the current target checkout. "
+        f"The accepted delivery brief is below. {task} in the current target checkout. "
         "Use the supplied target without looking up the benchmark or its solution. "
         "The attempt ends when you return, or at the host deadline. "
         f"The supplied public target check is available via python3 {checks.client}. "
@@ -271,7 +272,7 @@ def prompt(args, checks, launch=None):
             "The driver opened this Coordinator with the resolved launch settings. "
             f"Pass --overrides {json.dumps(str(launch[1]))} to start. "
             "Use the pinned helper's dispatch for workers and collect its invocation outcomes. "
-            "Review and commit the implementation, integrate to capture the configured check and "
+            "Review and commit the Builder's implementation, integrate to capture the configured check and "
             "dispatch the Verifier against that evidence. Complete only with an eligible report. "
             "Preserve execution records under .agent/runs.\n\n"
         )

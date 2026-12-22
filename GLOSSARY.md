@@ -23,7 +23,7 @@ The commit of the **Target project** that identifies the agreed versions of the 
 _Avoid_: starting commit, candidate commit when referring to the agreement.
 
 **Design handoff**:
-The **Designer**’s transfer of the existing feature worktree to a fresh **Coordinator**, who takes over edits and starts the **Run** there. The brief identifies the absolute worktree path, feature and target branches, base commit, bounded outcome, **Accepted project revision**, primary change and exact additional binding paths. It includes any delivery guidance and spec landing revision.
+The **Designer**’s transfer of the existing feature worktree to a fresh **Coordinator**, who takes over delivery and starts the **Run** there. The brief identifies the absolute worktree path, feature and target branches, base commit, bounded outcome, **Accepted project revision**, primary change and exact additional binding paths. It includes any delivery guidance and spec landing revision.
 
 **Batch**:
 Related decisions that form one independently testable outcome that can land on its own. In **Background delivery**, a one-line recap identifies the ready batch and local target. The user's explicit “go” for that recap authorises one handoff through local landing.
@@ -43,11 +43,11 @@ The read-only **Role** that reviews modules and interfaces and advises whether a
 The optional **Role** that helps the user resolve an open design question. When a change is needed, the **Designer** drafts it in a dedicated feature worktree and records the user's acceptance on that branch before handoff.
 
 **Coordinator**:
-The **Role** accountable to the user for a **Run**. It gives the **Builder** an **Assignment**, integrates the result and owns the record of what happened and what comes next. When delivery uses a feature worktree, the **Coordinator** owns its delivery integration and cleanup.
+The **Role** accountable to the user for a **Run**. It gives the **Builder** an **Assignment**, reviews and integrates the result and owns the record of what happened and what comes next. It does not edit the project's files, apart from [one case while landing](roles/coordinator.md#leave-project-changes-to-the-builder). When delivery uses a feature worktree, the **Coordinator** owns its delivery integration and cleanup.
 _Avoid_: scheduler.
 
 **Builder**:
-The **Role** responsible for implementing one **Assignment** and reporting the changes, checks and unresolved issues to the **Coordinator**.
+The **Role** that makes every change to the project's files in a **Run**, including repairs. It implements one **Assignment** at a time, reporting the changes, checks and unresolved issues to the **Coordinator**.
 
 **Verifier**:
 The **Role** that assesses the **Candidate** in a fresh session against the **Accepted change** and **Captured checks**. It forms its assessment without inheriting the **Builder**’s conversation.

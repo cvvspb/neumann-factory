@@ -25,7 +25,7 @@ feature and target branches, base commit, bounded outcome, accepted project
 revision, primary change and exact additional binding paths. Include delivery
 guidance and any spec landing revision. Use the host's peer chat in that worktree
 when the user asks for it, or provide the same opening for manual transfer. The
-Designer stops editing at handoff and the Coordinator takes over in the same
+Designer stops editing at handoff and the Coordinator takes over delivery in the same
 worktree. An actionable accepted spec can go straight to the Coordinator.
 
 On direct entry, dispatch and fresh-session resume, start with the selected
@@ -82,17 +82,19 @@ mandatory, block the dependent step and continue independent work.
    any mismatches. The next delivery command records a worker that ended
    without its launcher recording it.
 4. Follow [the Coordinator role](../roles/coordinator.md) for delivery decisions.
-   Review and commit authorised work. During building, run independent
-   diagnostics directly and update implementation and ordinary guides as
-   needed. `resume` shows the observed checkout separately from the pin.
+   The Builder makes
+   [every project change](../roles/coordinator.md#leave-project-changes-to-the-builder),
+   and the Coordinator reviews and commits it. During building, run independent
+   diagnostics directly. `resume` shows the observed checkout separately from the pin.
    Restore an altered agreement. When the user changes the agreement, use
    `amend FILE --approval TEXT` with their words. The original stays as it is
    and earlier checks and reviews stop counting.
 5. After any Builder has stopped, use
    `integrate` to pin the clean reviewed commit and capture every configured
    check. It adopts committed changes to guides and configuration and shows each
-   configuration change. Reviewed direct Coordinator work and work with a failed
-   Builder handoff can both be integrated. When safety and the pin allow,
+   configuration change. Reviewed work with a failed Builder handoff can be
+   integrated. `unreported_changes` lists changes that no Builder report covers.
+   When safety and the pin allow,
    repeat `integrate` to capture only the failed, missing or altered results. The
    Factory records an interrupted check itself and refuses while it still runs.
    Dispatch a Verifier for the pinned candidate. The first review
@@ -103,11 +105,11 @@ mandatory, block the dependent step and continue independent work.
    If a Verifier diagnostic reaches a concrete blocker, the Coordinator handles
    the access, environment or project decision it needs. When the prerequisite
    is available, request a new review on the current candidate and evidence.
-   The Verifier resumes or rechecks the diagnostic and owns the verdict. Commit
-   any change to configured checks and integrate it after a `repair`.
+   The Verifier resumes or rechecks the diagnostic and owns the verdict. If
+   configured checks must change, use `repair` and have the Builder change them.
 6. Use `repair` to release the pin and start another attempt. This also lets
    the Coordinator recover from checkout drift. It and Builder dispatch go
-   ahead and list the known problems. Restore unavailable ordinary
+   ahead and list the known problems. Have the Builder restore unavailable ordinary
    guides and configured check directories before integrating. Use
    `repair FILE` to start a revised brief within the
    agreement at attempt one. Each successful command uses one of the run's
@@ -122,8 +124,9 @@ mandatory, block the dependent step and continue independent work.
    Integrate the reviewed repair and obtain a new verdict, including for
    the attempt started by the tenth repair.
 7. Use `complete` to validate the candidate, inputs, required check results,
-   their output hashes and the Verifier verdict. Tell the user of the amendments
-   and configuration changes it lists and which model verified the work. Use `cancel` after accounting
+   their output hashes and the Verifier verdict. Tell the user of the amendments,
+   configuration changes and changes without a Builder report it lists and which
+   model verified the work. Use `cancel` after accounting
    for surviving workers if delivery must end. History is automatic. An optional
    explanation on `cancel [REASON]` stays in local history, and goes to the
    Observer in a project that turned it on. Link replacement runs to the
@@ -133,8 +136,9 @@ mandatory, block the dependent step and continue independent work.
    based on the shared target tip and checks exactly that candidate, even after a
    clean rebase. Look at the verified feature, what changed on the target since
    and the combined diff, and try plausible failures where useful.
-   Resolve within scope or ask the user to decide if accepted behaviours
-   conflict. Capture fresh feature checks and obtain a fresh verdict when
+   Hand in-scope problems to a Builder in another run, apart from the
+   [rebase exception](../roles/coordinator.md#leave-project-changes-to-the-builder),
+   or ask the user to decide if accepted behaviours conflict. Capture fresh feature checks and obtain a fresh verdict when
    resolution changes the verified feature result. Reuse the existing verdict
    when the verified feature result survives integration.
    On Neumann Factory's local `main`, use `tools/land.py` for full delivery.
@@ -174,8 +178,8 @@ report. These rules hold:
   before it sends more material or uses another recipient.
 - **One owner per delivery.** Open one fresh Coordinator for each batch with the
   settings from `roles coordinator`, a self-contained brief and the user's go.
-  Only it changes the worktree and the run, through verification, landing and
-  cleanup. If a launch is uncertain, find out what started before you try again.
+  Only it changes the run and dispatches work in the worktree, through
+  verification, landing and cleanup. If a launch is uncertain, find out what started before you try again.
 - **Stop on hold.** Pass a hold or a correction to the Coordinator at once. It
   pauses, checks for holds right before landing and reports what stopped. Look
   at the target before you say that a landing stopped. Paused work waits for the

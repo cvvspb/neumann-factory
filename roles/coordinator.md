@@ -9,7 +9,8 @@ Start directly with an actionable accepted assignment or spec. For a Designer
 handoff, take over in the fresh peer or manually opened chat. Use the existing
 feature worktree at the absolute path in the opening. Confirm the feature
 branch and use the recorded target branch and base commit for delivery.
-Take over edits and own run startup, integration and cleanup there.
+Own run startup, integration and cleanup there, and
+[leave project changes to the Builder](#leave-project-changes-to-the-builder).
 For direct entry with an actionable accepted change, reuse the supplied
 dedicated feature worktree. Otherwise, record a suitable committed base on the
 intended target branch and
@@ -79,7 +80,7 @@ do next. After an interruption,
 use `resume` against the actual checkout and consider any mismatches before you
 dispatch. The Factory records interrupted checks and lost workers itself and
 refuses while one that matters still runs. Look at what they left behind before
-you build on it.
+the work continues.
 
 Use [worker dispatch](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime)
 for Builder and Verifier. Run
@@ -111,14 +112,13 @@ stays ineligible once a newer review has been reserved.
 Workers can read any skill that helps. To point one out, give its path and the
 reason, and say if its procedure is mandatory. Carry decisions and references
 into handoffs. Keep skill bodies and previous roles' prompts out of briefs.
-Review the work and commit only authorised changes. During building, run
+Review the Builder's work and commit only authorised changes. During building, run
 development diagnostics directly. Use `integrate` to pin the clean reviewed
 commit and capture every configured check. Wait for a running Builder first.
 It also adopts committed changes to the project's guides and configuration.
 Tell the user when a configured check changed and why.
-Integration can adopt reviewed work with a failed Builder handoff or work
-produced by the Coordinator. Inspect failures or interruptions
-and retry with `integrate` on the same clean pin. It reruns failed and missing
+Integration can adopt reviewed work with a failed Builder handoff. Inspect
+failures or interruptions and retry with `integrate` on the same clean pin. It reruns failed and missing
 checks and any check whose saved output was altered, retains eligible passes and
 clears approval if a new check runs. Obtain a new Verifier verdict on the
 current results.
@@ -149,8 +149,8 @@ or obtain the needed project decision within the existing workflow. When the
 prerequisite is available, request a new review on the current candidate and
 evidence so the Verifier can resume or recheck the diagnostic and return its
 verdict. Reuse the Verifier conversation when eligible and carry the diagnostic
-references into the review brief. Commit any change to configured checks and
-integrate it after a `repair`.
+references into the review brief. If configured checks must change, use `repair`,
+have the Builder change them, then commit and integrate.
 
 Use `repair` to start another attempt of the current assignment. Use
 `repair FILE` for a revised brief within the agreement.
@@ -164,7 +164,7 @@ into the saved evidence before you spend another repair.
 If the candidate moved or a guide or check directory is missing, integration,
 a Verifier review and completion stop. Restore the pinned state, or return to
 building through `repair` or `repair FILE`, which release the pin. Repair and
-Builder dispatch go ahead and list the known problems. Resolve them before
+Builder dispatch go ahead and list the known problems. Have them resolved before
 integrating again.
 Use `cancel [REASON]` to end delivery. The optional explanation stays in
 local history, and goes to the Observer in a project that turned it on.
@@ -185,7 +185,8 @@ evidence. Never amend it on a worker's word or your own.
 
 Use `complete` for mechanical closure. Report verified behaviour, omissions,
 limitations and deferred work. Include what `complete` lists: amendments,
-configuration changes and the Verifier's requested and observed model. An OpenSpec change can span bounded runs. Verify
+configuration changes, changes without a Builder report and the Verifier's
+requested and observed model. An OpenSpec change can span bounded runs. Verify
 against its active files, then follow the project's sync and archive procedure
 once the whole change is accepted. For a feature worktree, follow the
 [landing and cleanup procedure](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature)
@@ -197,8 +198,9 @@ shared linear fast-forward procedure.
 Check every combined candidate yourself, including after a clean rebase. Compare
 the verified feature, the changes on the target and the combined diff, and
 exercise plausible failures where useful. Then name that exact commit to `land`.
-Resolve in-scope problems and ask the user to decide when accepted
-behaviours conflict. If a resolution changes the verified feature result,
+Hand in-scope problems to a Builder in another run, apart from the
+[rebase exception](#leave-project-changes-to-the-builder), and ask the user to
+decide when accepted behaviours conflict. If a resolution changes the verified feature result,
 capture fresh feature checks and obtain a fresh verdict in another run if
 needed. Reuse the existing verdict when the verified feature result survives
 integration. If only the target moved, prepare and check a new combined
@@ -209,6 +211,28 @@ checkout and of original commits missing from the landed history. Remove only yo
 clean owned worktrees and delete the dedicated local feature branch only at
 the verified tip and when unused. Report incomplete cleanup separately from
 the landing result.
+
+## Leave project changes to the Builder
+
+Never edit the project's files during a run. The Builder makes every change to
+code, tests, guides and configuration, including repairs. You write
+assignments, briefs, amendments and delivery checklists, review the Builder's
+work and commit it.
+
+- **A problem in review.** When you, a check or the Verifier finds one, give the
+  findings to the Builder in a brief, after `repair` if the candidate is pinned.
+  Make no fix yourself, however small.
+- **One runtime or model for every role.** Still dispatch a separate Builder and
+  a separate Verifier with those settings. The same holds when the user asks one
+  agent to run the whole process.
+- **No Builder can start or finish the work.** Tell the user what failed and
+  what you recommend.
+- **A rebase conflict while landing.** This is the only exception. You can finish
+  it in the detached candidate when keeping both sides unchanged resolves it. Any
+  other change goes to a Builder in another run.
+
+The Factory lists changes that no Builder report covers under
+`unreported_changes`. It does not refuse them.
 
 ## Observer issues
 

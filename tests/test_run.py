@@ -349,6 +349,66 @@ class RunLifecycleTests(FactoryCase):
         self.assertEqual(self.state()["reports"], [])
         self.assertEqual(result["run"]["phase"], "building")
 
+    def commit_change(self, text):
+        """Commit a change to the project and return its commit and the one before it."""
+        before = git(self.root, "rev-parse", "HEAD")
+        (self.root / "code.py").write_text(f"print({text!r})\n")
+        commit(self.root)
+        return before, git(self.root, "rev-parse", "HEAD")
+
+    def build(self, expected=0, **env):
+        self.fixture_executable("codex")
+        self.dispatch("--role", "builder", expected=expected, env=self.worker_env(**env))
+
+    @staticmethod
+    def unreported(before, after):
+        return f"No Builder report covers the changes from {before} to {after}."
+
+    def test_changes_without_a_builder_report_stay_on_record_and_do_not_stop_delivery(self):
+        self.create_run()
+        self.assertEqual(self.call("resume")["unreported_changes"], [])
+        facts = [self.unreported(*self.commit_change("first"))]
+        self.assertEqual(self.call("integrate")["unreported_changes"], facts)
+        self.assertEqual(self.call("integrate")["unreported_changes"], facts)
+        # Each later change is compared with the commit integrated before the pin was released.
+        for release in (("repair",), ("amend", str(self.assignment), "--approval", "Yes.")):
+            self.assertEqual(self.call(*release)["unreported_changes"], facts)
+            facts.append(self.unreported(*self.commit_change(release[0])))
+            self.assertEqual(self.call("integrate")["unreported_changes"], facts)
+        self.call("repair")
+        self.build()
+        self.commit_change("built")
+        self.assertEqual(self.call("integrate")["unreported_changes"], facts)
+        resumed = self.call("resume")
+        self.assertEqual(resumed["unreported_changes"], facts)
+        self.assertLessEqual(set(facts), set(Path(resumed["handoff"]).read_text().splitlines()))
+        self.report()
+        completed = self.call("complete")
+        self.assertEqual((completed["phase"], completed["unreported_changes"]), ("complete", facts))
+
+    def test_a_builder_report_covers_changes_only_until_the_next_integration(self):
+        self.create_run()
+        self.build()
+        self.commit_change("built")
+        self.assertEqual(self.call("integrate")["unreported_changes"], [])
+        self.call("repair")
+        self.assertEqual(self.call("integrate")["unreported_changes"], [])  # The same commit has no changes.
+        self.call("repair")
+        change = self.commit_change("unreported")
+        self.assertEqual(self.call("integrate")["unreported_changes"], [self.unreported(*change)])
+
+    def test_only_a_registered_builder_report_covers_changes(self):
+        for env, covered in (({"FACTORY_FIXTURE_MISSING": "1"}, False), ({"FACTORY_HOLD_LOCK": "1"}, True)):
+            with self.subTest(env=env):
+                self.create_run()
+                self.build(expected=2, **env)
+                if covered:
+                    self.release_checkout_lock()    # Integration registers the report that the launcher could not.
+                change = self.commit_change(str(env))
+                self.assertEqual(self.call("integrate")["unreported_changes"],
+                                 [] if covered else [self.unreported(*change)])
+                self.call("cancel")
+
     def test_a_run_with_a_finished_observer_turn_can_continue_and_complete(self):
         self.create_run()
         state = self.state()
