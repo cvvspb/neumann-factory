@@ -158,7 +158,10 @@ def read_candidate(root):
     head = git(root, "rev-parse", "--verify", "HEAD").stdout.decode().strip()
     status = git(root, "status", "--porcelain=v1", "--untracked-files=all",
                  "--ignore-submodules=none").stdout.decode(errors="replace")
-    dirty = hashlib.sha256(git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--").stdout)
+    dirty = hashlib.sha256()
+    if not status:
+        return {"commit": head, "status": status, "dirty_fingerprint": dirty.hexdigest()}
+    dirty.update(git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--").stdout)
     for raw in git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split(b"\0"):
         if raw:
             path = root / os.fsdecode(raw)
@@ -198,19 +201,29 @@ def select_framework_revision(framework, config):
     return revision
 
 
+def _read_factory_files(framework, revision, paths):
+    """Return the committed bytes of each Factory path in one Git batch, or None where it has no file."""
+    request = "".join(f"{revision}:{path}\n" for path in paths).encode()
+    stream = BytesIO(git(framework, "cat-file", "--batch", stdin=request).stdout)
+    files = {}
+    for path in paths:
+        header = stream.readline().split()
+        files[path] = None
+        if len(header) == 3 and header[1] != b"missing":
+            data = stream.read(int(header[2]))
+            require(stream.read(1) == b"\n", f"Incomplete Factory source at {revision}: {path}")
+            files[path] = data if header[1] == b"blob" else None
+    return files
+
+
 def read_pinned_helper(framework, revision, *, definitions=False):
-    """Read the fixed Factory paths in one Git batch for each checkout observation."""
+    """Read the Factory at a commit, which must match the code that is running."""
     require(re.fullmatch(r"[0-9a-f]{40,64}", revision), "framework_ref is not a full commit ID.", "Pin it using init.")
     git(framework, "rev-parse", "--verify", revision + "^{commit}")
     paths = (*HELPER_SOURCES, *DEFINITIONS) if definitions else HELPER_SOURCES
-    request = "".join(f"{revision}:{path}\n" for path in paths).encode()
-    stream = BytesIO(git(framework, "cat-file", "--batch", stdin=request).stdout)
-    sources = {}
-    for path in paths:
-        header = stream.readline().split()
-        require(len(header) == 3 and header[1] == b"blob", f"Missing Factory source at {revision}: {path}")
-        sources[path] = stream.read(int(header[2]))
-        require(stream.read(1) == b"\n", f"Incomplete Factory source at {revision}: {path}")
+    sources = _read_factory_files(framework, revision, paths)
+    for path, data in sources.items():
+        require(data is not None, f"Missing Factory source at {revision}: {path}")
     for path in HELPER_SOURCES:
         detail = "" if path == "neumann-factory" else f" ({path})"
         require(local(FACTORY_ROOT, path).read_bytes() == sources[path],
@@ -234,8 +247,8 @@ def _committed_files():
     except Refused:
         return None
     commit = resolve_commit(root, "HEAD")
-    return commit, {path: digest(_read_commit_file(root, path, commit, allow_missing=True) or b"")
-                    for path in HELPER_SOURCES}
+    return commit, {path: digest(data or b"")
+                    for path, data in _read_factory_files(root, commit, HELPER_SOURCES).items()}
 
 
 def running_revision(started_with, inputs):
