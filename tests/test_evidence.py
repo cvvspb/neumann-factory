@@ -43,7 +43,8 @@ class SavedEvidenceTests(unittest.TestCase):
 
     def test_only_a_current_pass_with_its_required_results_supports_completion(self):
         self.assertEqual(self.problems(), [])
-        context, other = self.review["review_context"], {"commit": "c" * 40, "status": "", "dirty_fingerprint": "0" * 64}
+        context = self.review["review_context"]
+        other = {"commit": "c" * 40, "status": "", "dirty_fingerprint": "0" * 64}
         for label, evidence, problem in (
             ("no report", {"review": {"pending": None, "report": None}}, "Missing current Verifier report."),
             ("review in progress", {"review": {"pending": REVIEW, "report": None}}, "awaiting reconciliation"),
@@ -62,7 +63,8 @@ class SavedEvidenceTests(unittest.TestCase):
                 self.assertIn(problem, found)
         capture = self.review["capture"][1]["path"]
         for path, problem in ((self.check["outputs"][0]["path"], "Check output hash mismatch"),
-                              (self.review["path"], "Verifier report hash mismatch"), (capture, "Worker capture was altered")):
+                              (self.review["path"], "Verifier report hash mismatch"),
+                              (capture, "Worker capture was altered")):
             with self.subTest(altered=path):
                 file = self.directory / path
                 original = file.read_bytes()
@@ -72,7 +74,8 @@ class SavedEvidenceTests(unittest.TestCase):
 
     def test_the_verdict_and_blocking_omissions_decide(self):
         omission = {"description": "No access to the device.", "blocking": True}
-        for fields, problem in (({"verdict": "fail"}, "Verifier is fail"), ({"verdict": "inconclusive"}, "Verifier is inconclusive"),
+        for fields, problem in (({"verdict": "fail"}, "Verifier is fail"),
+                                ({"verdict": "inconclusive"}, "Verifier is inconclusive"),
                                 ({"omissions": [omission]}, "acceptance-blocking omission"),
                                 ({"omissions": [omission | {"blocking": False}]}, None)):
             with self.subTest(fields=fields):
@@ -86,7 +89,8 @@ class SavedEvidenceTests(unittest.TestCase):
         running = self.check | {"outcome": "running", "eligible": False, "exit_status": None, "finished_at": None}
         pin = self.check["before"]
         damaged = [("status", running | {"outcome": value}) for value in (None, "unknown", "passed", "interrupted")]
-        damaged += [("status", self.check | fields) for fields in ({"eligible": "false"}, {"outcome": "failed", "exit_status": 1})]
+        damaged += [("status", self.check | fields)
+                    for fields in ({"eligible": "false"}, {"outcome": "failed", "exit_status": 1})]
         damaged += [("before observation", self.check | {"before": before}) for before in (
             None, [], *(pin | {field: value} for field, value in (
                 ("commit", "a" * 41), ("commit", "z" * 40), ("commit", None), ("status", []), ("status", None),
@@ -94,14 +98,16 @@ class SavedEvidenceTests(unittest.TestCase):
             *({key: value for key, value in pin.items() if key != field} for field in pin))]
         damaged.append(("before observation", {key: value for key, value in self.check.items() if key != "before"}))
         for kind, check in damaged:
-            with self.subTest(kind=kind, check=check), self.assertRaisesRegex(Refused, f"invalid saved {kind} for unit"):
+            with self.subTest(kind=kind, check=check), \
+                    self.assertRaisesRegex(Refused, f"invalid saved {kind} for unit"):
                 self.load(checks=[check])
         self.assertTrue(self.load(checks=[running]).evidence.summary(self.load().progress).unfinished)
 
     def test_the_summary_keeps_every_check_run_that_did_not_count(self):
         paths = {"output_paths": ["checks/unit/stdout"]}
         slow = self.check | paths | {"id": "slow", "outcome": "timeout", "exit_status": -9, "eligible": False,
-                                     "ineligible_reason": "The check outcome is timeout.", "invalidated_reason": "Repaired."}
+                                     "ineligible_reason": "The check outcome is timeout.",
+                                     "invalidated_reason": "Repaired."}
         gone = self.check | {"id": "gone", "outcome": "unavailable", "exit_status": None, "eligible": False,
                              "error": "No such command", "ineligible_reason": "The check outcome is unavailable."}
         dirty = self.check | paths | {"id": "dirty", "eligible": False, "ineligible_reason": "The checkout changed."}
@@ -483,7 +489,8 @@ class EvidenceTests(FactoryCase):
         self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_ignored_byproducts_leave_a_check_eligible(self):
-        self.change_command("from pathlib import Path; p=Path('__pycache__'); p.mkdir(exist_ok=True); (p/'result').write_text('ignored'); print('pass')")
+        self.change_command("from pathlib import Path; p = Path('__pycache__'); p.mkdir(exist_ok=True); "
+                            "(p / 'result').write_text('ignored')")
         self.start()
         self.assertTrue((self.root / "__pycache__/result").is_file())
         self.assertTrue(self.state()["checks"][-1]["eligible"])
@@ -567,8 +574,9 @@ class EvidenceTests(FactoryCase):
 
     def test_timeout_and_unavailable_command_never_pass(self):
         child = "import time; time.sleep(30)"
-        self.change_command(f"import subprocess, sys, time; print(subprocess.Popen([sys.executable, '-c', {child!r}]).pid, "
-                            "flush=True); time.sleep(30)", timeout=1)
+        self.change_command("import subprocess, sys, time; "
+                            f"print(subprocess.Popen([sys.executable, '-c', {child!r}]).pid, flush=True); time.sleep(30)",
+                            timeout=1)
         self.add_check("missing", [str(self.area / "missing-command")])
         self.create_run()
         checks = json.loads(self.call("integrate", expected=1).stdout)["checks"]
@@ -577,7 +585,7 @@ class EvidenceTests(FactoryCase):
         self.assertTrue(all(not check["eligible"] for check in checks))
         self.assertEqual(self.call("resume")["outstanding_checks"], ["missing", "unit"])
         unit = next(check for check in self.state()["checks"] if check["check_id"] == "unit")
-        self.assertTrue((self.directory / unit["output_paths"][0]).read_text().strip().isdigit())  # The child had started.
+        self.assertRegex((self.directory / unit["output_paths"][0]).read_text(), r"^\d+$")  # The child had started.
         self.assertEqual(self.group_members(self.process_group(unit)), [])
 
     def test_real_interruption_is_inspectable_and_deliberate_retry_preserves_pass(self):

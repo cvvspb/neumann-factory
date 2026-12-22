@@ -159,7 +159,8 @@ class FactoryCase(unittest.TestCase):
         mask = os.umask(0o022)
         try:
             with patch.object(sys, "argv", argv), patch.object(CLI, "FACTORY_ROOT", self.framework), \
-                    patch.dict(os.environ, env or {}, clear=env is not None), redirect_stdout(out), redirect_stderr(err):
+                    patch.dict(os.environ, env or {}, clear=env is not None), \
+                    redirect_stdout(out), redirect_stderr(err):
                 try:
                     status = CLI.main()
                 except SystemExit as stopped:

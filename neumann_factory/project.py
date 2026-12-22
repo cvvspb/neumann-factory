@@ -176,10 +176,10 @@ def resolve_commit(root, revision):
     return result.stdout.decode().strip()
 
 
-def _read_commit_file(root, path, revision, *, allow_missing=False):
+def _read_commit_file(root, path, revision):
     # Compare the original blob bytes, including line endings, at the exact path.
     entry = git(root, "--literal-pathspecs", "ls-tree", "-z", revision, "--", str(Path(path))).stdout
-    if not entry and allow_missing:
+    if not entry:
         return None
     require(entry.startswith((b"100644 blob ", b"100755 blob ")),
             "No regular file at revision " + revision + ": " + path)
@@ -312,7 +312,7 @@ def require_committed_input_changes(root, commit, entries, snapshot):
     before = {item["source"]: item["sha256"] for item in snapshot if item["role"] != "framework"}
     for _, path, data in sorted(entries):
         if digest(data) != before.get(path):
-            require(data == _read_commit_file(root, path, commit, allow_missing=True),
+            require(data == _read_commit_file(root, path, commit),
                     "Project input change must be committed in the candidate: " + path)
 
 

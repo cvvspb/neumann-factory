@@ -43,8 +43,8 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
     - Project attachment, standalone and project-referenced agreements, checkout changes during building and candidate pinning at integration.
     - Development check reuse, verification drift, stale or altered evidence, interruption, repair limits and completion. [Helper tests][helper]
   - **When and how** — Run `python3 tools/run_tests.py` for helper changes. Name one or more modules, such as `test_repair`, to run only those. Resume earlier runs with their pinned helper.
-  - **Approximate time** — About 3 minutes for the full Python suite on an 8-core Mac, or about a minute for any one module.
-  - **Test paths** — One module for each area in `tests/`, such as `tests/test_dispatch.py`, `tests/test_evidence.py` and `tests/test_repair.py`. Shared fixtures are in `tests/factory_case.py`.
+  - **Approximate time** — About a minute for the full Python suite on an 8-core Mac, or up to half a minute for any one module.
+  - **Test paths** — One module for each area in `tests/`, such as `tests/test_dispatch.py`, `tests/test_evidence.py` and `tests/test_repair.py`. Fixtures that several modules share are in `tests/factory_case.py`, `tests/landing_case.py`, `tests/run_records.py`, `tests/stand_in_agents.py` and `tests/commands.py`.
 
 - **Runtime integrations and tracing**
 
