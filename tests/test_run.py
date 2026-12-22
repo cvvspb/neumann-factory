@@ -120,6 +120,23 @@ class RunLifecycleTests(FactoryCase):
         for args in (("resume",), ("dispatch",)):
             self.assertIn("Execution files are already tracked", self.call(*args, expected=2).stderr)
 
+    def test_an_invalid_run_id_is_refused_until_the_run_has_finished(self):
+        self.create_run()
+        state = self.state() | {"run_id": "bad id"}
+        renamed = self.directory.rename(self.runs / "bad id")
+        record, handoff = renamed / "run.json", renamed / "handoff.md"
+        record.write_text(run_record(state))
+        before = record.read_bytes(), handoff.read_bytes()
+        for args in (("resume",), ("resume", "--takeover"), ("cancel",), self.start_args()):
+            with self.subTest(command=args[0]):
+                self.assertIn(f"{record}: IDs must be", self.call(*args, expected=2).stderr)
+                self.assertEqual((record.read_bytes(), handoff.read_bytes()), before)
+        record.write_text(run_record(state | {"phase": "cancelled"}))
+        before = record.read_bytes()
+        self.create_run()
+        self.assertEqual(self.call("resume")["run_id"], self.run_id)
+        self.assertEqual(record.read_bytes(), before)
+
     def test_a_finished_run_never_blocks_another_whatever_its_damage(self):
         self.create_run()
         self.call("cancel")

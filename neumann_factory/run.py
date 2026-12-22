@@ -111,6 +111,10 @@ def _validate_state(root, directory, state):
     def valid(condition, field):
         require_record(condition, directory, field)
 
+    try:
+        slug(directory.name)
+    except Refused as error:
+        raise Refused(f"Invalid run record {path}: {error}") from error
     require(isinstance(state, dict) and state.get("run_id") == directory.name, "Invalid run record: " + path)
     require(state.get("checkout_root") == str(root), "Run belongs to another checkout. Inspect " + path)
     phase, candidate = state.get("phase"), state.get("candidate")
