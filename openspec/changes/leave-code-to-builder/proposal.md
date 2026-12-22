@@ -42,6 +42,7 @@ Coordinator then edits a file before the same integration, the list stays empty.
 - `accepted-run-inputs` gives project changes to the Builder and reports work
   without a Builder report.
 - `parallel-factory-runs` limits what the Coordinator changes while landing.
+- `change-design` hands over the worktree without handing the Coordinator the edits.
 
 ## Impact
 
