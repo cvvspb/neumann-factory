@@ -215,10 +215,14 @@ def _signer_lives(path):
             return True
         except (ProcessLookupError, PermissionError):
             return False
-    listed = subprocess.run(["ps", "-o", "lstart=", "-p", str(signer)], capture_output=True, text=True,
-                            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout.strip()
+    try:
+        listed = subprocess.run(["ps", "-o", "lstart=", "-p", str(signer)], capture_output=True, text=True, timeout=10,
+                                env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout
+        started = calendar.timegm(time.strptime(listed.strip(), "%a %b %d %H:%M:%S %Y"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True  # Without a start time, nothing shows that the process is other work.
     # The start time has whole seconds and can be off by one.
-    return not listed or calendar.timegm(time.strptime(listed, "%a %b %d %H:%M:%S %Y")) <= path.stat().st_mtime + 1
+    return started <= path.stat().st_mtime + 1
 
 
 def is_held(path):

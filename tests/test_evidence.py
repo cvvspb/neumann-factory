@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -671,6 +672,17 @@ class EvidenceTests(FactoryCase):
             self.assertEqual((unfinished["running"], unfinished["pid"]), (True, leader))
             for command in ("integrate", "repair", "cancel"):
                 self.assertIn(f"still running as process group {leader}", self.call(command, expected=2).stderr)
+            # The start time only shows that a process is other work. Without it, the check counts as running.
+            tools = self.area / "tools"
+            tools.mkdir()
+            (tools / "git").symlink_to(shutil.which("git"))
+            for installed in (False, True):
+                with self.subTest(denied=installed), patch.dict(os.environ, {"PATH": str(tools)}):
+                    if installed:
+                        (tools / "ps").touch(mode=0o600)
+                    unfinished, = self.call("resume")["unfinished_checks"]
+                    self.assertEqual((unfinished["running"], unfinished["pid"]), (True, leader))
+                    self.assertIn(f"still running as process group {leader}", self.call("repair", expected=2).stderr)
             # The same ID can later belong to other work, which started at another time.
             os.utime(self.directory / "checks" / check["id"] / "running.lock", (0, 0))
             self.assertFalse(self.call("resume")["unfinished_checks"][0]["running"])
