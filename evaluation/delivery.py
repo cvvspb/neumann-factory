@@ -41,6 +41,9 @@ ATTEMPT_SECONDS = 1800
 STOCK_DRIVER = Path(__file__).resolve().with_name("codex_solver.py")
 REGISTRY = Path(__file__).resolve().with_name("cases")
 DEFAULT_CONFIG = Path(__file__).resolve().with_name("config.json")
+# The first Factory revision that saves run records in the format the evaluator reads.
+# Every later revision launches Codex workers through dispatch.
+FIRST_FACTORY = "1495a23b8366376d642938f9866321dc8e79362b"
 FACTORY_DEFINITIONS = ("neumann-factory", "AGENTS.md", "workflows/change.md") + tuple(
     "roles/" + role + ".md"
     for role in ("designer", "coordinator", "builder", "verifier", "observer")
@@ -88,10 +91,8 @@ def prepare(case, workspace, folder):
 
 def factory_files(repo, commit):
     """List the definitions and every package module in the pinned tree without executing its code."""
-    names = git(repo, "ls-tree", "-r", "--name-only", commit, "--", "neumann_factory/").decode().splitlines()
-    modules = tuple(name for name in names if name.endswith(".py"))
-    require(modules, f"Factory {commit} predates the installed worker dispatch and cannot be evaluated.")
-    return FACTORY_DEFINITIONS + modules
+    names = os.fsdecode(git(repo, "ls-tree", "-r", "-z", "--name-only", commit, "--", "neumann_factory/"))
+    return FACTORY_DEFINITIONS + tuple(name for name in names.split("\0") if name.endswith(".py"))
 
 
 def factory_install(repo, commit, destination):
@@ -160,6 +161,13 @@ def resolve_factories(repo, revisions, factory_only):
     commits = [git(repo, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
                .strip().decode() for revision in revisions]
     require(len(set(commits)) == len(commits), "The comparison needs distinct Factory revisions.")
+    for commit in commits:
+        try:
+            supported = git(repo, "merge-base", FIRST_FACTORY, commit).decode().strip() == FIRST_FACTORY
+        except EvaluationError:  # This history does not contain it.
+            supported = False
+        require(supported, f"Factory {commit} cannot be evaluated. "
+                           f"Choose {FIRST_FACTORY} or a revision built on it.")
     return commits
 
 

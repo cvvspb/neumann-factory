@@ -219,9 +219,6 @@ def factory_launch(args, checks, overrides, model, effort, scratch):
     """Resolve the selected Factory revision before opening the Codex Coordinator."""
     helper = [sys.executable, str(args.factory / "neumann-factory"), "--project", str(args.workspace)]
     env = os.environ | {"HOME": str(scratch)}
-    help_text = subprocess.check_output([*helper, "--help"], text=True, timeout=10, env=env)
-    if not re.search(r"[{,]dispatch[,}]", help_text):
-        raise RuntimeError("The evaluation needs a Factory revision that launches workers with dispatch.")
     coordinator = overrides["roles"].get("coordinator", {})
     if not isinstance(coordinator, dict):
         raise ValueError(f"{ROLE_OVERRIDES_ENV}: roles.coordinator must be an object.")

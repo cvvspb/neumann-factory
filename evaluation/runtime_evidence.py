@@ -395,7 +395,7 @@ def verify_runtime_records(folder, saved, metadata, settings, mode, process, att
 
 def summarize_runtime(records, dispatches, metadata, settings, mode, process):
     root_id = session_id(metadata.get("session_id"))
-    worker_turns, inventory = worker_inventory(records, dispatches, root_id, settings)
+    worker_turns, inventory, dispatched = worker_inventory(records, dispatches, root_id, settings)
     complete_process = type(process.get("exit_code")) is int and process["exit_code"] == 0 and not any(
         process.get(key) for key in ("timed_out", "interrupted", "error")
     )
@@ -417,7 +417,7 @@ def summarize_runtime(records, dispatches, metadata, settings, mode, process):
                     matched = False
                 elif actual != settings[key]:
                     mismatch = True
-    match_status = ("mismatched" if mismatch else "matched"
+    match_status = ("mismatched" if mismatch and dispatched else "matched"
                     if matched and inventory and metadata.get("runtime") == settings["runtime"]
                     else "unverified")
 
@@ -514,24 +514,31 @@ def dispatch_records(folder):
 
 
 def worker_inventory(records, dispatches, root_id, settings):
-    """Match every child CLI turn to its capture and require complete independent observations."""
+    """Match every child CLI turn to its capture and require complete independent observations.
+
+    Return the turns, if the inventory is complete, and if the Factory dispatched every worker session.
+    """
     ids = [record["session_id"] for record in records]
     by_invocation = {row["invocation_id"]: row for row in dispatches}
     seen = set()
     turns = []
+    dispatched = True
     valid = bool(root_id and root_id in ids and None not in ids and len(set(ids)) == len(ids))
     for record in records:
-        if record["parse_error"] or record["parent_session_id"] is not None or record["spawned"]:
+        if record["parse_error"]:
             valid = False
+        if record["parent_session_id"] is not None or record["spawned"]:
+            dispatched = False
         if record["session_id"] == root_id:
             continue
         if not record["turns"]:
-            valid = False
+            dispatched = False
         for index, turn in enumerate(record["turns"]):
             identity = turn["invocation_id"]
             invocation = by_invocation.get(identity, {})
-            if (identity in seen or not invocation.get("trusted_capture")
-                    or invocation.get("session_id") != record["session_id"]
+            if identity in seen or invocation.get("session_id", "none") not in (None, record["session_id"]):
+                dispatched = False
+            if (not invocation.get("trusted_capture") or invocation.get("session_id") != record["session_id"]
                     or invocation.get("role") != turn["role"]
                     or invocation.get("resumed") is not (index > 0)
                     or not turn["completed"]
@@ -540,7 +547,7 @@ def worker_inventory(records, dispatches, root_id, settings):
             seen.add(identity)
             turns.append(turn | {"session_id": record["session_id"],
                                  "report_intact": invocation.get("report_intact", False)})
-    return turns, valid and seen == set(by_invocation)
+    return turns, valid and dispatched and seen == set(by_invocation), dispatched
 
 
 def probe_requests(evidence):

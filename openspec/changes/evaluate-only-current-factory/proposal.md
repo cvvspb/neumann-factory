@@ -10,8 +10,9 @@ the package layout has to be repeated in the evaluator's lists.
 
 ## What Changes
 
-- **BREAKING** The evaluator supports Factory revisions that launch workers
-  with `dispatch`. It refuses older ones.
+- **BREAKING** The evaluator supports Factory revisions from `1495a23` on, the
+  first with run records it can read. All of them launch Codex workers with
+  `dispatch`. It refuses older ones, whichever driver is used.
 - Remove the native worker route from the driver, the runtime evidence and the
   attempt records.
 - Remove the dispatch cutover comparison with `--baseline-suite` and

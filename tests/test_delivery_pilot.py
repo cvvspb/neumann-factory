@@ -660,6 +660,8 @@ class ScoredPilotTests(unittest.TestCase):
         self.assertEqual((unknown["match_status"], unknown["usage_coverage"]), ("unverified", "partial"))
         self.assertIsNone(unknown["cost"])
         self.assertEqual(self.capture_workers("mismatch", effort="low")["match_status"], "mismatched")
+        spawned = self.capture_workers("mismatch-and-spawn", effort="low", spawn=[{"agent_id": str(UUID(int=9))}])
+        self.assertEqual((spawned["match_status"], spawned["inventory_complete"]), ("unverified", False))
         self.assertEqual(self.capture_workers("new-version", runtime="upgraded")["match_status"], "unverified")
         timeout = self.capture_workers("timeout", {"exit_code": None, "timed_out": True})
         self.assertEqual(timeout["usage_coverage"], "partial")
@@ -677,6 +679,9 @@ class ScoredPilotTests(unittest.TestCase):
             ("named-spawn", [{"task_name": "/root/builder"}], None, False),
             ("spawned-session", (), {"name": other, "parent": coordinator}, False),
             ("undispatched-session", (), {"name": other}, False),
+            ("undispatched-mismatch", (), {"name": other, "effort": "low"}, False),
+            ("unknown-invocation", (), {"name": other, "effort": "low", "opening": (
+                f"Factory role: builder\nCurrent invocation ID: {UUID(int=9)}\n")}, False),
             ("missing-id", (), {"name": None, "filename": "missing-id"}, False),
         )
         for label, spawn, extra, complete in cases:

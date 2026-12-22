@@ -56,7 +56,7 @@ patches, grades and diagnostics for excluded pairs.
 
 #### Scenario: A session opens outside Factory dispatch
 - **WHEN** an attempt's runtime records contain a worker session without a matching Factory invocation, or show that a session spawned its own agent
-- **THEN** the driver treats the inventory as incomplete and records the attempt as unverified
+- **THEN** the driver treats the inventory as incomplete and records the attempt as unverified, even when a session's settings also differ
 
 ### Requirement: Attribute the Coordinator's runtime probe to its session
 
@@ -88,22 +88,24 @@ direct any needed process polls to their own supported calls.
 
 ### Requirement: Evaluate Factory revisions that dispatch workers
 
-The evaluator SHALL accept Factory revisions that launch workers with
-`dispatch` and SHALL refuse any other revision before it starts a solver. It
+The evaluator SHALL accept a named first Factory revision and the revisions
+built on it, all of which launch Codex workers with `dispatch` and save run
+records the evaluator can read. It SHALL refuse any other revision before any
+driver starts. It
 SHALL export the helper, the run definitions and every package module found in
 the pinned Git tree, and use that same list for isolation probes and private
 reference checks.
 
 #### Scenario: A module is added to the package
 
-- **WHEN** a pinned revision adds, renames or removes a Python module in the Factory package
+- **WHEN** a pinned revision adds, renames or removes a Python module in the Factory package, under any file name
 - **THEN** the exported installation contains exactly the package modules of that revision
 - **AND** files outside the helper, definitions and package stay out of the installation
 
-#### Scenario: A revision predates dispatch
+#### Scenario: A revision predates the supported history
 
-- **WHEN** the operator selects a Factory revision that has no `dispatch` command
-- **THEN** the evaluation reports that it cannot evaluate the revision and starts no solver session for it
+- **WHEN** the operator selects a Factory revision that has no `dispatch`, dispatches only Claude Code workers or saves earlier run records
+- **THEN** the evaluation reports that it cannot evaluate the revision and starts no driver, bundled or custom
 
 ## REMOVED Requirements
 

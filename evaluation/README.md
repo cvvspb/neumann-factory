@@ -166,8 +166,9 @@ links four worker turns to exact invocation IDs and private Codex rollouts.
 Two Builder turns share a conversation. The Verifier and Observer use
 separate conversations. The Coordinator and four worker turns each need
 their own successful public relay receipt. An attempt is unverified when any
-session opened outside Factory dispatch. The evaluation refuses a Factory
-revision without `dispatch`.
+session opened outside Factory dispatch. The evaluation accepts `FIRST_FACTORY`
+in [delivery.py](delivery.py) and the revisions built on it. It refuses the rest,
+because it cannot read their run records.
 
 Attempt records keep worker returns, report integrity and recovery separate
 from the grade.

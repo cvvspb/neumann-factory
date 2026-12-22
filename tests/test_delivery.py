@@ -12,10 +12,22 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from evaluation import codex_solver, delivery, grading, pilot, runner_resources as resources
+from evaluation import delivery, grading, pilot, runner_resources as resources
 from neumann_factory.project import PACKAGE_SOURCES
 
 FACTORY_FILES = (*delivery.FACTORY_DEFINITIONS, *sorted(PACKAGE_SOURCES))
+
+
+class SupportedRevisionTests(unittest.TestCase):
+    def test_only_revisions_with_readable_run_records_are_evaluated(self):
+        source = Path(__file__).resolve().parents[1]
+        head = delivery.git(source, "rev-parse", "HEAD").decode().strip()
+        self.assertEqual(delivery.resolve_factories(source, ["HEAD"], False), [head])
+        self.assertEqual(delivery.resolve_factories(source, [delivery.FIRST_FACTORY], False), [delivery.FIRST_FACTORY])
+        for label, revision in (("no dispatch", "97833d3"), ("native Codex workers", "7407427"),
+                                ("earlier run records", delivery.FIRST_FACTORY + "^")):
+            with self.subTest(label), self.assertRaisesRegex(delivery.EvaluationError, "cannot be evaluated"):
+                delivery.resolve_factories(source, [revision], False)
 
 
 class DeliveryTests(unittest.TestCase):
@@ -31,6 +43,9 @@ class DeliveryTests(unittest.TestCase):
         self.write("staged.txt", b"base\n")
         self.commit("start")
         self.pin = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
+        supported = patch.object(delivery, "FIRST_FACTORY", self.pin)
+        supported.start()
+        self.addCleanup(supported.stop)
 
     def write(self, relative, data, root=None):
         out = (root or self.repo) / relative
@@ -80,7 +95,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_factory_install_keeps_selected_revision_and_omits_unrelated_blobs(self):
         for relative in (*delivery.FACTORY_DEFINITIONS, "evidence/solution.txt", "neumann_factory/run.py",
-                         "neumann_factory/notes.txt", "tools/helper.py"):
+                         "neumann_factory/tools/résumé.py", "neumann_factory/notes.txt", "tools/helper.py"):
             self.write(relative, f"v1 {relative}\n".encode())
         self.commit("first Factory revision")
         first = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
@@ -93,7 +108,8 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaises(delivery.EvaluationError):
             delivery.resolve_factories(self.repo, [first, first], True)
 
-        for name, pin, modules in (("first", first, ["run"]), ("second", second, ["agents", "run"])):
+        for name, pin, modules in (("first", first, ["run", "tools/résumé"]),
+                                   ("second", second, ["agents", "run", "tools/résumé"])):
             dest = self.root / name
             expected = {*delivery.FACTORY_DEFINITIONS, *(f"neumann_factory/{module}.py" for module in modules)}
             self.assertEqual(set(delivery.factory_install(self.repo, pin, dest)), expected)
@@ -107,21 +123,6 @@ class DeliveryTests(unittest.TestCase):
             missing = subprocess.run(["git", "-C", str(dest), "cat-file", "-e", secret_blob], check=False)
             self.assertNotEqual(missing.returncode, 0)
 
-    def test_a_factory_revision_without_dispatch_is_refused(self):
-        for relative in delivery.FACTORY_DEFINITIONS:
-            self.write(relative, b"Factory definition\n")
-        self.commit("Single-file Factory")
-        commit = delivery.git(self.repo, "rev-parse", "HEAD").decode().strip()
-        installed = self.root / "installed"
-        with self.assertRaisesRegex(delivery.EvaluationError, "cannot be evaluated"):
-            delivery.factory_install(self.repo, commit, installed)
-        self.assertFalse(installed.exists())
-
-        self.write("neumann-factory", b"print('usage: neumann-factory {init,start,launch,complete}')\n", root=installed)
-        args = SimpleNamespace(factory=installed, workspace=self.repo)
-        with self.assertRaisesRegex(RuntimeError, "launches workers with dispatch"):
-            codex_solver.factory_launch(args, None, {"roles": {}}, "fixture-model", "high", self.root)
-
     def test_the_scored_suite_takes_one_factory_revision(self):
         argv = ["delivery.py", "compare", str(self.root / "out"), "--suite", "freeze.json", "--runtime-preflight",
                 "runtime.json", "--driver", "driver", "--factory-repo", str(self.repo), "--factory-revision", "a",
@@ -134,7 +135,7 @@ class DeliveryTests(unittest.TestCase):
     def test_reference_in_exposed_factory_role_or_module_excludes_scoring(self):
         reference_line = b"return the complete private reference implementation"
         case = SimpleNamespace(reference=b"+" + reference_line + b"\n", inputs={})
-        for path in ("roles/builder.md", "neumann_factory/evidence.py"):
+        for path in ("roles/builder.md", "neumann_factory/evidence.py", "neumann_factory/résumé.py"):
             for relative in FACTORY_FILES:
                 self.write(relative, b"Factory instructions\n")
             self.write(path, reference_line + b"\n")
