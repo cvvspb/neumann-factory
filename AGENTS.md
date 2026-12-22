@@ -10,8 +10,8 @@ Consumer projects use their own conventions.
 
 For any landing on this repository's `main`, including a manual update, use
 the [shared landing procedure](docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
-Use `tools/land.py` for a full delivery and record the Coordinator's review of
-the exact combined candidate, including after a clean rebase.
+Use `tools/land.py` for a full delivery. Check the exact combined candidate,
+including after a clean rebase, and name its commit to `land`.
 Fast-forward to the exact checked candidate from the current tip, with zero
 merge commits in the newly introduced history.
 

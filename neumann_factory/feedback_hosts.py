@@ -513,11 +513,11 @@ def supervisor_evidence(run, path, attempt):
             and update["after"]["head"] == update["landing"] == attempt["candidate"]["head"],
             "Landing supervisor has no confirmed target update.")
     directory = local(path.parent, update["checks"])
-    review = fb.read(local(directory, "review.json"))
-    require(review and review["candidate"] == update["landing"] and review["feature"] == attempt["feature"]
-            and review["expected_tip"] == attempt["tip"], "Supervisor check batch differs from its landing.")
+    request = fb.read(local(directory, "request.json"))
+    require(request and request["candidate"] == update["landing"] and request["feature"] == attempt["feature"]
+            and request["expected_tip"] == attempt["tip"], "Supervisor check batch differs from its landing.")
     return {"target": "refs/heads/main", "verified": attempt["feature"], "expected_tip": attempt["tip"],
-            "checked": review["candidate"], "integrated": update["landing"], "replayed": attempt["replayed"],
+            "checked": request["candidate"], "integrated": update["landing"], "replayed": attempt["replayed"],
             "captures": [str(file.relative_to(run / "artifacts")) for file in sorted(directory.glob("*/result.json"))]}
 
 

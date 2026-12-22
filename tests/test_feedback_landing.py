@@ -92,15 +92,13 @@ mv openspec/changes/example openspec/changes/archive/2026-12-19-example
                 return result.stdout
 
             prepared = supervise("prepare", "--project", str(feature), "--feature-branch",
-                                  "codex/feedback-fixture", "--base", receipt["base"], "--run", self.run_id)
+                                  "codex/feedback-fixture", "--run", self.run_id)
             attempt = Path(next(line.removeprefix("Attempt: ") for line in prepared.splitlines()
                                 if line.startswith("Attempt: ")))
             candidate = json.loads(attempt.read_bytes())["candidate"]["head"]
             self.assertNotEqual(candidate, completed["candidate_commit"])
             self.assertEqual(git(target, "rev-parse", "HEAD"), expected_tip)
-            review = self.area / "review.md"
-            review.write_text(f"Candidate {candidate}\nCompared combined fixture changes and archival.\n")
-            supervise("land", str(attempt), "--review", str(review), "--feedback-handoff", token)
+            supervise("land", str(attempt), "--candidate", candidate, "--feedback-handoff", token)
 
         self.assertFalse(feature.exists())
         self.assertEqual(git(target, "rev-parse", "HEAD"), candidate)

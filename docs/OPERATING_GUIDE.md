@@ -138,14 +138,10 @@ to create the worktree. Reconcile a possibly successful launch before using
 the opening as a replacement.
 
 Expect a brief handoff receipt and outcomes inline. Only decisions should
-interrupt the discussion. When you return, the interactive role checks the
-Coordinator session, actual worktrees,
-[active or archived run records](#resume-a-run) and the local target's Git
-history quietly. If the original owner has stopped, follow the existing takeover
-procedure for an active run. Keep one owner while the outcome is uncertain.
-Use the integrated commit to confirm landing. A completed run can still await
-landing and a missing worktree leaves the outcome unknown. Ask for the batch's
-observed status and any remaining cleanup in the original conversation.
+interrupt the discussion. Ask for a batch's status at any time. The answer comes
+from the Coordinator session, the worktrees, the
+[active or archived run records](#resume-a-run) and the target's Git history. A
+completed run can still await landing.
 [Shared workflow](../workflows/change.md#deliver-batches-in-the-background)
 
 ## Start with an idea or an accepted spec
@@ -361,10 +357,10 @@ domain decision. A diagram request authorises just the diagram.
 The Designer starts by reading `grilling`. It consults the project glossary
 directly for established terms and reads `domain-modeling` when shaping terms,
 clarifying domain relationships or recording an architectural decision. The
-Coordinator, Builder, Verifier and advisory Observer have empty base and
-conditional sets.
+Coordinator, Builder, Verifier and advisory Observer start without a base skill.
 
-For an extra skill, give its path and reason in that worker's task. For example,
+Any role can read another skill that helps its task. To point one out, give its
+path and reason in that worker's task. For example,
 “Builder, use the target project's `perf/trace-analysis/SKILL.md` to identify
 which frame stage accounts for this regression.” Make a required procedure
 explicit, e.g. “Verifier, the release check in `release/check/SKILL.md` is
@@ -559,49 +555,49 @@ feature checkout. For Python checks, set `PYTHONDONTWRITEBYTECODE=1` before
 integration to avoid leaving ignored caches.
 
 After the full change passes verification and all workers stop, supply the
-dedicated worktree, branch, recorded base and completed run. Add
-`--linked-run ID` for each earlier run in this checkout. The script reads the
-verified commit from the run and the single project-relative OpenSpec proposal
-path from the saved original assignment. It checks that the proposal is active
-in the verified feature and that the replayed change matches before archiving.
-It judges the saved evidence with the same rules as `complete`. The run can be
-pinned to a different Factory revision. Later steps compare the recorded hashes.
+dedicated worktree, branch and completed run. The script finds the base commit
+and every other run in the feature checkout, and refuses if one is still active.
+It reads the verified commit from the run and the OpenSpec changes to archive
+from the agreement, which cites them by project-relative proposal path. It
+checks that each replayed change matches the verified feature before archiving.
+A delivery without an OpenSpec change lands without that step.
+It judges the saved evidence with the same rules as `complete`. The run can come
+from a different Factory version. Later steps compare the recorded hashes.
 
 ```sh
 python3 tools/land.py prepare --project "$PROJECT" --feature-branch "$FEATURE_BRANCH" \
-  --base "$BASE_COMMIT" --run "$RUN"
+  --run "$RUN"
 ```
 
 Preparation records the target tip, rebases in a detached worktree and commits
-the OpenSpec sync and archive there. Keep the printed `attempt.json` path as
-`ATTEMPT` and note the full candidate commit. If the rebase conflicts,
+the OpenSpec sync and archive there. It lists the commits on local `main` that
+the Verifier did not see. Keep the printed `attempt.json` path as `ATTEMPT` and
+the full candidate commit as `CANDIDATE`. If the rebase conflicts,
 inspect the capture, resolve within scope in the detached worktree and finish
 the rebase. Resume from the clean result with
 `python3 tools/land.py finish-prepare "$ATTEMPT"`.
 
-Review the exact candidate even after a clean rebase. Compare the verified
-feature diff, intervening changes on `main` and the combined diff from the
-recorded target tip. Check interactions and lost behaviour against both
-accepted scopes. Test plausible failures where useful. Save `REVIEW_FILE`
-outside the worktrees. Start with `Candidate <full commit ID>` on its own line.
-Record the findings, checks and scope decisions below it. Resolve in-scope
-issues and ask the user to decide if accepted behaviours conflict. If a resolution
-changes the verified result, capture fresh feature checks and a fresh verdict
-in a linked run before landing. A moved target alone needs no extra Verifier.
+Check the exact candidate even after a clean rebase. Compare the verified
+feature diff, the listed changes on `main` and the combined diff. Look for
+interactions and lost behaviour, and test plausible failures where useful.
+Resolve in-scope issues and ask the user to decide if accepted behaviours
+conflict. If a resolution changes the verified result, capture fresh feature
+checks and a fresh verdict in another run before landing. A moved target alone
+needs no extra Verifier. Then name the commit you checked:
 
 ```sh
-python3 tools/land.py land "$ATTEMPT" --review "$REVIEW_FILE"
+python3 tools/land.py land "$ATTEMPT" --candidate "$CANDIDATE"
 ```
 
-The script saves the review, commands, output, results and checkout identities
-in the run's artifacts. It runs all required checks outside the lock, then
-fast-forwards local `main` under the shared lock. If the target moved, prepare
-again, repeat the review and rerun the checks. Preserve failed attempts.
-Use the manual procedure below if an unusual integration needs a separate
-resolved candidate. The same review and verification rules apply.
+The script refuses any other commit. It saves the request, commands, output,
+results and checkout identities in the run's artifacts. It runs all required
+checks outside the lock, then fast-forwards local `main` under the shared lock.
+If the target moved, prepare again, check the new candidate and rerun the
+checks. Preserve failed attempts. Use the manual procedure below if an unusual
+integration needs a separate resolved candidate.
 
 After landing, the script bundles original commits missing from the landed
-history, confirms the external archive of the delivery and linked runs, then
+history, confirms the external archive of every run in the feature checkout, then
 removes clean worktrees and the unused feature branch. A cleanup blocker
 leaves the landing in place. Inspect ignored files, locked or changed
 worktrees and archive differences. After resolving the blocker, retry with
@@ -678,9 +674,8 @@ worktree for delivery.
 
 2. Inspect the candidate against `EXPECTED_TIP` to confirm the proposed changes
    are within scope and the verified feature or accepted spec versions are
-   present, including any changes already on the target. For delivery, record
-   the Coordinator integration review for this exact commit using the same
-   scope, interaction and focused-check guidance as automated delivery. Run
+   present, including any changes already on the target. For delivery, check
+   this exact commit as in automated delivery. Run
    every required project check on the clean, committed candidate.
    Candidate preparation and checks can run in parallel across features.
    Capture commands, outcomes, output, commit and clean status before and
@@ -771,7 +766,7 @@ worktree for delivery.
    `RUN` to the verified run ID. Keep `FEATURE_COMMIT` at the original verified
    commit. Set `INTEGRATED_COMMIT` to the recorded landing, which on Factory
    `main` must equal the checked `CANDIDATE`. Set `FACTORY` to a Factory
-   checkout that can read the run. Preserve any linked runs first.
+   checkout that can read the run. Preserve any other runs in it first.
    The recipe bundles original commits absent from the landing, verifies the
    external archive and removes the worktree before deleting the local branch.
 

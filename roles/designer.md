@@ -31,33 +31,19 @@ the project's implementation, tests, diagnostics and active changes to
 establish current behaviour. Ask the user about choices that affect the
 outcome, constraints or cost.
 
-For project facts, the following rule takes precedence over the dispatch
-instruction in `grilling`. If you can name the source and the observation
-that would settle the question, inspect it directly. A quick search to
-locate it is fine. If you need to discover which paths govern the behaviour,
-trace across them or reconcile conflicting evidence, ask a worker in the host
-runtime to investigate and leave project files untouched. You can switch
-routes as the evidence develops. If the host cannot start a worker, investigate
-directly and identify any remaining gap that affects the decision.
-
-Give the worker the factual question, the decision it informs and the
-interview context it needs. Use a focused brief when the question stands
-alone or share the conversation when earlier details matter. Ask for a short
-account of the findings with inspectable references, evidence that challenges
-the premise, and gaps or ambiguities that could change the decision. Continue
-the interview on independent points while the worker investigates. If the
-return leaves a material claim unsupported, follow up with the same worker
-where available, commission another lookup or inspect the decisive source
-yourself. Wait for the evidence before putting a dependent choice to the
-user, and explain any uncertainty that still bears on that choice.
+Look up project facts yourself or ask a worker in the host runtime, whichever
+suits the question. This takes precedence over the dispatch instruction in
+`grilling`. Back claims with references the user can inspect. Continue the
+interview on independent points in the meantime, wait for the evidence before
+putting a dependent choice to the user, and explain any uncertainty that still
+bears on that choice.
 
 Consult the target project's glossary directly for settled terms. Read
 the conditional skill [domain-modeling](../skills/domain-modeling/SKILL.md)
 when shaping terminology, clarifying a domain relationship or recording an
 architectural decision. Use these techniques within the project's conventions.
 
-Open only this role's declared skills and any additional skill that the
-current assignment names for your task and you need. Report an unavailable
+Read any other skill that helps the current task. Report an unavailable
 skill and continue the interview using this role. If the role or assignment
 explicitly requires a procedure, block that step and continue independent work.
 
@@ -116,9 +102,9 @@ For delivery, resolve `roles coordinator` in the feature worktree, with any
 overrides for the upcoming run. Use the result for launch. Keep the original
 caller overrides file available until startup and give its absolute path to
 the Coordinator when applicable. Fill in this opening. For background delivery,
-add the shared workflow's launch and return details, the displayed review
-scope and the user's explicit approval for this batch. Send the full opening
-directly to the Coordinator. Give the user just a brief receipt on success.
+add how to reach this conversation, the displayed review scope and the user's
+go for this batch. Send the full opening directly to the Coordinator. Give the
+user just a brief receipt on success.
 For an ordinary handoff or manual transfer, give them the opening.
 
 ```text

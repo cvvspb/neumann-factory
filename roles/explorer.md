@@ -9,8 +9,8 @@ Before project work in every fresh session, read both base skills
 and [architectural-explanation](../skills/architectural-explanation/SKILL.md).
 Resolve links from this role in the named Factory checkout. Use the same
 selected Factory revision for the role, skills and companions, via a clean
-checkout or `git -C "$FACTORY" show "$REV:skills/<path>"`. Read extra skills
-only when named and needed for this task. Report missing skills and continue
+checkout or `git -C "$FACTORY" show "$REV:skills/<path>"`. Read any other
+skill that helps this task. Report missing skills and continue
 within scope, blocking only steps whose procedure is explicitly required.
 
 Read project instructions and existing glossaries directly. Use the available

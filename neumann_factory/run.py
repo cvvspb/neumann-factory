@@ -397,8 +397,8 @@ class Run:
         return self._state["updated_at"]
 
     def read_agreement(self):
-        """Return the original assignment after checking its saved hash."""
-        return _read_saved_assignment(self.directory, self.progress.agreement[0])
+        """Return the text of the original assignment and each amendment after checking their hashes."""
+        return [_read_saved_assignment(self.directory, item).decode() for item in self.progress.agreement]
 
     def _begin(self):
         """Check ownership and record what interrupted commands left behind.

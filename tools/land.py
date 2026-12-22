@@ -223,7 +223,7 @@ def judge_runs(project, ids):
                     f"Run {run.facts.run_id} must be complete or cancelled, with no unfinished check or live worker.")
         delivery = runs[0]
         require(delivery.progress.phase == "complete", "The delivery run must be complete.")
-        agreement = delivery.read_agreement().decode()
+        agreement = "\n".join(delivery.read_agreement())
         problems = delivery.evidence.completion_problems(delivery.progress)
         require(not problems, "The delivery run no longer qualifies: " + "; ".join(problems))
     except common.Refused as error:
@@ -232,16 +232,22 @@ def judge_runs(project, ids):
     return runs, agreement, {item["path"]: item["sha256"] for item in relied_on}
 
 
-def select_change(project, feature, agreement):
-    selections = set(PROPOSAL_REFERENCE.findall(agreement))
-    require(len(selections) == 1, "The original assignment must identify a single active OpenSpec proposal.")
-    change, = selections
-    require(change != "archive", "Select an active OpenSpec change.")
-    proposal = f"openspec/changes/{change}/proposal.md"
-    entry = git(project, "ls-tree", "-z", feature, "--", proposal)
-    require(entry.startswith(("100644 blob ", "100755 blob ")),
-            f"The original assignment's OpenSpec proposal is absent from the verified feature: {proposal}")
-    return change
+def select_changes(project, feature, agreement):
+    """Return the OpenSpec changes that the agreement cites and that are still active in the feature."""
+    cited = sorted(set(PROPOSAL_REFERENCE.findall(agreement)) - {"archive"})
+    return [change for change in cited
+            if git(project, "ls-tree", "-z", feature, "--", f"openspec/changes/{change}/proposal.md")]
+
+
+def unseen_commits(primary, attempt):
+    """List the commits on main that are absent from the history the Verifier reviewed."""
+    return git(primary, "log", "--format=%h %s", f"{attempt['feature']}..{attempt['tip']}").splitlines()
+
+
+def describe_unseen(commits):
+    if not commits:
+        return "The Verifier reviewed a commit that includes all of local main."
+    return "\n  ".join([f"Commits on local main that the Verifier did not see: {len(commits)}", *commits])
 
 
 def verify_source(attempt, *, verify_artifacts=True):
@@ -253,7 +259,7 @@ def verify_source(attempt, *, verify_artifacts=True):
             and observed["ref"] == attempt["feature_ref"], "Feature checkout is dirty or has drifted.")
     directory = safe(project, RUNS)
     require(set(attempt["records"]) == {item.name for item in directory.iterdir() if item.name not in RUN_LOCKS},
-            "Account for every run in the feature checkout with --run and --linked-run.")
+            "A run was added to or removed from the feature checkout after preparation. Prepare again.")
     require(all(hashlib.sha256(read_bytes(safe(directory, Path(run_id) / "run.json"))).hexdigest() == expected
                 for run_id, expected in attempt["records"].items()), "Run records changed after preparation.")
     if verify_artifacts:
@@ -274,7 +280,7 @@ def target(attempt, *, expected=True):
     observed = observe(primary)
     require(observed["ref"] == MAIN and clean(observed), "The primary worktree must be clean on main.")
     if expected:
-        require(observed["head"] == attempt["tip"], "Target moved. Prepare again and renew review and checks.")
+        require(observed["head"] == attempt["tip"], "Target moved. Prepare again, then check and name the new candidate.")
     return observed
 
 
@@ -336,68 +342,82 @@ def candidate_owner(attempt):
 
 
 def finish_prepare(path, attempt):
-    project = Path(attempt["project"])
-    with source_locks(project) as locks:
+    with source_locks(Path(attempt["project"])) as locks:
         verify_source(attempt)
         target(attempt)
         require("candidate" not in attempt, "This attempt is already prepared. Use a new attempt for changes.")
         candidate = candidate_owner(attempt)
-        current = observe(candidate)
-        change = attempt["change"]
-        active = Path("openspec/changes") / change
-        active_path = safe(candidate, active)
-        archive = Path("openspec/changes/archive")
-        archive_start = path.parent / "archive-start.json"
-        started = archive_start.exists()
-        recovering = started and not active_path.exists()
-        require(not current["ref"] and (clean(current) or
-                (recovering and not current["operations"] and not current["hidden_index_entries"])),
-                "Finish the detached rebase and commit any resolution.")
-        linear(candidate, attempt["tip"], current["head"])
-        replay = read(archive_start)["replayed"] if started else current["head"]
-        safe(candidate, archive)
-        require(git(candidate, "ls-tree", "-z", replay, "--", active)
-                == git(project, "ls-tree", "-z", attempt["feature"], "--", active),
-                "The replayed OpenSpec change differs from the verified feature.")
-        if active_path.is_dir():
-            require(replay == current["head"], "Candidate changed during OpenSpec archival.")
-            save(archive_start, {"replayed": replay})
-            preparation_step(candidate, path.parent, "openspec-archive",
-                             ["pnpm", "spec", "archive", change, "--yes"], locks)
-        else:
-            require(recovering, "Active OpenSpec change is missing from the candidate.")
-        require(oid(candidate, "HEAD") == replay, "HEAD changed during OpenSpec archival.")
-        archive_root = safe(candidate, archive)
-        existing = {candidate / name for name in
-                    git(candidate, "ls-tree", "--name-only", "-z", replay, "--", f"{archive}/").split("\0")}
-        archives = [entry.relative_to(candidate) for entry in archive_root.glob("*") if entry not in existing]
-        date_prefix = r"[0-9]{4}-[0-9]{2}-[0-9]{2}-"
-        archive_name = re.escape(change) if re.match(date_prefix, change) else date_prefix + re.escape(change)
-        require(len(archives) == 1 and re.fullmatch(archive_name, archives[0].name)
-                and safe(candidate, archives[0]).is_dir()
-                and safe(candidate, archives[0] / "proposal.md").is_file()
-                and not safe(candidate, active).exists(), "Expected a single OpenSpec change archive.")
-        allowed = [active, archives[0]]
-        allowed.extend(Path("openspec/specs") / item.parent.name / "spec.md"
-                       for item in (project / active / "specs").glob("*/spec.md"))
-        unstaged = git(candidate, "diff", "--name-only", "--no-renames", "-z", "--")
-        staged = git(candidate, "diff", "--cached", "--name-only", "--no-renames", "-z", replay, "--")
-        untracked = git(candidate, "ls-files", "--others", "--exclude-standard", "-z")
-        pending = set((unstaged + untracked).split("\0")) - {""}
-        changed = pending.union(staged.split("\0")) - {""}
-        require(all(any(Path(name).is_relative_to(scope) for scope in allowed)
-                    for name in changed), "OpenSpec changed unrelated paths.")
-        # During recovery a staged deletion is already absent from the index.
-        if pending:
-            git(candidate, "--literal-pathspecs", "add", "-A", "--", *sorted(pending))
-        git(candidate, "commit", "-m", f"Archive OpenSpec change {change}")
+        for change in attempt["changes"]:
+            if change not in attempt["archived"]:
+                archive_change(path, attempt, candidate, change, locks)
         observed = observe(candidate)
-        require(clean(observed) and not observed["ref"], "Candidate is dirty after archival.")
+        require(clean(observed) and not observed["ref"], "Finish the detached rebase and commit any resolution.")
         linear(candidate, attempt["tip"], observed["head"])
-        attempt.update(replayed=replay, candidate=observed)
+        require(observed["head"] != attempt["tip"], "Local main already contains the verified feature.")
+        attempt["candidate"] = observed
+        attempt.setdefault("replayed", observed["head"])
         save(path, attempt)
         print(f"Verified source: {attempt['feature']}\nExpected main: {attempt['tip']}\n"
+              f"{describe_unseen(attempt['unseen'])}\n"
+              f"OpenSpec changes archived: {', '.join(attempt['changes']) or 'none, the agreement cites no active change'}\n"
               f"Candidate: {observed['head']}\nReview checkout: {candidate}\nAttempt: {path}")
+
+
+def archive_change(path, attempt, candidate, change, locks):
+    """Sync and archive one delivered OpenSpec change in its own commit. A retry continues an interrupted one."""
+    project, current = Path(attempt["project"]), observe(candidate)
+    active = Path("openspec/changes") / change
+    active_path = safe(candidate, active)
+    archive = Path("openspec/changes/archive")
+    archive_start = path.parent / f"archive-start-{change}.json"
+    started = archive_start.exists()
+    recovering = started and not active_path.exists()
+    require(not current["ref"] and (clean(current) or
+            (recovering and not current["operations"] and not current["hidden_index_entries"])),
+            "Finish the detached rebase and commit any resolution.")
+    linear(candidate, attempt["tip"], current["head"])
+    replay = read(archive_start)["replayed"] if started else current["head"]
+    safe(candidate, archive)
+    require(git(candidate, "ls-tree", "-z", replay, "--", active)
+            == git(project, "ls-tree", "-z", attempt["feature"], "--", active),
+            "The replayed OpenSpec change differs from the verified feature.")
+    if active_path.is_dir():
+        require(replay == current["head"], "Candidate changed during OpenSpec archival.")
+        save(archive_start, {"replayed": replay})
+        preparation_step(candidate, path.parent, "openspec-archive",
+                         ["pnpm", "spec", "archive", change, "--yes"], locks)
+    else:
+        require(recovering, "Active OpenSpec change is missing from the candidate.")
+    require(oid(candidate, "HEAD") == replay, "HEAD changed during OpenSpec archival.")
+    archive_root = safe(candidate, archive)
+    existing = {candidate / name for name in
+                git(candidate, "ls-tree", "--name-only", "-z", replay, "--", f"{archive}/").split("\0")}
+    archives = [entry.relative_to(candidate) for entry in archive_root.glob("*") if entry not in existing]
+    date_prefix = r"[0-9]{4}-[0-9]{2}-[0-9]{2}-"
+    archive_name = re.escape(change) if re.match(date_prefix, change) else date_prefix + re.escape(change)
+    require(len(archives) == 1 and re.fullmatch(archive_name, archives[0].name)
+            and safe(candidate, archives[0]).is_dir()
+            and safe(candidate, archives[0] / "proposal.md").is_file()
+            and not safe(candidate, active).exists(), "Expected a single OpenSpec change archive.")
+    allowed = [active, archives[0]]
+    allowed.extend(Path("openspec/specs") / item.parent.name / "spec.md"
+                   for item in (project / active / "specs").glob("*/spec.md"))
+    unstaged = git(candidate, "diff", "--name-only", "--no-renames", "-z", "--")
+    staged = git(candidate, "diff", "--cached", "--name-only", "--no-renames", "-z", replay, "--")
+    untracked = git(candidate, "ls-files", "--others", "--exclude-standard", "-z")
+    pending = set((unstaged + untracked).split("\0")) - {""}
+    changed = pending.union(staged.split("\0")) - {""}
+    require(all(any(Path(name).is_relative_to(scope) for scope in allowed)
+                for name in changed), "OpenSpec changed unrelated paths.")
+    # During recovery a staged deletion is already absent from the index.
+    if pending:
+        git(candidate, "--literal-pathspecs", "add", "-A", "--", *sorted(pending))
+    git(candidate, "commit", "-m", f"Archive OpenSpec change {change}")
+    observed = observe(candidate)
+    require(clean(observed) and not observed["ref"], "Candidate is dirty after archival.")
+    attempt.setdefault("replayed", replay)
+    attempt["archived"].append(change)
+    save(path, attempt)
 
 
 def prepare(args):
@@ -410,32 +430,30 @@ def prepare(args):
     git(primary, "check-ref-format", feature_ref)
     require(feature_ref != MAIN and git(primary, "show-ref", "--verify", feature_ref),
             "Use a dedicated local feature branch.")
-    runs = [slug(item) for item in [args.run, *args.linked_run]]
-    require(len(set(runs)) == len(runs), "Duplicate run IDs.")
     owned(primary, project, feature_ref)
     with source_locks(project) as locks:
+        saved = {item.name for item in safe(project, RUNS).iterdir() if item.name not in RUN_LOCKS}
+        require(args.run in saved, f"Run not found in the feature checkout: {args.run}")
+        runs = [slug(item) for item in [args.run, *sorted(saved - {args.run})]]
         records = {item: hashlib.sha256(read_bytes(safe(project, RUNS / item / "run.json"))).hexdigest()
                    for item in runs}
         judged, agreement, evidence = judge_runs(project, runs)
-        facts = judged[0].facts
         feature = exact_commit(primary, judged[0].progress.candidate["commit"])
-        change = select_change(project, feature, agreement)
-        base = exact_commit(primary, args.base)
+        changes = select_changes(project, feature, agreement)
         project_id = slug(read(safe(project, CONFIG))["project_id"])
         archive = (Path.home().resolve() / ".local/share/neumann-factory/archive"
                    / project_id / RUNS)
         require(not archive.is_relative_to(project) and not archive.is_relative_to(primary),
                 "The evidence archive must be outside the project worktrees.")
         attempt = {"primary": str(primary), "project": str(project), "feature_ref": feature_ref,
-                   "feature": feature, "base": base, "runs": runs, "project_id": project_id,
-                   "change": change, "archive": str(archive), "records": records, "evidence": evidence}
+                   "feature": feature, "runs": runs, "project_id": project_id,
+                   "changes": changes, "archived": [], "archive": str(archive), "records": records, "evidence": evidence}
         attempt["tip"] = target(attempt, expected=False)["head"]
-        require(ancestor(primary, base, feature) and ancestor(primary, base, attempt["tip"]),
-                "Base must precede the verified feature and recorded main tip.")
+        attempt["base"] = git(primary, "merge-base", attempt["tip"], feature).strip()
+        attempt["unseen"] = unseen_commits(primary, attempt)
         require(not git(primary, "rev-list", "-1", "--merges", f"{attempt['tip']}..{feature}"),
                 "The verified feature introduces merge commits.")
         require(all(run.facts.project_id == project_id for run in judged), "A run belongs to another project.")
-        require(ancestor(primary, base, facts.starting_commit), "The recorded base does not precede the completed run.")
         verify_source(attempt)
         checks = configuration(read(safe(project, CONFIG)))
         require(checks == configuration(judged[0].progress.config),
@@ -483,10 +501,9 @@ def branch_lock(primary, run):
 def land(path, attempt, args):
     primary, project = (Path(attempt[key]) for key in ("primary", "project"))
     candidate = attempt["candidate"]
-    review = args.review.read_text()
-    heading, _, findings = review.partition("\n")
-    require(heading == f'Candidate {candidate["head"]}' and findings.strip(),
-            "The review file must name the exact prepared candidate and include the Coordinator's findings.")
+    require(args.candidate == candidate["head"],
+            f"Name the exact prepared candidate that you checked. This attempt prepared {candidate['head']}.")
+    print(describe_unseen(attempt["unseen"]), flush=True)
     with source_locks(project) as locks:
         verify_source(attempt)
         target(attempt)
@@ -498,9 +515,8 @@ def land(path, attempt, args):
         checks = attempt["source_checks"].copy()
         checks.extend(check for check in configuration(config) if check not in checks)
         run = Path(tempfile.mkdtemp(prefix="checks-", dir=path.parent))
-        save(run / "review.json", {"candidate": candidate["head"], "review": review,
-                                  "expected_tip": attempt["tip"], "feature": attempt["feature"],
-                                  "checks": checks})
+        save(run / "request.json", {"candidate": candidate["head"], "expected_tip": attempt["tip"],
+                                   "feature": attempt["feature"], "unseen": attempt["unseen"], "checks": checks})
         print(f"Check evidence: {run}", flush=True)
         passed = True
         for number, check in enumerate(checks, 1):
@@ -696,14 +712,13 @@ def cleanup(path, attempt):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    preparation = commands.add_parser("prepare", help="rebase and archive OpenSpec in a detached worktree")
+    preparation = commands.add_parser("prepare", help="rebase and archive any OpenSpec change in a detached worktree")
     preparation.add_argument("--project", required=True, type=Path)
-    for name in ("run", "feature-branch", "base"):
+    for name in ("run", "feature-branch"):
         preparation.add_argument("--" + name, required=True)
-    preparation.add_argument("--linked-run", action="append", default=[])
     resume = commands.add_parser("finish-prepare", help="finish preparation after local setup or rebase resolution")
-    update = commands.add_parser("land", help="check, fast-forward, archive and clean up after review")
-    update.add_argument("--review", required=True, type=Path, help="file starting with Candidate <full SHA> followed by findings")
+    update = commands.add_parser("land", help="run every required check, fast-forward, archive and clean up")
+    update.add_argument("--candidate", required=True, metavar="COMMIT", help="full ID of the prepared candidate you checked")
     update.add_argument("--feedback-handoff", metavar="TOKEN", help="record the approved Observer handoff before cleanup")
     recovery = commands.add_parser("cleanup", help="retry evidence archive and cleanup after landing")
     for command in (resume, update, recovery):

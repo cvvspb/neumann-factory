@@ -68,12 +68,13 @@ class LandingFixture(unittest.TestCase):
         self.write(self.bin, "pnpm", f"""#!/bin/sh
 set -eu
 test "$pnpm_config_verify_deps_before_run" = false
-test "$*" = 'spec archive {self.change} --yes'
+test "$1 $2 $4" = 'spec archive --yes'
 openspec "$@"
 """).chmod(0o755)
         self.write(self.primary, "node_modules/.bin/openspec", f"""#!/bin/sh
 set -eu
 mkdir -p openspec/changes/archive openspec/specs/cap
+if [ "$3" != {self.change} ]; then mv "openspec/changes/$3" "openspec/changes/archive/2026-12-19-$3"; exit 0; fi
 cp {active}/specs/cap/spec.md openspec/specs/cap/spec.md
 rm {RETIRED_SPEC}
 mv {active} openspec/changes/archive/{self.archive_name}
@@ -85,7 +86,6 @@ test ! -d {lock} || exit 89
 if [ "$1" = first ]; then test -f file; fi
 printf 'checked %s\n' "$1"
 """).chmod(0o755)
-        self.review = self.area / "review.md"
         self.archive = self.home / ".local/share/neumann-factory/archive/factory-fixture/.agent/runs"
         self.lock = self.primary / ".git/neumann-factory/refs/heads/main.lock"
 
@@ -105,9 +105,9 @@ printf 'checked %s\n' "$1"
         return self.git(root, "rev-parse", "HEAD")
 
     def make_run(self, run, phase, candidate, **extra):
+        agreement = extra.pop("agreement", f"Deliver the accepted change at {self.proposal}.\n")
         return write_run(self.project / ".agent/runs" / run, project=self.project, config=self.config,
-                         base=self.base, candidate=candidate, phase=phase,
-                         agreement=f"Deliver the accepted change at {self.proposal}.\n", **extra)
+                         base=self.base, candidate=candidate, phase=phase, agreement=agreement, **extra)
 
     def advance(self, name="other", value="other feature\n"):
         self.write(self.primary, name, value)
@@ -123,21 +123,19 @@ printf 'checked %s\n' "$1"
             self.assertIn(error, result.stderr)
         return result.stdout
 
-    def prepare(self, *args, error=None):
+    def prepare(self, *, error=None):
         output = self.invoke("prepare", "--project", self.project, "--feature-branch", BRANCH,
-                             "--base", self.base, "--run", "run", *args, error=error)
+                             "--run", "run", error=error)
         return next((Path(line.removeprefix("Attempt: ")) for line in output.splitlines()
                      if line.startswith("Attempt: ")), None)
 
     def prepared(self, attempt):
         return json.loads(attempt.read_text())
 
-    def land(self, attempt, *, review_file=None, error=None):
-        candidate = self.prepared(attempt)["candidate"]["head"]
-        self.review.write_text(f"Candidate {review_file or candidate}\n"
-                               "Compared the feature, intervening changes and combined diff.\n")
-        self.invoke("land", attempt, "--review", self.review, error=error)
-        return candidate
+    def land(self, attempt, *, candidate=None, error=None):
+        prepared = self.prepared(attempt)["candidate"]["head"]
+        self.invoke("land", attempt, "--candidate", candidate or prepared, error=error)
+        return prepared
 
     def archived(self, attempt):
         return self.archive / "run/artifacts" / attempt.parent.name / "attempt.json"
@@ -182,14 +180,11 @@ class LandingTests(LandingFixture):
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), tip)
         self.assertEqual(self.git(self.project, "rev-parse", "HEAD"), self.feature)
 
-    def test_prepare_rejects_tampered_or_unrelated_original_assignment(self):
+    def test_prepare_rejects_a_tampered_original_assignment(self):
         record = self.project / ".agent/runs/run/run.json"
         original = record.parent / "assignments/001.md"
         original.write_text("Altered original assignment.\n")
         self.prepare(error="Saved assignment altered or missing")
-        self.proposal = "openspec/changes/unrelated/proposal.md"
-        self.make_run("run", "complete", self.feature)
-        self.prepare(error="proposal is absent from the verified feature")
         self.assertFalse(list((record.parent / "artifacts").glob("landing-*")))
 
     def test_prepare_judges_the_run_with_the_factory_completion_rules(self):
@@ -265,10 +260,41 @@ class LandingTests(LandingFixture):
         self.land(attempt)
         self.assertFalse(self.project.exists())
 
-    def test_prepare_rejects_ambiguous_proposal_selection(self):
-        self.proposal += " and openspec/changes/other/proposal.md"
-        self.make_run("run", "complete", self.feature)
-        self.prepare(error="single active OpenSpec proposal")
+    def test_a_delivery_can_have_no_openspec_change_or_several(self):
+        self.make_run("run", "complete", self.feature, agreement="Fix the export. See openspec/changes/gone/proposal.md.\n")
+        attempt = self.prepare()
+        prepared = self.prepared(attempt)
+        self.assertEqual((prepared["changes"], prepared["candidate"]["head"]), ([], self.feature))
+        self.assertTrue((Path(prepared["worktree"]) / self.proposal).is_file())
+        other = "openspec/changes/other/proposal.md"
+        self.write(self.project, other, "also accepted")
+        self.feature = self.commit(self.project)
+        self.make_run("run", "complete", self.feature, agreement=f"Deliver {self.proposal} and {other}.\n")
+        attempt = self.prepare()
+        self.assertEqual(self.prepared(attempt)["archived"], ["example", "other"])
+        landed = self.land(attempt)
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
+        self.assertEqual(self.git(self.primary, "log", "--format=%s", "-2"),
+                         "Archive OpenSpec change other\nArchive OpenSpec change example")
+        self.assertFalse(self.project.exists())
+
+    def test_prepare_refuses_work_that_main_already_contains(self):
+        self.make_run("run", "complete", self.feature, agreement="Fix the export.\n")
+        self.git(self.primary, "merge", "--ff-only", self.feature)
+        self.prepare(error="Local main already contains the verified feature")
+
+    def test_landing_shows_commits_that_the_verifier_did_not_see(self):
+        attempt = self.prepare()
+        self.assertEqual(self.prepared(attempt)["unseen"], [])
+        tip = self.advance()
+        output = self.invoke("prepare", "--project", self.project, "--feature-branch", BRANCH, "--run", "run")
+        unseen = f"{tip[:7]} fixture commit"
+        self.assertIn(f"Commits on local main that the Verifier did not see: 1\n  {unseen}", output)
+        attempt = Path(output.split("Attempt: ")[-1].strip())
+        output = self.invoke("land", attempt, "--candidate", self.prepared(attempt)["candidate"]["head"])
+        self.assertIn(unseen, output)
+        request, = self.archived(attempt).parent.glob("checks-*/request.json")
+        self.assertEqual(json.loads(request.read_bytes())["unseen"], [unseen])
 
     def test_unavailable_feedback_is_archived_without_blocking_cleanup(self):
         self.git(self.primary, "config", "--local", "neumannFactory.observerFeedback", "true")
@@ -299,17 +325,17 @@ class LandingTests(LandingFixture):
         lock = self.write(self.project, f".agent/runs/linked/artifacts/builder-{worker['id']}/worker.lock", "")
         with lock.open() as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            self.prepare("--linked-run", "linked", error="Run linked must be complete or cancelled")
+            self.prepare(error="Run linked must be complete or cancelled")
         combined_checks = [*self.checks, {"id": "merged", "argv": ["fixture-check", "merged"]}]
         tip = self.advance(".agent/project.json", json.dumps({**self.config, "checks": combined_checks}))
         unrelated = self.git(self.primary, "rev-parse", "HEAD")
         self.git(self.primary, "branch", "unrelated", unrelated)
-        attempt = self.prepare("--linked-run", "linked")
+        attempt = self.prepare()
         prepared = self.prepared(attempt)
         self.assertEqual(prepared["tip"], tip)
         self.assertEqual(self.git(self.project, "rev-parse", "HEAD"), self.feature)
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), tip)
-        self.land(attempt, review_file=self.feature, error="exact prepared candidate")
+        self.land(attempt, candidate=self.feature, error="exact prepared candidate")
         landed = self.land(attempt)
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
         self.assertTrue((self.primary / "openspec/specs/cap/spec.md").is_file())
@@ -355,7 +381,7 @@ fi
         self.assertFalse(original.with_name("update.json").exists())
         checker.write_text(check_script)
         retry = self.prepare()
-        self.land(retry, review_file=self.prepared(original)["candidate"]["head"], error="review file must name")
+        self.land(retry, candidate=self.prepared(original)["candidate"]["head"], error="exact prepared candidate")
         conflicting = self.advance("shared", "incompatible\n")
         failed = self.prepare(error="rebase failed")
         self.assertTrue(list(failed.parent.glob("rebase-*/stderr")))
@@ -399,6 +425,9 @@ fi
         self.prepare(error="dirty or has drifted")
         self.git(self.project, "update-index", "--no-assume-unchanged", "shared")
         attempt = self.prepare()
+        added = self.make_run("late", "cancelled", self.feature)
+        self.land(attempt, error="A run was added to or removed from the feature checkout")
+        shutil.rmtree(added.parent)
         candidate = Path(self.prepared(attempt)["worktree"])
         dirty = self.write(candidate, "untracked", "keep")
         self.land(attempt, error="dirty or has changed")

@@ -9,8 +9,7 @@ Before project work in each fresh session, read both base skills
 and [module-review](../skills/module-review/SKILL.md). Resolve links from
 this role in the named Factory checkout. Use the selected revision throughout,
 via a clean checkout or `git -C "$FACTORY" show "$REV:skills/<path>"`.
-There are no conditional skills. Read an extra skill only if the task names
-and needs it. Disclose missing skills and continue, blocking only steps
+Read any other skill that helps the task. Disclose missing skills and continue, blocking only steps
 whose procedure was explicitly required.
 
 When the engineer requests background delivery, follow the

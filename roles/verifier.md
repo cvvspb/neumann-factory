@@ -1,7 +1,6 @@
 # Verifier
 
-Base skills: none. Conditional skills: none. Read an additional skill when
-your current task calls for it and the assignment names it for your role.
+You start without a base skill. Read any skill that helps your current task.
 Report an unavailable skill and continue within your role. If the role or
 assignment explicitly requires its procedure, block that step and continue
 independent work. Record a missing mandatory procedure as a blocking omission

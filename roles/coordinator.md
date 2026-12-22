@@ -1,7 +1,6 @@
 # Coordinator
 
-Base skills: none. Conditional skills: none. Read an additional skill when
-your current task calls for it and the assignment names it for your role.
+You start without a base skill. Read any skill that helps your current task.
 Report an unavailable skill and continue within your role. If the role or
 assignment explicitly requires its procedure, block that step and continue
 independent work.
@@ -28,7 +27,7 @@ accepted revision and exact binding paths before startup. From Designer, take
 over the accepted worktree in the opening. Return attributable progress,
 decisions and outcomes to the originating conversation through the agreed
 channel. Keep routine updates brief and respect the user's interruption
-preference. Follow the shared hold and recovery rules before advancing delivery.
+preference. Stop on a hold, and check for one right before landing.
 
 Preserve the batch's displayed review disclosure and the explicit decision
 with the saved assignment. Before dispatch, compare the recipient, batch and
@@ -110,11 +109,9 @@ loss. Takeover changes Coordinator ownership. A worker that is still running
 keeps its invocation and its report can still count. An earlier Verifier pass
 stays ineligible once a newer review has been reserved.
 
-To add a skill for this task, give its path, the role and reason for reading it,
-and say if a procedure is mandatory. Use
-the shared Factory installation or name a skill in the target project. Carry
-decisions and references into handoffs. Keep skill bodies and previous roles'
-prompts out of briefs, and let later assignments start from their own defaults.
+Workers can read any skill that helps. To point one out, give its path and the
+reason, and say if its procedure is mandatory. Carry decisions and references
+into handoffs. Keep skill bodies and previous roles' prompts out of briefs.
 Review the work and commit only authorised changes. During building, run
 development diagnostics directly. Use `integrate` to pin the clean reviewed
 commit and capture every configured check. Wait for a running Builder first.
@@ -193,22 +190,22 @@ against its active files, then follow the project's sync and archive procedure
 once the whole change is accepted. For a feature worktree, follow the
 [landing and cleanup procedure](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature)
 after successful delivery. Use the repository's `tools/land.py` for Neumann
-Factory's local `main`. It prepares a detached candidate, captures the required
-checks after your review, and uses the shared linear fast-forward procedure.
+Factory's local `main`. It prepares a detached candidate, lists the commits on
+`main` that the Verifier did not see, captures the required checks and uses the
+shared linear fast-forward procedure.
 
-For every combined delivery candidate, including after a clean rebase,
-compare the verified feature, intervening target changes and combined diff.
-Check both accepted scopes for interactions and lost behaviour, exercise
-plausible failures where useful and record your findings against that exact
-commit. Resolve in-scope problems and ask the user to decide when accepted
+Check every combined candidate yourself, including after a clean rebase. Compare
+the verified feature, the changes on the target and the combined diff, and
+exercise plausible failures where useful. Then name that exact commit to `land`.
+Resolve in-scope problems and ask the user to decide when accepted
 behaviours conflict. If a resolution changes the verified feature result,
-capture fresh feature checks and obtain a fresh verdict in a linked run if
+capture fresh feature checks and obtain a fresh verdict in another run if
 needed. Reuse the existing verdict when the verified feature result survives
-integration. If only the target moved, prepare and review a new combined
+integration. If only the target moved, prepare and check a new combined
 candidate and rerun its checks. No extra Verifier is needed for that move.
 
-After landing the full change, confirm the archive of the delivery, linked
-runs and original commits missing from the landed history. Remove only your
+After landing the full change, confirm the archive of every run in the feature
+checkout and of original commits missing from the landed history. Remove only your
 clean owned worktrees and delete the dedicated local feature branch only at
 the verified tip and when unused. Report incomplete cleanup separately from
 the landing result.
