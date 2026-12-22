@@ -1,4 +1,6 @@
 """Selecting, starting, resuming and cancelling a run, and reading its record."""
+from datetime import datetime, timedelta, timezone
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -408,6 +410,27 @@ class RunLifecycleTests(FactoryCase):
                 self.assertEqual(self.call("integrate")["unreported_changes"],
                                  [] if covered else [self.unreported(*change)])
                 self.call("cancel")
+
+    def test_coverage_follows_the_saved_order_when_the_clock_goes_back(self):
+        start = datetime.now(timezone.utc)
+        clock = patch("neumann_factory.common.datetime")
+        clock.start().now.side_effect = (start - timedelta(minutes=step) for step in count())
+        self.addCleanup(clock.stop)
+        self.create_run()
+        facts = [self.unreported(*self.commit_change("first"))]
+        self.assertEqual(self.call("integrate")["unreported_changes"], facts)
+        for env in ({}, {"FACTORY_HOLD_LOCK": "1"}):    # Integration registers the second report itself.
+            self.call("repair")
+            self.build(expected=2 if env else 0, **env)
+            if env:
+                self.release_checkout_lock()
+            self.commit_change(f"built {env}")
+            with self.subTest("covered", env=env):
+                self.assertEqual(self.call("integrate")["unreported_changes"], facts)
+            self.call("repair")
+            facts.append(self.unreported(*self.commit_change(f"unreported {env}")))
+            with self.subTest("uncovered", env=env):
+                self.assertEqual(self.call("integrate")["unreported_changes"], facts)
 
     def test_a_run_with_a_finished_observer_turn_can_continue_and_complete(self):
         self.create_run()

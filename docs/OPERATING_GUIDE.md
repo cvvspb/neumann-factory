@@ -981,8 +981,8 @@ process group it names, or wait. Look at any side effects before you retry.
 Timeout and caught interruption stop the check's process group. A killed helper
 can leave a check or worker running.
 
-If referenced requirements drift, reconcile them with the agreement. Restore
-the agreed requirements, or ask the user to approve a change.
+If referenced requirements drift, reconcile them with the agreement. Have the
+Builder restore the agreed requirements, or ask the user to approve a change.
 
 ### Amend the agreement
 
@@ -1286,11 +1286,12 @@ evidence. A checkout-wide lock serializes helper writes and run selection. The
 helper releases it before starting a worker. Each checkout has one active run
 and one Builder.
 
-The coordinator commits only assignment files. Never automatically stage, reset,
+The Coordinator commits only assignment files. Never automatically stage, reset,
 clean or stash unrelated work. Ignored test output is allowed; unignored output
-makes a check diagnostic. Deliberately fix ignore rules, commit and recheck if
-appropriate. When switching checkouts, start a new run and record the previous
-run ID and reason for switching in its assignment.
+makes a check diagnostic. If the ignore rules need a fix, use `repair` to release
+the pin and give the edit to the Builder. The Coordinator then reviews and
+commits it and integrates again. When switching checkouts, start a new run and
+record the previous run ID and reason for switching in its assignment.
 
 The gate proves evidence consistency, not requirement completeness, verifier
 judgement or independent reasoning. Commands and local coordinators are trusted;

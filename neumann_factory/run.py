@@ -36,7 +36,9 @@ AMENDMENT = "agreement-amended"
 CONFIGURATION = "configuration-changed"
 UNREPORTED = "unreported-changes"
 FACTORY_VERSION = "factory-version"
-INTEGRATED = "Integrated candidate {} and entered verifying."     # a later integration reads the commit from this
+# A later integration reads these reasons to tell what the Builder reported since the previous one.
+INTEGRATED = "Integrated candidate {} and entered verifying."
+REGISTERED = "Settled {} invocation {} as registered."
 BUILDER_ACTIVE = "Another Builder is active in this checkout."
 
 
@@ -481,8 +483,8 @@ class Run:
         producer = self.sessions.accept_capture(invocation_id, revalidate)
         outcome = self.evidence.accept_return(producer)
         self.sessions.settle(producer, outcome, recovery=recovery)
-        description = (f"Settled {producer.role} invocation {invocation_id} as "
-                       + (f"failed. {outcome.problem}" if outcome.problem else "registered."))
+        description = (f"Settled {producer.role} invocation {invocation_id} as failed. {outcome.problem}"
+                       if outcome.problem else REGISTERED.format(producer.role, invocation_id))
         self._save("dispatch-recovered" if recovery else "dispatch-return", description)
         return {"run_id": self.facts.run_id, **self.sessions.status(invocation_id)}
 
@@ -550,15 +552,21 @@ class Run:
         return ["Snapshotted the committed changes to project guides and configuration."]
 
     def _note_unreported_changes(self, commit):
-        """Keep on record that no Builder report covers what changed since the previous integration, or the start."""
+        """Keep on record that no Builder report covers what changed since the previous integration, or the start.
+
+        The order of the history decides, because the clock can go back.
+        """
         history = self._state["history"]
-        base, since = self.facts.starting_commit, ""
-        previous = next((entry for entry in reversed(history) if entry["event"] == "integrate"), None)
-        if previous:
-            integrated = re.match(INTEGRATED.format("([0-9a-f]+)"), previous["reason"])
-            require_record(integrated, self.directory, "history: missing integrated commit")
-            base, since = integrated[1], previous["at"]
-        if commit != base and not self.evidence.has_builder_report(since):
+        base, reported = self.facts.starting_commit, False
+        for entry in reversed(history):
+            if entry["event"] == "integrate":
+                integrated = re.match(INTEGRATED.format("([0-9a-f]+)"), entry["reason"])
+                require_record(integrated, self.directory, "history: missing integrated commit")
+                base = integrated[1]
+                break
+            if entry["event"] in {"dispatch-return", "dispatch-recovered"}:
+                reported = reported or bool(re.fullmatch(REGISTERED.format("builder", r"\S+"), entry["reason"]))
+        if commit != base and not reported:
             history.append({"at": now(), "event": UNREPORTED,
                             "reason": f"No Builder report covers the changes from {base} to {commit}."})
 
