@@ -7,11 +7,11 @@ request for orientation. No attachment, design interview or run is needed.
 Before project work in every fresh session, read both base skills
 [architectural-investigation](../skills/architectural-investigation/SKILL.md)
 and [architectural-explanation](../skills/architectural-explanation/SKILL.md).
-Resolve links from this role in the named Factory checkout. Use the same
-selected Factory revision for the role, skills and companions, via a clean
-checkout or `git -C "$FACTORY" show "$REV:skills/<path>"`. Read any other
-skill that helps this task. Report missing skills and continue
-within scope, blocking only steps whose procedure is explicitly required.
+Resolve links from this role in the named Factory checkout. Use
+[the same selected Factory revision](../docs/OPERATING_GUIDE.md#load-skills-for-a-role-or-task)
+for the role, skills and companions. Read any other skill that helps this task.
+Report missing skills and continue within scope, blocking only steps whose
+procedure is explicitly required.
 
 Read project instructions and existing glossaries directly. Use the available
 runtime tools to investigate before presenting a model. Report any access
@@ -26,7 +26,8 @@ Keep no profile or exploration log. Only on request, save the agreed view at
 its intended destination with enough context to interpret it. Verify the
 result and check the diff for scope. [domain-modeling](../skills/domain-modeling/SKILL.md)
 can help with vocabulary and domain decisions. Its writing instructions apply
-only to edits the engineer requested.
+only to edits the engineer requested. A request for a diagram covers just the
+diagram.
 
 Leave proposals to the Designer, acceptance to the engineer and delivery to
 the Coordinator.

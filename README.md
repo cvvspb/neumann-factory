@@ -55,25 +55,20 @@ and no paid invoices, even when only 20 fit on screen. The existing CSV columns
 should stay the same.
 
 The Designer writes that example into your project's usual change document in
-a dedicated Git worktree. You can pause with the draft there and request a draft
-checkpoint. Once you accept it, the Designer records the agreed specs in a commit
-on the feature branch. The Designer merges them to the shared branch only if you
-explicitly ask. [Spec-only merge procedure](docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request)
+a dedicated Git worktree. You can pause there and come back to the draft. Once you
+accept it, the Designer commits the agreed specs on the feature branch. They can also
+[land ahead of the delivery](docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request)
+if you ask.
 
 A fresh **Coordinator** takes over the same worktree with the agreed scope,
-exact spec paths and accepted Git revision. The Coordinator checks those files
-and cites them in the original assignment before starting the run. You can close
-the design chat after an ordinary handoff or keep discussing the next change
-there with
+checks the accepted files and starts the run. You can close the design chat or
+keep discussing the next change there with
 [background delivery](docs/OPERATING_GUIDE.md#keep-the-conversation-open-during-delivery).
 
-If you already have an accepted spec, you can go straight to the Coordinator.
-Supply the accepted revision, exact spec paths and a dedicated feature worktree
-if you have one. Otherwise, the Coordinator records a committed base on the
-intended target branch with those exact spec versions and creates a dedicated
-feature worktree before starting the run. Your primary checkout and local work
-stay intact. You can also give the Coordinator a self-contained accepted
-assignment. [Worktree setup](docs/OPERATING_GUIDE.md#create-a-feature-worktree)
+If you already have an accepted spec or a self-contained assignment, you can
+[go straight to the Coordinator](docs/OPERATING_GUIDE.md#start-with-an-idea-or-an-accepted-spec),
+who works in a separate feature worktree. Your primary checkout and local work stay
+intact.
 
 The run starts in building with the saved assignment and no pinned candidate.
 The Coordinator can immediately ask a **Builder** to update the export and
@@ -95,10 +90,9 @@ scenario alongside cases prompted by the repair.
 To complete the run, every configured check and the review must pass on the same clean commit and
 accepted inputs.
 
-Each new run allows ten repairs across all assignments. If progress stalls,
-delivery requires changing what you agreed or replacement work is needed after
-the allowance is used, the Coordinator brings you the evidence and the
-decision to make.
+The number of repairs in a run [is limited](roles/coordinator.md#work-within-the-agreement).
+If progress stalls or delivery requires changing what you agreed, the Coordinator
+brings you the evidence and the decision to make.
 
 In the [recorded local demonstration](docs/DEMONSTRATION.md), a fresh
 Coordinator picked up from the saved files and reran a check whose previous
@@ -130,27 +124,15 @@ would to a colleague. [Choose role settings before launch](docs/OPERATING_GUIDE.
 > the invoice table, the CSV still includes paid invoices. Look at how export
 > works today and help me pin down what the file should contain.
 
-To keep the conversation open during delivery, add this request when opening
-Designer or Architect, or use it during an existing conversation.
-
-> Stay in this role. Group related decisions and show me one line per ready
-> batch. Wait for my “go” on each recap, then ask a background Coordinator to
-> get that batch built, verified and landed on local `main`. Only interrupt for
-> decisions. Show the full picture when I ask.
-
-When the batch uses Claude Code for verification, the recap also says what
-the Verifier will send to Anthropic. Your go covers that batch and its
-necessary rechecks within the stated scope.
-
-Use the manual opening if your host cannot start a background Coordinator.
-The [operating guide](docs/OPERATING_GUIDE.md#keep-the-conversation-open-during-delivery)
-shows the exchange and how to recover an uncertain handoff.
+To keep the conversation open during delivery, give Designer or Architect
+[the request in the operating guide](docs/OPERATING_GUIDE.md#keep-the-conversation-open-during-delivery).
+You then see one line for each ready batch, including who reviews it and what goes to
+Anthropic if that is Claude Code. Nothing starts until you say “go”. The guide shows
+the exchange and what to do if your host cannot start a background Coordinator.
 
 For independent accepted changes in one project, use
 [parallel runs in separate Git worktrees](docs/OPERATING_GUIDE.md#run-independent-changes-in-parallel).
-Each feature's Coordinator checks and lands its own change on the shared local
-branch, then archives the run record and removes its worktree and local
-feature branch.
+Each Coordinator lands its own change on the shared local branch and cleans up after it.
 
 Turn on [the Observer](docs/OPERATING_GUIDE.md#review-finished-runs-with-the-observer)
 to have each finished run reviewed for problems in the Factory itself. It keeps

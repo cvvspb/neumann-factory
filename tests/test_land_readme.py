@@ -3,6 +3,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 import json
 from pathlib import Path
+import subprocess
 import unittest
 
 from commands import write_command
@@ -54,16 +55,45 @@ TEXTS = (
 )
 
 
+# The files that tell agents and contributors what to do.
+INSTRUCTIONS = ("AGENTS.md", "README.md", "GLOSSARY.md", "docs/*.md", "evaluation/README.md", "roles/*.md",
+                "skills/**/*.md", "workflows/*.md")
+
+
 class LinkCheckTests(unittest.TestCase):
-    def test_code_and_prose_are_told_apart_and_doubt_refuses(self):
+    @classmethod
+    def setUpClass(cls):
         loader = SourceFileLoader("readme_links", str(SOURCE / "tools/readme_links.py"))
-        checker = module_from_spec(spec_from_loader(loader.name, loader))
-        loader.exec_module(checker)
+        cls.checker = module_from_spec(spec_from_loader(loader.name, loader))
+        loader.exec_module(cls.checker)
+
+    def test_code_and_prose_are_told_apart_and_doubt_refuses(self):
         for text, links, anchors in TEXTS:
             with self.subTest(text=text):
-                found, undefined = checker.references(text)
+                found, undefined = self.checker.references(text)
                 self.assertEqual((" ".join(name for _, name in found), undefined), (links, []))
-                self.assertEqual(" ".join(sorted(checker.headings(text))), anchors)
+                self.assertEqual(" ".join(sorted(self.checker.headings(text))), anchors)
+
+    def test_links_start_in_the_folder_of_their_file(self):
+        files = {"docs/a.md": "# A\n[b](b.md#b) [up](../README.md#top) [own](#a) [folder](../docs/)\n",
+                 "docs/b.md": "# B\n[a](docs/a.md)\n[up](../README.md#gone)\n", "README.md": "# Top\n"}
+        paths = {"docs", *files}
+        self.assertEqual(self.checker.check_links("docs/a.md", paths, files.get), 4)
+        with self.assertRaises(ValueError) as raised:
+            self.checker.check_links("docs/b.md", paths, files.get)
+        self.assertEqual(str(raised.exception), "docs/b.md:2: missing target docs/a.md\n"
+                                                "docs/b.md:3: missing heading ../README.md#gone")
+
+    def test_links_in_the_instruction_files_lead_somewhere(self):
+        listed = subprocess.check_output(["git", "ls-files", "-coz", "--exclude-standard"], cwd=SOURCE).decode()
+        files = {name for name in listed.split("\0") if name and (SOURCE / name).exists()}
+        paths = files | {str(parent) for name in files for parent in Path(name).parents}
+        for pattern in INSTRUCTIONS:
+            names = sorted({path.relative_to(SOURCE).as_posix() for path in SOURCE.glob(pattern)} & files)
+            self.assertTrue(names, pattern)
+            for name in names:
+                with self.subTest(name=name):
+                    self.checker.check_links(name, paths, lambda path: (SOURCE / path).read_text())
 
 
 class ReadmeLandingTests(LandingFixture):

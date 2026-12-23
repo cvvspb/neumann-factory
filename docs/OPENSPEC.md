@@ -1,7 +1,7 @@
 # OpenSpec for factory contributors
 
-Use the project-local CLI for substantive changes to the factory. From the
-factory root with Node 24 and pnpm 11.19.0, install the pinned development tools
+Use the project-local CLI for substantive changes to the Factory. From the
+Factory root with Node 24 and pnpm 11.19.0, install the pinned development tools
 and set `change` to an active change in your checkout.
 
 ```sh
@@ -13,44 +13,24 @@ pnpm spec status --change "$change"
 pnpm spec validate "$change" --strict
 ```
 
-The initial setup used `pnpm spec init . --tools none --no-animation`.
-The repository includes the resulting spec-driven project configuration. New
-clones can start with the install command above. The CLI works directly from
-the terminal. The Python helper and projects attached to it can run with just
+The repository already includes the spec-driven project configuration, first made
+with `pnpm spec init . --tools none --no-animation`. New clones can start with the
+install command above. The Python helper and projects attached to it need only
 Python and Git.
 
-Once the problem and one success example are clear, the Designer creates or
-reuses a dedicated feature worktree before the first spec write. From that
-worktree, use `pnpm spec new change <name>` to create a substantive Factory
-change and draft its proposal, behavioural deltas and any binding design
-choices. Leave a paused draft available at its worktree path and commit a
-draft checkpoint only on request.
+**Draft.** The [Designer](../roles/designer.md) uses `pnpm spec new change <name>` in the
+feature worktree and drafts the proposal, behavioural deltas and any binding design
+choices there. `tasks.md` is the editable checklist, outside the agreement.
 
-When the user accepts the specs, the Designer commits the agreed files on the
-feature branch or identifies the existing commit containing their accepted
-versions. Hand the existing worktree, its base and branches, the accepted
-revision and exact binding paths to a fresh Coordinator. `tasks.md` stays
-editable as delivery guidance outside the binding inputs.
+**Deliver.** The Coordinator cites the active proposal
+[in the original assignment](../workflows/change.md#deliver-an-accepted-change).
 
-An actionable accepted spec can go straight to the Coordinator. Supply the
-accepted project revision and exact binding paths. The Coordinator uses the
-supplied dedicated feature worktree or records a committed base on the intended
-target branch with those exact spec versions and creates a dedicated feature
-worktree before `start`. The accepted revision can precede the base. The primary
-checkout's branch and local work stay intact. Record the revision and exact
-paths, including the active proposal, in the original assignment passed to
-`start FILE`. [Change workflow](../workflows/change.md)
+**Land only the specs.** When the user asks for it, strictly validate the active change
+with the local CLI first. Then follow the
+[spec-only procedure](OPERATING_GUIDE.md#merge-accepted-specs-on-request). The script runs
+the configured checks on the candidate, including `pnpm spec validate --all --strict`.
 
-The Designer lands accepted specs on `main` only on explicit request, with
-`tools/land.py prepare --specs`. Strictly validate the active change with the
-local CLI first. The script runs the configured checks on the candidate,
-including `pnpm spec validate --all --strict`. Report the landing revision or
-blocker and retain the feature worktree.
-[Spec-only merge procedure](OPERATING_GUIDE.md#merge-accepted-specs-on-request)
-
-Keep the change active while its bounded runs are being verified. When the
-whole delivery is accepted, `tools/land.py prepare --run` syncs the deltas into
-`openspec/specs/` and archives the change in the detached candidate. Review the
-combined diff before `land` runs the required checks. Earlier handoffs remain
-available at their recorded revisions.
+**Land the change.** After the last run, `tools/land.py prepare --run` syncs the deltas into
+`openspec/specs/` and archives the change in the detached candidate. Earlier handoffs
+remain available at their recorded revisions.
 [Landing procedure](OPERATING_GUIDE.md#land-and-clean-up-your-feature)

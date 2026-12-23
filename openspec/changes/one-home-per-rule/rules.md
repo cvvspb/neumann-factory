@@ -25,9 +25,9 @@ means that role file.
 **Mention** is a few words, with a link if the reader needs the rest. It repeats no
 condition. A dash means that no other file says it.
 
-**Marks.** *Differs* points to [Copies that differ](#copies-that-differ). *Remove?* points
-to [Rules to remove?](#rules-to-remove). A rule marked *Remove?* keeps the home shown
-here until the Coordinator decides.
+**Marks.** *Differs* points to [Copies that differ](#copies-that-differ). *Candidate* points
+to [Candidates for a later change](#candidates-for-a-later-change). This change removes
+none of them, so each keeps the home shown here.
 
 ### Choices behind the homes
 
@@ -57,7 +57,7 @@ here until the Coordinator decides.
 | SK2 | Any agent may read another skill that helps its task. | C:3, C:112, B:3, V:3, A:12, D:46, E:12-13, G:363 | C intro, B, V, A, D, E | – |
 | SK3 | Report an unavailable skill and continue. If the role or assignment explicitly requires its procedure, block that step and continue other work. | C:4-6, B:4-6, V:4-6, A:12-13, D:46-48, E:13-14, W:35-36, G:368-370 | C intro, B, V, A, D, E | – |
 | SK4 | A Verifier records a missing mandatory procedure as a blocking omission and withholds a pass. | V:6-7, G:369-370 | V | – |
-| SK5 | In each fresh session, read the role's base skills before other work. The caller need not list them. | D:3-5, A:7-9, E:7-9, W:31-32, G:334-338 | D, A, E | – |
+| SK5 | In each fresh session, read the role's base skills before other work. The caller need not list them. | D:3-5, A:7-9, E:7-9, W:31-32, G:334-338 | D, A, E. G Skills for what the caller need not do. | – |
 | SK6 | Base skills: Designer `grilling`. Architect `architectural-investigation` and `module-review`. Explorer `architectural-investigation` and `architectural-explanation`. | D:3-6, A:7-9, E:7-9, G:347-351, G:358 | D, A, E | – |
 | SK7 | Read a conditional skill when its trigger occurs. The Designer reads `domain-modeling` when shaping terms, clarifying a domain relationship or recording an architectural decision. | D:41-44, W:32-33, G:337-338, G:358-360 | D | – |
 | SK8 | The Observer starts without a base skill. | G:361 | G Skills | – |
@@ -89,7 +89,7 @@ here until the Coordinator decides.
 | AU11 | If acceptance is impossible within scope, or waiting would cause substantial avoidable rework, pause the affected work. Promptly give the user the evidence, options, cost of delay and a recommendation. Continue independent work. | C:175-178, R:98-101 | C Agreement | R |
 | AU12 | Commit only authorised changes. Never automatically stage, reset, clean or stash unrelated work. | C:115, G:686-687, G:1038-1039, W:87, AG:35 | C Changes | – |
 | AU13 | Start directly from an actionable accepted assignment or spec. No design session is needed. | C:8, W:29, G:177-179, OS:35, R:70-76 | C intro | W intro, G Start, R |
-| AU14 | Read the project instructions, the accepted requirements and the pinned workflow. | C:42, W:38, W:153-154 | C intro | – |
+| AU14 | Read the project instructions, the accepted requirements and the pinned workflow. Inspect the checkout first. | C:42, W:38, W:153-154 | C intro for reading, W1 for the checkout | – |
 | AU15 | A checkout-wide lock serialises helper writes and is released before a worker starts. | G:1034-1035 | G Workers | – |
 
 ## Worktrees
@@ -121,7 +121,7 @@ here until the Coordinator decides.
 | PR1 | Requires Python 3.10+, Git, macOS or Linux and an installed agent runtime. The helper uses only the standard library. | G:7-10, R:109-111 | G intro | R |
 | PR2 | `FACTORY` is the absolute path of the Factory checkout. The command loads the helper from there and checks it against the selected revision. | G:14-16, G:401, R:117 | G Project | R |
 | PR3 | Run commands anywhere inside the target worktree. From elsewhere, put `--project` with the checkout root before the command. | G:16-24, G:402, C:87-88, W:54-55, R:117-121 | G Project | W1, R |
-| PR4 | An explicit subdirectory or a missing worktree is refused. *Remove?* RM5 | G:26-27 | G Project | – |
+| PR4 | An explicit subdirectory or a missing worktree is refused. *Candidate* RM5 | G:26-27 | G Project | – |
 | PR5 | Relative paths of assignment and brief files start where the command runs. | G:27-28 | G Project | – |
 | PR6 | `.agent/project.json` has a flat `documents` list and a `checks` list, each with at least one entry. | W:46-49, G:376-391 | G Attach | W1 |
 | PR7 | Documents are existing files relative to the project root, outside `.agent/` and `.git/`. The helper adds root `AGENTS.md`. Name all others. | W:47-49, G:390-393 | G Attach | – |
@@ -129,7 +129,7 @@ here until the Coordinator decides.
 | PR9 | `init` fills a missing `project_id` and `framework_ref`, keeps both when repeated and adds the `/.agent/runs/` ignore rule. You can supply both values yourself. | W:51-52, G:404-416 | G Attach | – |
 | PR10 | If Git hides the configuration or already tracks run files, resolve that before you retry `init`. | G:416-417 | G Attach | – |
 | PR11 | Commit the attachment on its own, separate from other work. | W:52-53, G:417-418 | G Attach | W1 |
-| PR12 | Use a clean fixture when unrelated work prevents an honest committed candidate. *Remove?* RM2 | W:53-54 | W1 | – |
+| PR12 | Use a clean fixture when unrelated work prevents an honest committed candidate. *Candidate* RM2 | W:53-54 | W1 | – |
 | PR13 | Keep the records of earlier runs intact. | G:418 | G Attach | – |
 
 ## Assignment and start
@@ -148,7 +148,7 @@ here until the Coordinator decides.
 | ST8 | A run starts in building with a starting commit and no pinned candidate. Delivery commands use the checkout's sole active run. | C:52, W:74-76, G:679-681, R:78 | G Run | – |
 | ST9 | The list of commands. | G:678-680 | G Run | – |
 | ST10 | The handoff holds the saved agreement and dispatch instructions. Read it and dispatch the Builder directly. | C:53, W:75-76, G:683-684 | W3 | – |
-| ST11 | A new run in another checkout, or one that replaces an earlier run, names the earlier run ID and the reason in its assignment. | W:132-133, G:1042-1043 | W2 | – |
+| ST11 | When you switch checkouts, start a new run. A run that replaces an earlier one names the earlier run ID and the reason in its assignment. | W:132-133, G:1042-1043 | W2 | – |
 
 ## Role settings and launch
 
@@ -158,7 +158,7 @@ here until the Coordinator decides.
 | RS2 | With one runtime or model for every role, each role still has its own session. | G:190-191, C:225-227 | C Changes | – |
 | RS3 | Explorer and Architect have their own settings, and only `roles explorer` or `roles architect` selects them. Saved runs hold the four delivery roles. | G:193-197 | G Settings | – |
 | RS4 | Personal defaults are in `~/.config/neumann-factory/role-defaults.json`. A missing file is fine, an invalid one stops the launch, and a change leaves saved runs alone. | G:199-200, G:204-212 | G Settings | – |
-| RS5 | The former Git setting is ignored. Move its file here. *Remove?* RM4 | G:200-202 | G Settings | – |
+| RS5 | The former Git setting is ignored. Move its file here. *Candidate* RM4 | G:200-202 | G Settings | – |
 | RS6 | `roles` in `.agent/project.json` has the same format. Project and user entries name a runtime. A caller's file can set only a model or effort. | G:214-217, G:241, G:398-399 | G Settings | G Attach |
 | RS7 | Order: caller, project, user, shipped. Fields inherit only within the chosen runtime. A caller who switches runtime gives a model and any effort that cannot be inherited. | G:219-224 | G Settings | – |
 | RS8 | `roles [ROLE] [--overrides FILE]` always resolves fresh choices. `resume` returns the saved ones. | C:63-65, G:219-221, G:767 | G Settings | – |
@@ -218,7 +218,7 @@ here until the Coordinator decides.
 | ID | Rule | Now | Home | Mention |
 | --- | --- | --- | --- | --- |
 | CO1 | The line for a batch names the reviewer from `roles verifier`, with the overrides planned for the run. For Claude Code it also names the recipient, the material and the rechecks. | W:173-175, W:186-189, A:17-18, D:105, G:113, G:118-126, R:141-143 | W Background | A, D, G Keep, R |
-| CO2 | Before a dispatch to Claude Code, check that the user's consent covers the actual recipient, batch and material. Compare the run's saved Verifier and the proposed review. | C:34-35, C:92-93, G:917-918 | C Send | W5, G Workers |
+| CO2 | Before any dispatch, compare the recipient, batch and material with the run's saved Verifier and the proposed review. Before sending material to Claude Code, confirm that the user's consent covers the actual recipient, batch and material. | C:34-35, C:92-93, G:917-918 | C Send | W5, G Workers |
 | CO3 | Ask in the original conversation before sending if consent is missing, the recipient changed or more material is needed. | C:37-38, W:175-176 | C Send | – |
 | CO4 | The approval in the original assignment covers necessary rechecks and repairs of that batch, also after a resume. | C:35-37, C:38-39, R:142-143 | C Send | – |
 | CO5 | A role default or the approval of another batch is no consent. | C:40 | C Send | – |
@@ -231,7 +231,7 @@ here until the Coordinator decides.
 | ID | Rule | Now | Home | Mention |
 | --- | --- | --- | --- | --- |
 | IN1 | During building, run single checks and diagnostics directly. They do not count. | C:115-116, W:62-63, W:87-88, G:686 | W3 | – |
-| IN2 | The Coordinator never edits the project's files during a run. The Builder makes every change to code, tests, guides and configuration, also repairs. | C:12-13, C:217-219, W:85-87, G:684-685, D:120 | C Changes | W3, D, G Run |
+| IN2 | The Coordinator never edits the project's files during a run. The Builder makes every change to code, tests, guides and configuration, also repairs. | C:12-13, C:217-219, W:85-87, G:684-685, D:120 | C Changes | W3, D |
 | IN3 | The Coordinator writes assignments, briefs, amendments and checklists, reviews the Builder's work and commits it. | C:115, C:219-220, W:87, G:686-687 | C Changes | W4 |
 | IN4 | Give a problem found in review to the Builder in a brief, after `repair` if the candidate is pinned. Make no fix yourself, however small. | C:222-224 | C Changes | – |
 | IN5 | One runtime for every role, or one agent asked to run the whole process, still means a separate Builder and Verifier. | C:225-227 | C Changes | – |
@@ -257,7 +257,7 @@ here until the Coordinator decides.
 | --- | --- | --- | --- | --- |
 | RV1 | Start the first Verifier independently of the Builder. Keep the Builder's conclusions, solution summaries, inline diffs and implementation tests out of the opening. | C:129, C:131-132, W:100-101, R:41-44, R:86 | C Brief | W5 |
 | RV2 | A focused first brief cites the state before the change, the accepted requirements, the pinned candidate and the captures. | C:129-131 | C Brief | – |
-| RV3 | Give each review the agreement, the requirements and references to the current candidate and evidence. *Remove?* RM8 | C:125-126, W:103-104 | C Brief | – |
+| RV3 | Give each review the agreement, the requirements and references to the current candidate and evidence. *Candidate* RM8 | C:125-126, W:103-104 | C Brief | – |
 | RV4 | You may request a review while a check fails. Completion needs every check to pass. | C:95-96, W:64, G:732-733, V:108-109 | W5 | V |
 | RV5 | Continue the Verifier after a repair or revised assignment. Request a fresh one if its context is unavailable, exhausted or unreliable. | C:136-139, W:102, R:93-94 | C Brief | – |
 | RV6 | A fresh Verifier follows the initial procedure and a continued one the recheck procedure. | C:133-134, C:137-139, W:100-103, G:874-875, G:886-888 | V. The Factory's opening says which applies. | – |
@@ -282,13 +282,13 @@ here until the Coordinator decides.
 | RP9 | When evidence conflicts, a failure repeats or progress is inconsistent, study the saved evidence before another repair. | C:161-162 | C Agreement | – |
 | RP10 | The attempt started by the last repair can still be integrated, verified and completed. | W:124-125, G:838-839 | G Repair | – |
 | RP11 | A moved candidate, a missing guide or a missing check directory stops integration, a review and completion. Altered check output stops a review. `repair` and a Builder dispatch go ahead and list these as `known_problems`. | C:164-168, W:111-112, G:829-833 | G Repair | W6 |
-| RP12 | After drift, restore the pinned state, or return to building with `repair`. | C:165-166, W:110-111, G:719, G:822-824 | W6 | G Repair |
+| RP12 | After drift, restore the pinned state, or return to building with `repair`. | C:165-166, W:110-111, G:719, G:822-824 | W6 | – |
 | RP13 | Have the Builder restore missing guides and check directories before you integrate again. | C:167-168, W:112-113, G:834-835 | W6 | – |
 | RP14 | An altered agreement or a changed project identity stops both. Restore it. | W:89, G:833-834 | G Repair | – |
 | RP15 | A missing or unsafe directory never sends a check to the project root. | G:835-836 | G Repair | – |
 | RP16 | Give the Builder the current assignment and the findings with the original agreement. | W:119-120, C:222-223, R:89-91 | C Brief | – |
 | RP17 | Continue the Builder by default. You may choose a fresh one. | W:118, W:122-123, G:871-872, R:89-90 | C Brief | – |
-| RP18 | Confirm that its previous turn has ended. *Remove?* RM3 | W:118-119 | C Brief | – |
+| RP18 | Confirm that its previous turn has ended. *Candidate* RM3 | W:118-119 | C Brief | – |
 | RP19 | Integrate the reviewed repair and obtain a new verdict. | W:124-125, R:91-92 | W6 | R |
 
 ## Amending and cancelling
@@ -303,10 +303,10 @@ here until the Coordinator decides.
 | AM4 | If a worker says that the agreement seems wrong, look into it and bring the user the evidence. | C:182-184 | C Agreement | – |
 | AM5 | A worker who finds the agreement wrong says so in the report and leaves the agreement alone. The Factory refuses run changes from a worker's session. | B:11-12, V:13-14, G:815-817 | B, V. G Amend for the refusal. | – |
 | AM6 | If a cited requirement drifts during the run, compare it with the agreement. Have the Builder restore it, or ask the user to approve a change. | C:126-127, G:799-800 | C Agreement | – |
-| AM7 | If the configuration changed after integration, use `repair` before `amend`. *Remove?* RM6 | G:817-818 | G Amend | – |
+| AM7 | If the configuration changed after integration, use `repair` before `amend`. *Candidate* RM6 | G:817-818 | G Amend | – |
 | CN1 | `cancel [REASON]` ends delivery. The reason stays in local history, goes to the Observer if it is on, and never into a trace. | C:169-170, W:129-132, G:848-853 | G Repair | W7 |
 | CN2 | Account for surviving workers before you cancel, and stop any that still runs. | W:129-130, G:848 | W7 | – |
-| CN3 | Integration and repair write their own history. *Remove?* RM7 | C:171, W:130, G:853 | G Repair | – |
+| CN3 | Integration and repair write their own history. *Candidate* RM7 | C:171, W:130, G:853 | G Repair | – |
 
 ## Returning to a run
 
@@ -375,7 +375,7 @@ here until the Coordinator decides.
 | LA23 | Another command is running, the target lock is held, or preparation was interrupted, with the only allowed use of `--force`. | G:618-630 | G Stops | – |
 | LA24 | Evidence changed, `land` was interrupted, cleanup is incomplete, or another version prepared the attempt. | G:631-642 | G Stops | – |
 | LA25 | Another project lands its own way. A safe update checks the exact commit on a recorded tip, takes a shared lock, confirms the tip and never forces. Confirm the landing and the copied records before cleanup. | G:646-652, AG:9 | G Other project | W8, G Preflight |
-| LA26 | Stop after the applicable delivery steps. *Remove?* RM1 | W:151 | W8 | – |
+| LA26 | Stop after the applicable delivery steps. *Candidate* RM1 | W:151 | W8 | – |
 
 ## Landing only the specs
 
@@ -406,7 +406,7 @@ here until the Coordinator decides.
 | BG11 | If the host cannot open a Coordinator, say so and give the user the same brief to open by hand. | W:193-194, G:133-136, R:145 | W Background | G Keep, R |
 | BG12 | Correct a landed change with a new change and a running one with an amendment. | W:194-196, G:116 | W Background | – |
 | BG13 | Return progress, decisions and outcomes to the original conversation. Keep them brief and respect the user's wish about interruptions. | C:28-31, G:104-105, G:140-141 | C Report | G Keep |
-| BG14 | Check the host's session lifetime and return channel. *Remove?* RM9 | C:55-56 | C Own | – |
+| BG14 | Check the host's session lifetime and return channel. *Candidate* RM9 | C:55-56 | C Own | – |
 | BG15 | The host governs sessions, permissions, return messages and whether delivery outlives a closed chat. | G:132-133 | G Keep | – |
 | BG16 | The request that starts this route, the example exchange, and where the status of a batch comes from. | G:97-127, G:141-144, R:133-139 | G Keep | R |
 
@@ -431,7 +431,7 @@ The Designer role is the home of this group.
 | DE13 | On a pause, leave the draft in the worktree and report its path and branch. Commit a checkpoint only on request, and report it. | D:77-79, W:13-14, G:158-160, OS:26-27, R:58-59 | D | R |
 | DE14 | At acceptance, show where each consequential agreement stands, also delegated choices and deferred scope. Correct gaps. Leave routine choices to delivery. | D:81-85, W:16-17 | D | – |
 | DE15 | Confirm the primary change and each other binding file with the user. | D:87-89 | D | – |
-| DE16 | Commit the agreed files on the feature branch, or name a commit there that holds them. Keep unrelated changes out. That commit is the accepted revision. | D:89-92, W:17-19, G:160-162, OS:29-31, R:59-60 | D | OS, R |
+| DE16 | Commit the agreed files on the feature branch, or name a commit there that holds them. Keep unrelated changes out. That commit is the accepted revision. | D:89-92, W:17-19, G:160-162, OS:29-31, R:59-60 | D | R |
 | DE17 | Hand over with the opening in the role: paths, branches, base, outcome, revision, binding files, guidance, spec landing and launch settings. | D:101-104, D:110-121, W:23-26, G:168-173, OS:31-32, R:63-64 | D | W1, G Start |
 | DE18 | For background delivery, add how to reach the conversation, the review scope and the go. Send it to the Coordinator and give the user a short receipt. Otherwise give them the opening. | D:104-108, G:140 | D | – |
 | DE19 | When the user asks for a new chat, open it in the existing worktree with the host's action. If it needs a manual step, give the user the opening and settings. | D:123-128, W:26-27, G:165, G:167-168 | D | G Start |
@@ -439,7 +439,7 @@ The Designer role is the home of this group.
 | DE21 | Stop editing at handoff. The Coordinator owns delivery, and the user can close the design chat and continue there. | D:129-131, W:27-29, C:54-55, G:173-174, R:65-66 | D | G Start, R |
 | DE22 | Keep related decisions in one draft. Continue the interview during delivery, with another worktree for the next design. | D:24, D:26 | D | – |
 | DE23 | Use the available tools for specs, validation and agreed local Git operations. | D:18-19 | D | – |
-| DE24 | A consumer project need not use OpenSpec. | G:155-156, AG:9 | G Start | – |
+| DE24 | A consumer project need not use OpenSpec. | G:155-156, AG:9 | G Start | AG |
 
 ## Explorer and Architect
 
@@ -552,7 +552,7 @@ The role keeps its text.
 | MA14 | How to run all tests or single modules. Tests use temporary repositories and isolated home directories. | G:1012-1021 | G Helper | – |
 | MA15 | Install the pinned tools with Node 24 and pnpm. The CLI commands. New clones need only the install. | OS:3-20 | OS | – |
 | MA16 | Create a change with `pnpm spec new change <name>` in the feature worktree. | OS:24-26 | OS | – |
-| MA17 | A new rule goes to one home: a role, the workflow or the guide, by the table in the proposal. Others link to it. | new, from the proposal | AG | – |
+| MA17 | A new rule goes to one home: a role, the workflow or the guide, by the table in `AGENTS.md`. Others link to it. The table stands there because the proposal moves to the archive. | new, from the proposal | AG | – |
 | TR1 | `tools/trace_run.py` prints a finished run's trace. What it holds, leaves out and refuses. | G:975-987 | G Trace | – |
 | TR2 | What a Codex log adds, and which model and outcome the trace shows. | G:989-995 | G Trace | – |
 | TR3 | How to set up and use `--langsmith`, also from another checkout. Delivery neither traces nor reads these settings. | G:997-1008 | G Trace | – |
@@ -598,9 +598,9 @@ report it. The Coordinator role says so only for a review that the host denies (
 no role mentions escalation. Adding either would be a new rule, so this change leaves it
 alone.
 
-## Rules to remove?
+## Candidates for a later change
 
-For the Coordinator to decide. The homes above apply if the answer is no.
+A later change could remove these rules. This one keeps each in its home above.
 
 | ID | Rule | Reason |
 | --- | --- | --- |

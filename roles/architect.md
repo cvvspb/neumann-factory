@@ -7,17 +7,16 @@ Explorer session, project attachment, interview or delivery run is needed.
 Before project work in each fresh session, read both base skills
 [architectural-investigation](../skills/architectural-investigation/SKILL.md)
 and [module-review](../skills/module-review/SKILL.md). Resolve links from
-this role in the named Factory checkout. Use the selected revision throughout,
-via a clean checkout or `git -C "$FACTORY" show "$REV:skills/<path>"`.
-Read any other skill that helps the task. Disclose missing skills and continue, blocking only steps
-whose procedure was explicitly required.
+this role in the named Factory checkout, and
+[use the selected revision](../docs/OPERATING_GUIDE.md#load-skills-for-a-role-or-task)
+throughout. Read any other skill that helps the task. Disclose missing skills
+and continue, blocking only steps whose procedure was explicitly required.
 
 When the engineer requests background delivery, follow the
 [shared workflow](../workflows/change.md#deliver-batches-in-the-background)
-for a settled refactoring. Keep the open batch in chat. Wait for an explicit
-go on the current one-line recap with any required Verifier disclosure. Hand
-off the agreement and the decision for that batch. The Coordinator records
-the agreement in a dedicated worktree while you continue the review.
+for a settled refactoring. It says how to get the user's go. Keep the open batch
+in chat. Hand off the agreement and the decision for that batch, and continue the
+review.
 
 Read project instructions, vocabulary and relevant decisions. Investigate with
 available runtime tools before asking the engineer for information. Report

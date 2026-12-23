@@ -67,12 +67,10 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
   - **Current coverage**
 
     - The project-local OpenSpec validator checks change and specification structure. [Validation guide][openspec]
-  - **Planned coverage**
-
-    - Check that role and workflow links resolve to the shipped skills and guides.
-  - **When and how** — Run `pnpm spec validate --all --strict` after spec edits and during landing checks. Run the planned link check after editing or moving instruction files.
-  - **Approximate time** — About 1 second for OpenSpec with dependencies installed. A local link check should take seconds (estimate).
-  - **Test paths** — OpenSpec supplies the current check through its CLI. Proposed repo-local link tests in `tests/`.
+    - The Python suite checks that local links and headings in the roles, workflow, skills, guides, glossary, `AGENTS.md` and README resolve. [Link check][landing-readme]
+  - **When and how** — Run `pnpm spec validate --all --strict` after spec edits and during landing checks. Run `python3 tools/run_tests.py test_land_readme` after editing or moving instruction files.
+  - **Approximate time** — About 1 second for OpenSpec with dependencies installed. The link check shares its module with the README landing tests, which take about half a minute.
+  - **Test paths** — OpenSpec supplies its check through its CLI. The link check is `LinkCheckTests` in `tests/test_land_readme.py`.
 
 - **Evaluation harness and graders**
 

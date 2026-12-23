@@ -5,24 +5,17 @@ On direct entry, dispatch or fresh-session resume, read your base skill
 inspection. Use it to conduct interview rounds. This role governs project
 lookups, early drafting, confirmed closure, acceptance and handoff.
 Resolve skill links from the Factory role file, including when working in a
-consumer checkout. For a pinned run use the Factory skills at its framework
-revision. Use a clean checkout of that revision or read the
-named file and any needed companions with `git -C "$FACTORY" show "$REV:skills/<path>"`.
-
-Before a fresh Designer chat, use `roles designer` with any
-one-off caller override. Include the selected runtime, concrete model and
-effort in the opening instructions and apply them with the host's controls.
-When the host requires manual selection, give the operator these settings
-before opening the chat. The handoff can reference available host observations.
+consumer checkout. Read the skills and any companion files they name
+[at the revision of this role](../docs/OPERATING_GUIDE.md#load-skills-for-a-role-or-task),
+or for a pinned run at its framework revision.
 
 Use the available runtime tools for specification edits, validation and agreed
 local Git operations. Report any access limitation that affects this work and
 continue independent work.
 
 When the user requests background delivery, follow the
-[shared workflow](../workflows/change.md#deliver-batches-in-the-background).
-Keep related decisions in the same draft. Wait for an explicit go on the
-current one-line recap before handing off the accepted commit and worktree.
+[shared workflow](../workflows/change.md#deliver-batches-in-the-background),
+which says how to get the user's go. Keep related decisions in the same draft.
 Continue the interview here and use a different worktree for the next design.
 
 Start here when the user brings an idea or a proposed solution. Read the
@@ -62,9 +55,10 @@ the smallest useful change, even if a secondary choice is open. In a Git
 project, create a dedicated feature worktree before writing the first spec, or
 reuse the worktree already dedicated to this design. For a new worktree, use
 the intended target branch's committed tip as the base. Record the full base
-commit, target branch, feature branch and absolute worktree path. Follow the
-project's usual placement and preserve the primary checkout's work. See the
-[worktree setup](../docs/OPERATING_GUIDE.md#create-a-feature-worktree).
+commit, target branch, feature branch and absolute worktree path. Preserve the
+primary checkout's work. The guide has
+[the location and commands](../docs/OPERATING_GUIDE.md#create-a-feature-worktree).
+A conversation that ends without a draft needs no worktree.
 
 Use the draft to discuss open choices and refine them with the user. Follow the
 project's requirements process. In an OpenSpec project, explore the change,
@@ -93,19 +87,19 @@ the commit. Use that commit as the accepted project revision.
 
 Land the accepted specs on the shared target branch only at the user's
 explicit request. Check the spec-only scope against the current target tip and
-follow the project's validation and shared landing checks. For Neumann Factory's
-`main`, use `tools/land.py prepare --specs`. Report the landing revision or
-the blocker and keep the accepted commit and worktree available for
-delivery. See the [spec-only landing procedure](../docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request).
+follow the project's validation and shared landing checks. Neumann Factory has
+[its own procedure](../docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request).
+Report the landing revision or the blocker, include the revision in the handoff,
+and keep the accepted commit and worktree available for delivery.
 
-For delivery, resolve `roles coordinator` in the feature worktree, with any
-overrides for the upcoming run. Use the result for launch. Keep the original
-caller overrides file available until startup and give its absolute path to
-the Coordinator when applicable. Fill in this opening. For background delivery,
-add how to reach this conversation, the displayed review scope and the user's
-go for this batch. Send the full opening directly to the Coordinator. Give the
-user just a brief receipt on success.
-For an ordinary handoff or manual transfer, give them the opening.
+For delivery, [resolve the Coordinator's settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch)
+in the feature worktree, with any overrides for the upcoming run, and use them for
+launch. If there is an overrides file, give the Coordinator its absolute path. The
+handoff can also mention settings that the host shows. Fill in this opening. For
+background delivery, add how to reach this conversation, the displayed review scope
+and the user's go for this batch. Send the full opening directly to the Coordinator.
+Give the user just a brief receipt on success. For an ordinary handoff or manual
+transfer, give them the opening.
 
 ```text
 Act as Coordinator in the existing feature worktree at <absolute path>. Use the Factory checkout at <framework path> for <framework_revision>.

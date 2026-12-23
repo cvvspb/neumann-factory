@@ -159,37 +159,45 @@ def references(readme):
     return links, [(number, label) for number, label in uses if label.casefold() not in definitions]
 
 
-def check_links():
-    """Return the number of local links. A link has to lead to a committed file, as an ignored one stays behind."""
-    paths = set(git("ls-tree", "-rtz", "--name-only", "HEAD").split("\0"))
-    readme = git("cat-file", "blob", "HEAD:README.md")
-    if "\0" in readme:
-        raise ValueError("README.md must be text.")
+def check_links(name, paths, read):
+    """Return the number of local links in a Markdown file. Each has to lead to one of the paths.
+
+    Paths are relative to the root of the repository, and read returns the text of one.
+    """
+    markdown = read(name)
+    if "\0" in markdown:
+        raise ValueError(f"{name} must be text.")
     anchors = {}
-    links, undefined = references(readme)
-    errors = [f"README.md:{number}: missing reference [{label}]" for number, label in undefined]
+    links, undefined = references(markdown)
+    errors = [f"{name}:{number}: missing reference [{label}]" for number, label in undefined]
     count = 0
     for number, destination in links:
         url = urlsplit(destination)
         if url.scheme or url.netloc:
             continue
-        path = posixpath.normpath(unquote(url.path) or "README.md")
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(url.path))) if url.path else name
         fragment = unquote(url.fragment)
         count += 1
         if path != "." and path not in paths:
-            errors.append(f"README.md:{number}: missing target {destination}")
+            errors.append(f"{name}:{number}: missing target {destination}")
         elif fragment and path.lower().endswith(".md"):
             if path not in anchors:
-                anchors[path] = headings(git("cat-file", "blob", f"HEAD:{path}"))
+                anchors[path] = headings(read(path))
             if fragment not in anchors[path]:
-                errors.append(f"README.md:{number}: missing heading {destination}")
+                errors.append(f"{name}:{number}: missing heading {destination}")
     if errors:
         raise ValueError("\n".join(errors))
     return count
 
 
+def check_readme():
+    """Check the committed README. A link has to lead to a committed file, as an ignored one stays behind."""
+    paths = set(git("ls-tree", "-rtz", "--name-only", "HEAD").split("\0"))
+    return check_links("README.md", paths, lambda path: git("cat-file", "blob", f"HEAD:{path}"))
+
+
 if __name__ == "__main__":
     try:
-        print(f"README.md: {check_links()} local links checked.")
+        print(f"README.md: {check_readme()} local links checked.")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
