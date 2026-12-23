@@ -939,8 +939,10 @@ Each configured check writes under `checks/check-<execution-id>/`. Its record
 includes the integration number, command, before and after checkout, output paths
 and hashes. If a check fails, restore any drift and retry `integrate` on the
 same candidate. This keeps the number and runs only the checks that do not count,
-including one whose saved output was altered. After any check runs again, you need
-a new review.
+including one whose saved output was altered. If another current output is altered
+while a check runs, that check does not count, even after you restore the file.
+No further check starts while the damage is there. After any check runs again, you
+need a new review.
 
 Use `dispatch` for the Verifier. It can start while a check fails and sees the
 current results. Use `complete` once every check has passed and the review of

@@ -240,6 +240,55 @@ class EvidenceTests(FactoryCase):
                          {("second", True), ("unit", True)})
         self.assertEqual(self.counting_checks(), [False, False, True, True])
 
+    def add_altering_check(self):
+        """Configure "first", then "second", which alters the output of "first" while the marker exists, then "unit"."""
+        self.add_check("first", [sys.executable, "-c", "print('first pass')"])
+        self.add_check(argv=[sys.executable, "-c", "import json; from pathlib import Path\n"
+                             "for marker in Path('.agent/runs').glob('*/alter'):\n"
+                             "    checks = json.loads(marker.with_name('run.json').read_bytes())['evidence']['checks']\n"
+                             "    first = [item for item in checks if item['check_id'] == 'first'][-1]\n"
+                             "    (marker.parent / first['outputs'][0]['path']).write_text('changed mid-check')\n"])
+
+    def test_a_check_does_not_count_if_another_output_was_altered_while_it_ran(self):
+        self.add_altering_check()
+        for restored in (True, False):
+            with self.subTest(restored=restored):
+                self.create_run()
+                marker = self.directory / "alter"
+                marker.touch()
+                stopped = json.loads(self.call("integrate", expected=1).stdout)
+                self.assertEqual([(item["check_id"], item["outcome"]) for item in stopped["checks"]],
+                                 [("first", "passed"), ("second", "passed")])
+                self.assertFalse(stopped["checks"][1]["eligible"])
+                first, second = self.state()["checks"]
+                output = first["outputs"][0]["path"]
+                problem = "Check output altered or missing: " + output
+                self.assertEqual((stopped["check_problem"], second["ineligible_reason"]), (problem, problem))
+                marker.unlink()
+                if restored:
+                    (self.directory / output).write_text("first pass\n")
+                self.assertEqual(self.counting_checks(), [restored, False])
+                self.assertEqual([item["check_id"] for item in self.call("integrate")["checks"]],
+                                 ["second", "unit"] if restored else ["first", "second", "unit"])
+                self.assertEqual(self.state()["checks"][1], second)
+                self.assertEqual(self.counting_checks()[:2], [restored, False])
+                self.call("cancel")
+
+    def test_a_retry_replaces_altered_output_but_stops_at_new_damage(self):
+        self.add_altering_check()
+        self.start()
+        for check in self.state()["checks"]:
+            (self.directory / check["outputs"][0]["path"]).write_text("Altered evidence.")
+        marker = self.directory / "alter"
+        marker.touch()
+        stopped = json.loads(self.call("integrate", expected=1).stdout)
+        self.assertEqual([item["check_id"] for item in stopped["checks"]], ["first", "second"])
+        self.assertEqual(stopped["check_problem"],
+                         "Check output altered or missing: " + stopped["checks"][0]["outputs"][0]["path"])
+        marker.unlink()
+        self.assertEqual([item["check_id"] for item in self.call("integrate")["checks"]], ["first", "second", "unit"])
+        self.assertEqual(self.call("resume")["mismatches"], [])
+
     def test_an_earlier_integration_of_the_same_commit_never_counts(self):
         self.start()
         self.report()

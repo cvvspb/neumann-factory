@@ -563,14 +563,18 @@ class Run:
             self._save("integrate" if initial else "integrate-retry", " ".join(activities))
         checks = []
         problem = None
+
+        def verify_checkout(checkout):
+            self._read_checked_inputs(checkout, replaced=inputs.altered)
+
         for check_id in outstanding:
             try:
                 observed = read_candidate(self.root)
-                self._read_integration_inputs(observed)
+                verify_checkout(observed)
             except (OSError, ValueError, KeyError, TypeError, Refused) as error:
                 problem = str(error)
                 break
-            result = self.evidence.run_check(check_id, self.progress, observed, self._save, self._read_integration_inputs)
+            result = self.evidence.run_check(check_id, self.progress, observed, self._save, verify_checkout)
             checks.append(result)
             if result["outcome"] == "interrupted":
                 break
@@ -743,16 +747,17 @@ class Run:
         return amendments
 
     def _read_integration_inputs(self, checkout):
-        """Read inputs that a check can rely on. The altered output of another result does not matter to it."""
+        """Read inputs to integrate with. Altered output is no obstacle, because integration replaces those results."""
         inputs = self._inspect_inputs(checkout)
         problems = inputs.changed + inputs.drift
         require(not problems, "; ".join(problems))
         return inputs
 
-    def _read_checked_inputs(self, checkout):
-        """Read inputs that verification can rely on."""
+    def _read_checked_inputs(self, checkout, *, replaced=()):
+        """Read inputs that verification can rely on. `replaced` is the altered output that integration found at its start."""
         inputs = self._read_integration_inputs(checkout)
-        require(not inputs.altered, "; ".join(inputs.altered))
+        problems = [problem for problem in inputs.altered if problem not in replaced]
+        require(not problems, "; ".join(problems))
         return inputs
 
     def _read_protected_inputs(self, checkout=None):
