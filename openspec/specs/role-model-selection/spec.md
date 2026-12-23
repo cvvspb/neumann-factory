@@ -195,7 +195,7 @@ settings, caller overrides or automatic approval bypasses.
 
 - **WHEN** the Factory dispatches an implicit or explicit Claude Code role
 - **THEN** it supplies no Factory tool lists, permission mode, role-specific MCP or browser restrictions, or permission bypass
-- **AND** it retains unattended prompt handling with `--permission-prompts none` and the existing explicitly selected native tracing startup
+- **AND** it retains unattended prompt handling with `--permission-prompts none`
 - **AND** the CLI continues to reject `launch`, `--tools` and `--allowed-tools` before side effects
 
 #### Scenario: Investigate with available tools
@@ -219,10 +219,9 @@ settings, caller overrides or automatic approval bypasses.
 
 #### Scenario: Ordinary Claude Code startup
 
-- **WHEN** a Coordinator dispatches any Claude Code role without a selected native tracing plugin
+- **WHEN** a Coordinator dispatches any Claude Code role
 - **THEN** Factory omits `--safe-mode` and adds no substitute that disables the runtime's usual customisations
 - **AND** it leaves the runtime's own safe-mode choice intact, including an inherited `CLAUDE_CODE_SAFE_MODE`
-- **AND** this applies with Factory tracing off, in metadata mode and when tracing preparation fails
 
 ### Requirement: Resolve optional caller overrides at run start
 
@@ -275,7 +274,7 @@ the current integration SHALL make the earlier pass ineligible.
 
 - **WHEN** a Verifier writes a report in a reused conversation
 - **THEN** the new review is attributed to the current run, assignment, attempt, integration, candidate, accepted inputs and required check results
-- **AND** Factory leaves older report files in place and keeps their recorded hashes and captures separately identifiable, including when tracing is enabled
+- **AND** Factory leaves older report files in place and keeps their recorded hashes and captures separately identifiable
 - **AND** stale, mismatched or ambiguous returns cannot replace the current decision or authorize completion
 
 #### Scenario: Handle an unavailable or unreliable conversation
@@ -369,14 +368,14 @@ agent session it opens.
 
 ### Requirement: Load only the Factory package from the Factory folder
 
-The Factory command, the bundled tracing plugin and the landing tool SHALL load
+The Factory command, the trace command and the landing tool SHALL load
 the `neumann_factory` package from the checkout that contains them. They SHALL
 NOT load any other module from that checkout, so that no stray file there runs
 before the Factory checks its own files.
 
 #### Scenario: A stray file has the name of a standard-library module
 
-- **WHEN** the Factory folder, `tracing/` or `tools/` holds a file such as `hashlib.py` or `argparse.py` and one of these commands runs
+- **WHEN** the Factory folder or `tools/` holds a file such as `hashlib.py` or `argparse.py` and one of these commands runs
 - **THEN** the command uses the standard library's module and the stray file does not run
 - **AND** the same holds under `python -I`
 
@@ -611,7 +610,7 @@ Each conversation SHALL have at most one unresolved turn.
 #### Scenario: Use the current dispatch context
 
 - **WHEN** a different Coordinator thread dispatches a worker after resumption
-- **THEN** dispatch uses the current unambiguous thread and available turn for correlation
+- **THEN** dispatch records the current unambiguous thread as the one that launched the worker
 - **AND** a missing thread neither blocks a valid launch nor causes an earlier thread to be attributed to it
 
 #### Scenario: Continue an identifiable conversation

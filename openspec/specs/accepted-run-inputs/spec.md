@@ -426,7 +426,7 @@ saved `framework_revision` and `role_settings` as top-level fields.
 
 The Coordinator SHALL use separate `integrate`, `repair`, `amend` and `cancel`
 commands. Each SHALL enforce checkout locking and Coordinator identity,
-record history and retain tracing and evidence safeguards. Any Builder capable
+record history and retain evidence safeguards. Any Builder capable
 of changing the candidate SHALL stop before initial integration. Only `cancel`
 SHALL accept a positional explanation.
 
@@ -479,13 +479,13 @@ SHALL accept a positional explanation.
 - **WHEN** the Coordinator runs `cancel [REASON]` on an active run including during recovery
 - **THEN** the run ends as cancelled without requiring a passing result, replaying a command or adopting current files
 - **AND** local history records the supplied explanation or a generated cancellation message when omitted
-- **AND** the explanation does not affect acceptance or enter tracing payloads
+- **AND** the explanation does not affect acceptance or enter traces
 - **AND** a running check still stops the command, and the Coordinator is responsible for any surviving worker
 
 #### Scenario: Continue checkpointing progress
 
 - **WHEN** a Coordinator performs a meaningful delivery action
-- **THEN** the Factory saves history, applicable tracing and the handoff without a public checkpoint, manual blocker, or standalone note operation
+- **THEN** the Factory saves history and the handoff without a public checkpoint, manual blocker, or standalone note operation
 - **AND** only successful complete grants completion
 
 ### Requirement: Give each part of the run record one owner
