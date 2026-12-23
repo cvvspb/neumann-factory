@@ -1079,12 +1079,19 @@ startup and at return.
 Runtime permissions govern tool and file access, including the report path.
 For Claude Code, confirm that the user's consent covers the actual batch,
 recipient, material and rechecks before sending anything. Ordinary Claude Code
-startup requires subscription sign-in and uses `--permission-prompts none`.
+worker startup uses `--permission-prompts none`.
 Every Claude Code session the Factory opens, including an Observer review, uses
-that subscription. The Factory removes
+a Claude subscription. The Factory tries the normal sign-in first with
+`CLAUDE_CODE_OAUTH_TOKEN` removed. When there is no normal sign-in, set
+`CLAUDE_CODE_OAUTH_TOKEN` to a subscription token from `claude setup-token`.
+The Factory passes it to the session if `claude auth status` reports
+`oauth_token` with Anthropic as the provider. The status check does not verify
+the token with Anthropic, so an expired or revoked token can still fail when
+the session starts.
+
+For either sign-in, the Factory removes
 `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
-`CLAUDE_CODE_OAUTH_TOKEN` and the Bedrock, Vertex and Foundry switches from the
-session's environment.
+and the Bedrock, Vertex and Foundry switches from the session's environment.
 Use it in trusted projects, where unattended startup can run project and user
 hooks. Factory preserves inherited `CLAUDE_CODE_SAFE_MODE`. The optional
 [LangSmith plugin path](#link-a-dispatch-to-eu-langsmith) uses its existing

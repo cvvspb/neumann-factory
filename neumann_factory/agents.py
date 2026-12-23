@@ -17,9 +17,10 @@ from .common import Refused, require, sign_locks
 
 RUNTIMES = {"codex": "Codex", "claude-code": "Claude Code"}
 _IDENTITY_ENV = ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
-# Claude Code prefers any of these to the subscription.
+_CLAUDE_OAUTH_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+# Keep alternate credentials and providers out of the initial sign-in check.
 _OTHER_CLAUDE_ACCOUNTS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-                          "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+                          _CLAUDE_OAUTH_TOKEN, "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
                           "CLAUDE_CODE_USE_FOUNDRY")
 
 
@@ -82,10 +83,9 @@ class Turn:
         with it broke.
         """
         try:
-            if self._claude:
-                _require_subscription(self._cwd, self.env, 15)
+            env = _subscription_environment(self._cwd, self.env, time.monotonic() + 15) if self._claude else self.env
             with starting():
-                process = subprocess.Popen(self._command(), cwd=self._cwd, env=self.env, stdin=subprocess.PIPE,
+                process = subprocess.Popen(self._command(), cwd=self._cwd, env=env, stdin=subprocess.PIPE,
                                            stdout=stdout, stderr=stderr, pass_fds=pass_fds,
                                            preexec_fn=sign_locks(pass_fds))
         except (OSError, ValueError, Refused, subprocess.SubprocessError) as error:
@@ -142,7 +142,7 @@ def ask(selection, prompt, timeout):
     env, deadline = _agent_environment(selection), time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix="neumann-question-") as working:
         if not codex:
-            _require_subscription(working, env, timeout)
+            env = _subscription_environment(working, env, deadline)
         result = subprocess.run(command, input=prompt.encode(), capture_output=True, cwd=working, env=env,
                                 timeout=max(0, deadline - time.monotonic()))
     said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
@@ -174,13 +174,24 @@ def launch_args(selection):
     return ["--model", model, "--effort", effort]
 
 
-def _require_subscription(cwd, env, timeout):
+def _subscription_environment(cwd, env, deadline):
+    if _uses_subscription(cwd, env, deadline, "claude.ai"):
+        return env
+    token = os.environ.get(_CLAUDE_OAUTH_TOKEN)
+    if token:
+        with_token = {**env, _CLAUDE_OAUTH_TOKEN: token}
+        if _uses_subscription(cwd, with_token, deadline, "oauth_token"):
+            return with_token
+    raise Refused("Claude Code is not signed in to a Claude subscription.",
+                  f"Sign in from Terminal or set {_CLAUDE_OAUTH_TOKEN}.")
+
+
+def _uses_subscription(cwd, env, deadline, method):
     auth = subprocess.run(["claude", "auth", "status", "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=max(0, deadline - time.monotonic()))
     account = json.loads(auth.stdout) if auth.returncode == 0 else {}
-    require(isinstance(account, dict) and account.get("loggedIn") is True and account.get("authMethod") == "claude.ai"
-            and account.get("apiProvider") == "firstParty",
-            "Claude Code is not signed in to a Claude subscription.", "Sign in from Terminal.")
+    return (isinstance(account, dict) and account.get("loggedIn") is True
+            and account.get("authMethod") == method and account.get("apiProvider") == "firstParty")
 
 
 def _agent_environment(selection):

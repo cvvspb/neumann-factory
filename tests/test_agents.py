@@ -10,7 +10,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from neumann_factory import agents
-from stand_in_agents import INHERITED, OTHER_ACCOUNTS, SIGNED_IN, StandInAgents
+from stand_in_agents import FIXTURE_TOKEN, INHERITED, OTHER_ACCOUNTS, SIGNED_IN, TOKEN_ENV, StandInAgents
 
 SESSION, OTHER = str(UUID(int=1)), str(UUID(int=2))
 CODEX = {"runtime": "codex", "model": "gpt-6-luna", "effort": "high"}
@@ -33,12 +33,13 @@ class AgentCase(unittest.TestCase):
         installed.start()
         self.addCleanup(installed.stop)
 
-    def assert_isolated(self, selection):
+    def assert_isolated(self, selection, token=None):
         env = self.cli.call()["env"]
         self.assertFalse(INHERITED.keys() & env.keys())
         self.assertEqual(env["UNRELATED"], "kept")
         if selection is CLAUDE:
             self.assertFalse(OTHER_ACCOUNTS.keys() & env.keys())
+            self.assertEqual(env.get(TOKEN_ENV), token)
 
 
 class TurnTests(AgentCase):
@@ -64,6 +65,7 @@ class TurnTests(AgentCase):
                 self.assertEqual(call["cwd"], str(self.project))
                 self.assertEqual(captured.read_text(), "output\n")
                 self.assert_isolated(selection)
+        self.assertEqual(self.cli.auth_checks(), ["normal", "normal"])
 
     def test_tracing_options_and_environment_reach_the_agent(self):
         for selection in (CODEX, CLAUDE):
@@ -246,6 +248,7 @@ class AskTests(AgentCase):
                 self.assertEqual(call["files"], [])
                 self.assertFalse(Path(call["cwd"]).exists())
                 self.assert_isolated(selection)
+        self.assertEqual(self.cli.auth_checks(), ["normal"])
 
     def test_a_question_without_an_answer_fails(self):
         for selection, output, status in ((CODEX, "", 0), (CODEX, "", 1), (CLAUDE, '{"is_error": true}', 0)):
@@ -262,6 +265,44 @@ class AskTests(AgentCase):
         with self.assertRaisesRegex(agents.Refused, "not signed in to a Claude subscription"):
             agents.ask(CLAUDE, "private", timeout=30)
         self.assertIsNone(self.cli.call())
+
+
+class ClaudeSubscriptionTests(AgentCase):
+    def worker_turn(self):
+        self.assertEqual(agents.Turn(CLAUDE, self.project).run(b"Do the work"), 0)
+
+    def question(self):
+        self.assertEqual(agents.ask(CLAUDE, "What happened?", timeout=30), "final")
+
+    def test_a_token_is_used_when_the_normal_sign_in_is_missing(self):
+        self.cli.answer('{"result": "final"}')
+        self.cli.sign_in({"loggedIn": False}, token_account=SIGNED_IN | {"authMethod": "oauth_token"})
+        for launch in (self.worker_turn, self.question):
+            with self.subTest(launch=launch.__name__):
+                before = len(self.cli.auth_checks())
+                launch()
+                self.assertEqual(self.cli.auth_checks()[before:], ["normal", "token"])
+                self.assert_isolated(CLAUDE, FIXTURE_TOKEN)
+
+    def test_a_missing_or_unaccepted_token_does_not_start_a_session(self):
+        allowed = SIGNED_IN | {"authMethod": "oauth_token"}
+        cases = (
+            ("", allowed, ["normal"]),
+            (FIXTURE_TOKEN, allowed | {"loggedIn": False}, ["normal", "token"]),
+            (FIXTURE_TOKEN, allowed | {"apiProvider": "vertex"}, ["normal", "token"]),
+            (FIXTURE_TOKEN, allowed | {"authMethod": "api_key"}, ["normal", "token"]),
+            (FIXTURE_TOKEN, SIGNED_IN, ["normal", "token"]),
+        )
+        for launch, refusal in ((self.worker_turn, agents.NotStarted), (self.question, agents.Refused)):
+            for token, account, checks in cases:
+                with self.subTest(launch=launch.__name__, token_set=bool(token), account=account):
+                    before = len(self.cli.auth_checks())
+                    self.cli.sign_in({"loggedIn": False}, token_account=account)
+                    with patch.dict(os.environ, {TOKEN_ENV: token}):
+                        with self.assertRaisesRegex(refusal, "not signed in to a Claude subscription"):
+                            launch()
+                    self.assertEqual(self.cli.auth_checks()[before:], checks)
+                    self.assertIsNone(self.cli.call())
 
 
 class ChatTests(unittest.TestCase):
