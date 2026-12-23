@@ -1,16 +1,13 @@
 """Preparing, landing and cleaning up a delivery with tools/land.py."""
 import fcntl
 import json
-import os
 from pathlib import Path
 import shlex
 import shutil
-import subprocess
-import sys
 import unittest
 
 from commands import script_of, write_command
-from factory_case import name_factory_folder, plant_other_package, plant_stray_modules
+from factory_case import plant_other_package, plant_stray_modules
 from landing_case import BRANCH, RETIRED_SPEC, SOURCE, LandingFixture
 from run_records import REVIEW, seal
 
@@ -32,20 +29,6 @@ class LandingTests(LandingFixture):
         self.script = factory / "tools/land.py"
         self.assertTrue(self.prepare().is_file())
         self.env.update(PYTHONSAFEPATH="1", PYTHONPATH=plant_other_package(self.area))
-        self.assertTrue(self.prepare().is_file())
-
-    def test_a_search_path_to_the_factory_loads_nothing_else_from_it(self):
-        factory = self.area / "factory"
-        for folder in ("tools", "neumann_factory"):
-            shutil.copytree(SOURCE / folder, factory / folder)
-        self.script = factory / "tools/land.py"
-        for extra, cwd in name_factory_folder(factory, self.area):
-            for path in (self.script, os.path.relpath(self.script, cwd)):
-                with self.subTest(script=str(path), extra=extra):
-                    result = subprocess.run([sys.executable, str(path), "--help"], cwd=cwd, env={**self.env, **extra},
-                                            capture_output=True, text=True)
-                    self.assertEqual((result.returncode, result.stderr), (0, ""))
-        self.env.update(extra)
         self.assertTrue(self.prepare().is_file())
 
     def test_prepare_refuses_to_archive_target_edits_to_the_verified_change(self):

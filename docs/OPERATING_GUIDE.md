@@ -1179,8 +1179,10 @@ already recorded as altered does not matter.
 Codex keeps the steps of its workers in a session log on the computer where they
 ran, in a format it does not document. Without a readable log, the trace shows that
 turn without steps and says why, and its model or token counts can be missing. A
-model is `unknown` if the turn names none or several. Codex marks only some failed
-tool calls as failed, so the others appear as `returned`.
+worker's model is the one that the CLI output names, even if the session log names
+another. If the output names none, it is the one that the log names for that turn,
+or `unknown` if the log names none or several. Codex marks only some failed tool
+calls as failed, so the others appear as `returned`.
 
 To also upload the trace, name an EU LangSmith project and an authenticated
 LangSmith CLI profile once in the project's checkout, then add `--langsmith`:

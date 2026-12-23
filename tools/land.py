@@ -4,10 +4,9 @@ import os
 import sys
 
 if __name__ == "__main__":
-    # Python searches this folder first, and PYTHONPATH can name the one above. Drop both, so that a stray file
-    # cannot replace a standard-library module.
+    # Python searches this folder first. Drop it, so that a stray file cannot replace a standard-library module.
     HERE = os.path.dirname(os.path.realpath(__file__))
-    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry) not in (HERE, os.path.dirname(HERE))]
+    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry) != HERE]
 
 import argparse
 from contextlib import ExitStack, contextmanager
