@@ -9,7 +9,7 @@ import unittest
 from commands import script_of, write_command
 from factory_case import plant_other_package, plant_stray_modules
 from landing_case import BRANCH, RETIRED_SPEC, SOURCE, LandingFixture
-from run_records import REVIEW
+from run_records import REVIEW, seal
 
 
 class LandingTests(LandingFixture):
@@ -57,17 +57,21 @@ class LandingTests(LandingFixture):
         self.prepare(error="Verifier report hash mismatch")
         report.write_bytes(original)
         saved = json.loads(record.read_bytes())
-        accepted = saved["run"]["config"]
-        saved["run"]["config"] = accepted | {"checks": accepted["checks"][1:]}
-        record.write_text(json.dumps(saved))
-        self.prepare(error="the configuration in use differs from its accepted snapshot")
-        saved["run"]["config"] = accepted
         saved["sessions"]["invocations"][0]["id"] = "0b0b9a52-6f0e-4c39-a3c3-64f6a1f7a1d5"
         record.write_text(json.dumps(saved))
+        self.prepare(error=f"edited outside the Factory: {record}")
+        record.write_text(seal(saved))
         self.prepare(error="(invocations)")
         record.write_text(json.dumps({"phase": "complete", "framework_revision": self.base}))
         self.prepare(error="does not use the sectioned run format")
         self.assertFalse(list(report.parents[1].glob("landing-*")))
+
+    def test_a_run_cancelled_by_hand_blocks_landing_until_its_folder_is_moved_away(self):
+        record = self.make_run("damaged", "verifying", self.feature)
+        record.write_text(record.read_text().replace('"phase": "verifying"', '"phase": "cancelled"'))
+        self.prepare(error=f"edited outside the Factory: {record}")
+        record.parent.rename(self.area / "damaged")
+        self.land(self.prepare())
 
     def test_evidence_changed_after_preparation_blocks_landing_and_cleanup(self):
         attempt = self.prepare()

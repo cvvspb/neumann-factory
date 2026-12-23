@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from commands import write_python_command
 from neumann_factory.run import Run
+from run_records import seal
 
 SOURCE = Path(__file__).resolve().parents[1]
 VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
@@ -75,11 +76,11 @@ def read_run(directory):
 
 
 def run_record(state):
-    """Return a mapping from read_run to its owned sections, ready to write."""
+    """Return a mapping from read_run to its owned sections, ready to write with a matching hash."""
     evidence, sessions = ({key: state[key] for key in keys if key in state}
                           for keys in (("checks",), ("coordinators", "invocations")))
     run = {key: value for key, value in state.items() if key not in evidence.keys() | sessions.keys()}
-    return json.dumps({"run": run, "evidence": evidence, "sessions": sessions})
+    return seal({"run": run, "evidence": evidence, "sessions": sessions})
 
 
 def registered_reports(state):

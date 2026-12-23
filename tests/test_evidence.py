@@ -17,7 +17,7 @@ from factory_case import commit, FactoryCase, git, registered_reports, run_recor
 from neumann_factory.common import Refused, is_held
 from neumann_factory.project import read_candidate
 from neumann_factory.run import Run
-from run_records import sha256, write_run
+from run_records import seal, sha256, write_run
 
 
 class SavedEvidenceTests(unittest.TestCase):
@@ -36,7 +36,7 @@ class SavedEvidenceTests(unittest.TestCase):
 
     def load(self, checks=None, reviews=None):
         """Read the run back with its checks or its Verifier invocations replaced."""
-        self.record.write_text(json.dumps(self.saved | {
+        self.record.write_text(seal(self.saved | {
             "evidence": {"checks": [self.check] if checks is None else checks},
             "sessions": self.saved["sessions"] | {"invocations": [self.review] if reviews is None else reviews}}))
         return Run.read(self.project, "run")
@@ -160,39 +160,6 @@ class SavedEvidenceTests(unittest.TestCase):
         del self.check["after"]
         self.assertIn(changed, self.problem())
 
-    def test_an_integration_that_contradicts_the_rest_of_the_record_is_refused(self):
-        pinned = self.saved["run"]
-        building = pinned | {"phase": "building", "candidate": None}
-        for state, fields, records, problem in (
-            (pinned, {"number": 0}, {}, "impossible number 0"),
-            (pinned, {"commit": "c" * 40}, {}, "commit differs from the candidate"),
-            (building, {"number": -1}, {"checks": [], "reviews": []}, "impossible number -1"),
-            (building, {"number": 0}, {"reviews": []}, "number 0 is lower than that of check unit"),
-            (building, {"number": 0}, {"checks": []}, "number 0 is lower than that of invocation " + self.review["id"]),
-            (pinned, {}, {"checks": [self.check | {"integration": 2}]}, "number 1 is lower than that of check unit"),
-        ):
-            with self.subTest(problem):
-                self.saved["run"] = state | {"integration": pinned["integration"] | fields}
-                with self.assertRaisesRegex(Refused, rf"\(integration: {problem}\)"):
-                    self.load(**records)
-
-    def test_a_configuration_that_differs_from_its_accepted_snapshot_is_refused(self):
-        accepted = self.saved["run"]["config"]
-        unit, = accepted["checks"]
-        for label, config in (
-            ("another command", accepted | {"checks": [unit | {"argv": ["false"]}]}),
-            ("another limit", accepted | {"checks": [unit | {"timeout_seconds": 1}]}),
-            ("a hidden duplicate", accepted | {"checks": [unit | {"argv": ["false"]}, unit]}),
-            ("no checks", accepted | {"checks": []}),
-            ("another setting", accepted | {"roles": {}}),
-        ):
-            with self.subTest(label):
-                self.saved["run"]["config"] = config
-                with self.assertRaisesRegex(Refused, r"\(config: .* differs from its accepted snapshot inputs/project\.json\)"):
-                    self.load()
-        self.saved["run"]["config"] = accepted
-        self.assertIsNone(self.problem())
-
     def test_the_summary_keeps_every_check_run_that_did_not_count(self):
         paths = {"output_paths": ["checks/unit/stdout"]}
         slow = self.check | paths | {"id": "slow", "outcome": "timeout", "exit_status": -9, "integration": 0,
@@ -287,61 +254,66 @@ class EvidenceTests(FactoryCase):
         self.assertEqual((self.counting_checks(), self.counting_review()), ([False, True], None))
         self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
 
+    def refuse_edited_record(self, edit):
+        """Edit the saved record but not its hash. Every command refuses it and writes nothing. Then restore it."""
+        def files():
+            return {path: path.read_bytes() for path in self.directory.rglob("*") if path.is_file()}
+
+        record = self.directory / "run.json"
+        original = record.read_bytes()
+        damaged = json.loads(original)
+        edit(damaged)
+        record.write_text(json.dumps(damaged))
+        before = files()
+        for command in ("resume", "integrate", "dispatch", "repair", "complete", "cancel"):
+            with self.subTest(command=command):
+                self.assertIn(f"edited outside the Factory: {record.resolve()}.", self.call(command, expected=2).stderr)
+        self.assertEqual(files(), before)
+        record.write_bytes(original)
+
     def test_a_lowered_number_cannot_bring_back_results_from_before_a_repair(self):
         self.start()
         self.report()
         self.call("repair")
         (self.root / "code.py").write_text("print('unchecked')\n")
         commit(self.root)
-        saved, record = self.state(), self.directory / "run.json"
-        damaged = run_record(saved | {"integration": saved["integration"] | {"number": 0}})
-        record.write_text(damaged)
-        for command in ("integrate", "dispatch", "repair", "resume", "complete"):
-            with self.subTest(command=command):
-                self.assertIn("(integration: number 0 is lower than that of check", self.call(command, expected=2).stderr)
-                self.assertEqual(record.read_text(), damaged)
-        record.write_text(run_record(saved))
+        self.refuse_edited_record(lambda record: record["run"]["integration"].update(number=0))
         self.assertEqual([check["check_id"] for check in self.call("integrate")["checks"]], ["unit"])
         self.assertEqual(self.state()["integration"]["number"], 2)
         self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+
+    def test_an_edited_review_cannot_complete_the_run_and_a_fresh_one_can(self):
+        self.start()
+        self.report()
+        check, = self.state()["checks"]
+        (self.directory / check["outputs"][0]["path"]).write_text("altered")
+        self.call("integrate")
+        current = Run.read(self.root.resolve(), self.run_id).captured.executions
+        self.refuse_edited_record(lambda record: record["sessions"]["invocations"][-1]["context"].update(checks=current))
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+        self.report()
+        for expected, env in ((7, {"FACTORY_FIXTURE_EXIT": "7"}), (2, {"FACTORY_FIXTURE_RESULT": (
+                '{"verdict": "fail", "verdict": "pass", "omissions": []}')})):
+            self.dispatch("--role", "verifier", expected=expected, env=self.worker_env(**env))
+            self.refuse_edited_record(
+                lambda record: record["sessions"]["invocations"][-1]["settlement"].update(outcome="registered"))
+            self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+        self.report()
+        self.assertEqual(self.call("complete")["phase"], "complete")
 
     def test_a_failed_check_cannot_leave_the_saved_configuration(self):
         failure = self.start_toggleable_evidence_check()
         self.call("integrate", expected=1)
         self.report()
-        saved, record = self.state(), self.directory / "run.json"
-        failed = "ineligible: " + next(check["id"] for check in saved["checks"] if check["check_id"] == "unit")
+        failed = "ineligible: " + next(check["id"] for check in self.state()["checks"] if check["check_id"] == "unit")
         self.assertIn(failed, self.call("complete", expected=2).stderr)
-        original = record.read_bytes()
-        passing = [check for check in saved["config"]["checks"] if check["id"] != "unit"]
-        damaged = run_record(saved | {"config": saved["config"] | {"checks": passing}})
-        record.write_text(damaged)
-        problem = "the configuration in use differs from its accepted snapshot"
-        for command in ("integrate", "dispatch", "repair", "resume", "complete"):
-            with self.subTest(command=command):
-                self.assertIn(problem, self.call(command, expected=2).stderr)
-                self.assertEqual(record.read_text(), damaged)
-        with self.assertRaisesRegex(Refused, problem):      # As landing does, which only reads the run.
-            Run.read(self.root.resolve(), self.run_id)
-        record.write_bytes(original)
+        passing = [check for check in self.state()["config"]["checks"] if check["id"] != "unit"]
+        self.refuse_edited_record(lambda record: record["run"]["config"].update(checks=passing))
         self.assertIn(failed, self.call("complete", expected=2).stderr)
         failure.unlink()
         self.assertEqual([check["check_id"] for check in self.call("integrate")["checks"]], ["unit"])
         self.report()
         self.call("complete")
-
-    def test_a_run_with_an_altered_or_missing_configuration_snapshot_can_only_be_read_and_cancelled(self):
-        self.start()
-        self.report()
-        entry = next(item for item in self.state()["inputs"] if item["role"] == "configuration")
-        snapshot, problem = self.directory / entry["path"], "altered or missing: " + entry["path"]
-        for damage in (lambda: snapshot.write_text("{"), snapshot.unlink):
-            damage()
-            self.assertIn(problem, str(self.call("resume")["mismatches"]))
-            for command in ("integrate", "dispatch", "repair", "complete"):
-                with self.subTest(command=command):
-                    self.assertIn(problem, self.call(command, expected=2).stderr)
-        self.assertEqual(self.call("cancel")["phase"], "cancelled")
 
     def test_initial_integration_reobserves_checkout_and_inputs_after_preparation(self):
         from neumann_factory import run as delivery

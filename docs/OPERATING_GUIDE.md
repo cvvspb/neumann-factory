@@ -927,6 +927,14 @@ and has intact output. A review counts if it is the run's latest Verifier
 invocation, belongs to the pinned integration and covers the latest check
 executions. While the run is building, nothing counts.
 
+Each save writes a hash of the record's whole content into `run.json`, and
+commands refuse a record that was edited outside the Factory. As with every other
+hashed file, this does not protect against someone who also computes a matching
+hash. To get past a damaged unfinished run, restore the file, or set its `phase`
+to `cancelled` in `run.json` and start again. Landing reads every run in the
+checkout, so move the folder of a run that you cancelled this way out of
+`.agent/runs/` before you land.
+
 Each configured check writes under `checks/check-<execution-id>/`. Its record
 includes the integration number, command, before and after checkout, output paths
 and hashes. If a check fails, restore any drift and retry `integrate` on the

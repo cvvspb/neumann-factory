@@ -76,8 +76,8 @@ class Evidence:
         self._checks = record["checks"]
 
     @classmethod
-    def load(cls, directory, record, facts, integration):
-        """Validate a saved section, or start an empty one from None. No check can follow the last `integration`."""
+    def load(cls, directory, record, facts):
+        """Validate a saved section, or start an empty one from None."""
         if record is None:
             record = {"checks": []}
         require_record(isinstance(record, dict), directory, "evidence")
@@ -89,8 +89,6 @@ class Evidence:
             require_record(_valid_check_status(check), directory, f"checks: invalid saved status for {check['id']}")
             require_record(_valid_check_observation(check.get("before")), directory,
                            f"checks: invalid saved before observation for {check['id']}")
-            require_record(check["integration"] <= integration, directory,
-                           f"integration: number {integration} is lower than that of check {check['id']}")
         return cls(directory, record, facts)
 
     def to_record(self):

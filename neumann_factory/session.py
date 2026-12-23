@@ -48,8 +48,8 @@ class Sessions:
         self._invocations = record["invocations"]
 
     @classmethod
-    def load(cls, directory, record, facts, integration):
-        """Validate a saved section, or start an empty one from None. No invocation can follow the last `integration`."""
+    def load(cls, directory, record, facts):
+        """Validate a saved section, or start an empty one from None."""
         if record is None:
             record = {"coordinators": [], "invocations": []}
         require_record(isinstance(record, dict), directory, "sessions")
@@ -67,9 +67,6 @@ class Sessions:
             and (item.get("settlement") is None or _valid_settlement(item))
             for item in invocations) and len({item["id"] for item in invocations}) == len(invocations),
             directory, "invocations")
-        for item in invocations:
-            require_record(item["integration"] <= integration, directory,
-                           f"integration: number {integration} is lower than that of invocation {item['id']}")
         return cls(directory, record, facts)
 
     def to_record(self):

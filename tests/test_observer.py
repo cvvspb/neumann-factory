@@ -13,7 +13,7 @@ from factory_case import FactoryCase, commit, git, make_repo
 from neumann_factory import observer
 from neumann_factory.common import Refused
 from neumann_factory.run import Run
-from run_records import sha256, write_run
+from run_records import seal, sha256, write_run
 from stand_in_agents import StandInAgents
 
 TIMEOUT = {"id": None, "title": "Unit check runs out of time", "what_happened": "The unit check stopped at 300 s.",
@@ -100,7 +100,7 @@ class BriefTests(ObserverCase):
                                       "outputs": [output]})
         report = record["sessions"]["invocations"][0]["settlement"]["report"]
         report.update(write(report["path"], '{"verdict": "pass", "omissions": [], "findings": "' + "y" * 20_000 + ' the end"}'))
-        path.write_text(json.dumps(record))
+        path.write_text(seal(record))
         self.assertEqual(observer.prepare(Run.read(self.project, "run"), "cancelled"), "run")
         brief = (self.storage / "reviews/run/brief.md").read_text()
         for text in ("Outcome: cancelled\n", f"Factory: {self.old}\n", "Repairs used: 2 of 10", "Deliver the export.",

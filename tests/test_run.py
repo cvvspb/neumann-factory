@@ -539,7 +539,7 @@ class RunLifecycleTests(FactoryCase):
         self.assertEqual(state["history"][-1]["event"], "dispatch-return")
         saved = (self.directory / "run.json").read_text()
         record = json.loads(saved)
-        self.assertEqual((record.keys(), record["evidence"].keys()), ({"run", "evidence", "sessions"}, {"checks"}))
+        self.assertEqual((record.keys(), record["evidence"].keys()), ({"run", "evidence", "sessions", "sha256"}, {"checks"}))
         for report in registered_reports(state):
             self.assertEqual(saved.count(report["path"]), 1)
         for derived in ("eligible", "invalidated_reason", "pending", "report_id"):
@@ -572,8 +572,9 @@ class RunLifecycleTests(FactoryCase):
             return fields | {"active_verifier": None, "sessions": state["coordinators"], "phase": phase}
 
         def sectioned(state, phase):
-            """Three sections with the reports and the review state in `evidence`."""
+            """Three sections with the reports and the review state in `evidence`, and no hash."""
             record = json.loads(run_record(state | {"phase": phase}))
+            del record["sha256"]
             record["evidence"].update(reports=[], review={"pending": None, "report": None})
             return record
 

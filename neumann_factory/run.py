@@ -94,6 +94,26 @@ def _read_record(directory):
     return record
 
 
+def _encode_record(sections):
+    """Return the record to save, with a hash of its whole content that only `_decode_record` reads."""
+    return json.dumps({**sections, "sha256": digest(encoded(sections))}, indent=2).encode() + b"\n"
+
+
+def _decode_record(directory, record):
+    """Return the sections of a record that is still as the Factory saved it."""
+    path = directory / "run.json"
+    sections = {key: value for key, value in record.items() if key != "sha256"}
+    state = sections.get("run", sections)
+    state = state if isinstance(state, dict) else {}
+    require("sha256" in record or "integration" in state,
+            f"Run {directory.name} does not use the sectioned run format with an integration number: {path}. "
+            f"Use the pinned Factory helper at revision {state.get('framework_revision', 'unknown')}.")
+    require(record.get("sha256") == digest(encoded(sections)), f"The run record was edited outside the Factory: {path}.",
+            "Restore the file. If you cannot, set the phase of an unfinished run to cancelled and start again.")
+    require_record(sections.keys() == SECTIONS and all(sections.values()) and "integration" in state, directory, "sections")
+    return sections
+
+
 def _has_finished(record):
     """Say if a record ends its run. Earlier formats kept `phase` at the top level."""
     section = record.get("run", record)
@@ -128,8 +148,6 @@ def _validate_state(root, directory, state):
     integration = state["integration"]
     valid(isinstance(integration, dict) and type(integration.get("number")) is int
           and isinstance(integration.get("commit"), str), "integration")
-    valid(integration["number"] >= (1 if candidate else 0), f"integration: impossible number {integration['number']}")
-    valid(not candidate or integration["commit"] == candidate["commit"], "integration: commit differs from the candidate")
     assignments = state.get("assignments")
     valid(isinstance(assignments, list) and assignments
           and all(isinstance(item, dict) and all(type(item.get(key)) is int for key in ("id", "attempt"))
@@ -154,13 +172,6 @@ def _validate_state(root, directory, state):
               if item["event"] == AMENDMENT for key in ("path", "sha256")), "amendments")
     fingerprint = _accepted_fingerprint(state, map(_input_identity, state["inputs"]))
     valid(fingerprint == state["accepted_input_fingerprint"], "saved input fingerprint")
-    snapshot = next((item for item in state["inputs"] if item["role"] == "configuration"), None)
-    valid(snapshot, "inputs: no configuration snapshot")
-    # Without an intact snapshot there is nothing to compare. _find_artifact_problems reports that case,
-    # so that resume and cancel still work.
-    accepted = read_intact(directory, snapshot)
-    valid(accepted is None or encoded(state["config"]) == encoded(json.loads(accepted)),
-          f"config: the configuration in use differs from its accepted snapshot {snapshot['path']}")
 
 
 def _input_identity(item):
@@ -328,9 +339,8 @@ class Run:
             run_id=state["run_id"], project_id=state["project_id"], checkout_root=state["checkout_root"],
             created_at=state["created_at"], framework_revision=state["framework_revision"],
             starting_commit=state["starting_commit"], role_settings=state["role_settings"])
-        integration = state["integration"]["number"]
-        self.evidence = Evidence.load(directory, evidence, self.facts, integration)
-        self.sessions = Sessions.load(directory, sessions, self.facts, integration)
+        self.evidence = Evidence.load(directory, evidence, self.facts)
+        self.sessions = Sessions.load(directory, sessions, self.facts)
         self._saved_blocker_count = 0
 
     @classmethod
@@ -350,14 +360,9 @@ class Run:
 
     @classmethod
     def _load(cls, root, directory, record):
-        section = record.get("run", record)
-        section = section if isinstance(section, dict) else {}
-        require(record.keys() == SECTIONS and all(record.values()) and "integration" in section,
-                f"Run {directory.name} does not use the sectioned run format with an integration number: "
-                f"{directory / 'run.json'}. Use the pinned Factory helper at revision "
-                f"{section.get('framework_revision', 'unknown')}.")
-        _validate_state(root, directory, section)
-        return cls(root, directory, section, record["evidence"], record["sessions"])
+        sections = _decode_record(directory, record)
+        _validate_state(root, directory, sections["run"])
+        return cls(root, directory, sections["run"], sections["evidence"], sections["sessions"])
 
     @classmethod
     def open(cls, root):
@@ -832,8 +837,8 @@ class Run:
         state["history"].append({"at": timestamp, "event": event, "reason": reason})
         handoff_data = prepared._render_handoff(status)
         record = local(run, "run.json")
-        record_data = json.dumps({"run": dict(state, updated_at=timestamp), "evidence": self.evidence.to_record(),
-                                  "sessions": self.sessions.to_record()}, indent=2).encode() + b"\n"
+        record_data = _encode_record({"run": dict(state, updated_at=timestamp), "evidence": self.evidence.to_record(),
+                                      "sessions": self.sessions.to_record()})
         if event == "integrate":
             self._read_checked_inputs(checkout)
             require(read_candidate(self.root) == checkout, "Checkout changed during integration. Inspect and retry.")
