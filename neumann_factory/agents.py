@@ -5,9 +5,11 @@ output formats and the identity of the chat that runs a command.
 """
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -40,6 +42,14 @@ class TurnResult:
 
 
 @dataclass(frozen=True)
+class Activity:
+    """The model responses and tool calls of one turn, without their content."""
+    steps: tuple            # dicts in time order, each with a `key` that is the same at every reading
+    tokens: dict            # counts for the whole turn, if the CLI reports them
+    problem: str | None     # why there are no steps
+
+
+@dataclass(frozen=True)
 class Chat:
     """The chat that runs this command. Fields are None when it is unknown or ambiguous."""
     runtime: str | None
@@ -50,30 +60,22 @@ class Chat:
     def id(self):
         return self.thread_id or self.session_id
 
-    def active_turn(self):
-        """Return the turn in progress and the app that opened the chat, where Codex records them."""
-        if self.thread_id:
-            try:
-                home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-                return _active_codex_turn(self.thread_id, home)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                pass
-        return None, None
-
 
 class Turn:
     """One background turn in a new session, or in the session named by `resume`.
 
     `session_id` is known before the launch except for a new Codex session.
-    Tracing can extend `options` and replace `env` before the run.
+    The caller can add to `env` before the run.
     """
 
     def __init__(self, selection, cwd, resume=None):
         self._selection, self._cwd, self._resume = selection, cwd, resume
         self._claude = selection["runtime"] == "claude-code"
         self.session_id = resume or (str(uuid.uuid4()) if self._claude else None)
-        self.options = []
         self.env = _agent_environment(selection)
+        if self._claude:
+            # Keep a LangSmith plugin that is installed for other work from uploading this turn.
+            self.env["TRACE_TO_LANGSMITH"] = "false"
 
     def run(self, prompt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, *, starting=nullcontext, pass_fds=()):
         """Send the prompt, wait for the turn and return its exit status.
@@ -100,7 +102,7 @@ class Turn:
         return process.returncode
 
     def _command(self):
-        settings = [*launch_args(self._selection), *self.options]
+        settings = launch_args(self._selection)
         if self._claude:
             session = ["--resume" if self._resume else "--session-id", self.session_id]
             return ["claude", "-p", "--verbose", "--output-format", "stream-json", *session,
@@ -120,16 +122,27 @@ def read_turn(selection, session_id, resumed, exit_status, stdout, stderr):
     return read(selection, session_id, resumed, exit_status, events, stderr.strip())
 
 
-def read_activity(stdout, session_id):
-    """Yield (line number, timestamp, step) for each step of one captured Claude Code session.
+def read_activity(runtime, session_id, stdout, started, finished=None):
+    """Return the Activity of the turn that ran in a session between two times.
 
-    A step is a dict with "kind" and the values shown in `_claude_step`. Text,
-    tool arguments and tool output are left out.
+    Claude Code prints its steps. Codex keeps them in a session log on this computer, in an
+    undocumented format, so anything unexpected in it is skipped. A step without a time in
+    the turn is left out, because a session can hold several turns.
     """
-    for number, event in _json_objects(stdout):
-        step = _claude_step(event) if event.get("session_id") == session_id else None
-        if step:
-            yield number, event.get("timestamp"), step
+    steps, tokens = _Steps(started, finished), {}
+    if runtime == "claude-code":
+        tokens, source = _collect_claude(stdout.splitlines(), session_id, steps), "The worker's output"
+    else:
+        try:
+            session_id, source = _codex_thread(stdout) or session_id, "The Codex session log"
+            with _find_codex_log(session_id).open("rb") as log:
+                _collect_codex(log, steps)
+        except Refused as error:
+            return Activity((), tokens, str(error))
+        except OSError as error:
+            return Activity((), tokens, f"The log of Codex session {session_id} cannot be read: {error.strerror}.")
+    found = steps.in_order()
+    return Activity(found, tokens, None if found else f"{source} has no step with a time in this turn.")
 
 
 def ask(selection, prompt, timeout):
@@ -214,7 +227,7 @@ def _json_objects(lines):
     for number, line in enumerate(lines, start=1):
         try:
             value = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(value, dict):
             yield number, value
@@ -239,33 +252,163 @@ def _counts(values, keys):
     return {key: values[key] for key in keys if type(values.get(key)) is int and values[key] >= 0}
 
 
-def _claude_step(event):
-    kind, message = event.get("type"), event.get("message")
-    if kind == "system" and event.get("subtype") == "init":
-        return {"kind": "opened", "model": event.get("model"), "claude_code_version": event.get("claude_code_version")}
-    if kind == "result":
-        return {"kind": "finished", "is_error": event.get("is_error") is True,
-                "usage": _counts(event.get("usage"), ("input_tokens", "output_tokens", "cache_creation_input_tokens",
-                                                      "cache_read_input_tokens")),
-                "timing": _counts(event, ("duration_api_ms", "ttft_ms", "num_turns"))}
-    if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+class _Steps:
+    """Collect the steps of one turn from what either CLI records."""
+
+    def __init__(self, started, finished):
+        self._started, self._finished, self._steps = started, finished, {}
+
+    def time(self, event):
+        """Return when an event of this turn happened, or None if that is unknown or outside the turn."""
+        try:
+            at = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+            inside = self._started <= at and (self._finished is None or at <= self._finished)
+            return at.astimezone(timezone.utc) if inside else None
+        except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+            return None     # Comparing a time without a zone raises TypeError.
+
+    def respond(self, key, at, model, tokens):
+        """Add what a model response showed at one time. Its duration is the time between these."""
+        step = self._steps.setdefault("response " + key, {
+            "kind": "response", "model": "unknown", "tokens": {}, "started_at": at, "finished_at": at})
+        step.update(started_at=min(at, step["started_at"]), finished_at=max(at, step["finished_at"]))
+        step["tokens"].update(tokens)
+        if _is_label(model):
+            step["model"] = model
+
+    def count(self, key, tokens):
+        """Set the tokens of a response once. Codex can repeat its latest counts."""
+        step = self._steps["response " + key]
+        step["tokens"] = step["tokens"] or tokens
+
+    def call(self, key, at, name):
+        self._steps.setdefault("tool " + key, {
+            "kind": "tool", "name": name if _is_label(name) else "Tool call", "outcome": "unobserved",
+            "started_at": at, "finished_at": None})
+
+    def result(self, key, at, failed):
+        step = self._steps.get("tool " + key)
+        if step and step["outcome"] == "unobserved":
+            step.update(outcome="error" if failed else "returned",
+                        finished_at=at if at and at >= step["started_at"] else None)
+
+    def in_order(self):
+        rows = sorted(self._steps.items(), key=lambda row: row[1]["started_at"])
+        return tuple({"key": key, **step, **{field: step[field] and step[field].isoformat()
+                                             for field in ("started_at", "finished_at")}} for key, step in rows)
+
+
+def _is_label(value):
+    """Tell a model or tool name from other text."""
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}", value) is not None
+
+
+def _collect_claude(lines, session_id, steps):
+    """Collect the steps that a Claude Code turn printed. Return its token counts."""
+    inputs = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    total = {}
+    for number, event in _json_objects(lines):
+        if event.get("session_id") != session_id:
+            continue
+        kind, message, at = event.get("type"), event.get("message"), steps.time(event)
+        if kind == "result":
+            total = _counts(event.get("usage"), (*inputs, "output_tokens"))
+        if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+            continue
+        blocks = [block for block in message["content"] if isinstance(block, dict)]
+        if kind == "assistant" and at:
+            identity = message.get("id")
+            # The count of output tokens is only final in the result.
+            steps.respond(identity if isinstance(identity, str) else f"line {number}", at, message.get("model"),
+                          _counts(message.get("usage"), inputs))
+            for block in blocks:
+                if block.get("type") == "tool_use" and isinstance(block.get("id"), str):
+                    steps.call(block["id"], at, block.get("name"))
+        elif kind == "user":
+            for block in blocks:
+                if block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str):
+                    steps.result(block["tool_use_id"], at, block.get("is_error") is True)
+    return total
+
+
+def _codex_thread(stdout):
+    """Return the session that a Codex turn says it opened, even if its output breaks off later."""
+    return next((_canonical_uuid(event.get("thread_id")) for _, event in _json_objects(stdout.splitlines())
+                 if event.get("type") == "thread.started"), None)
+
+
+def _find_codex_log(session_id):
+    session = _canonical_uuid(session_id)
+    require(session, "The session of this Codex worker is unknown, so its log cannot be found.")
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    logs = list((home / "sessions").glob(f"*/*/*/rollout-*-{session}.jsonl"))
+    require(logs, f"The log of Codex session {session} is not on this computer.")
+    require(len(logs) == 1, f"Codex session {session} has {len(logs)} logs on this computer.")
+    return logs[0]
+
+
+def _collect_codex(lines, steps):
+    """Collect the steps from a Codex session log.
+
+    The log lists a response's items one by one. A tool result or a token count ends the response.
+    """
+    model = response = None
+    ended = True
+    for number, event in _json_objects(lines):
+        item, at = event.get("payload"), steps.time(event)
+        if not isinstance(item, dict):
+            continue
+        kind, detail = event.get("type"), item.get("type")
+        if kind == "turn_context":
+            model = item.get("model")
+        if at is None:
+            continue
+        if {"token_count", "token_usage_record"} & {name for name in (kind, detail) if isinstance(name, str)}:
+            tokens = _codex_tokens(item)
+            if response and tokens:
+                steps.count(response, tokens)
+                ended = True
+        elif kind == "response_item" and isinstance(detail, str):
+            call = item.get("call_id") if isinstance(item.get("call_id"), str) else f"line {number}"
+            if detail.endswith("_output"):
+                steps.result(call, at, _codex_tool_failed(item.get("output")))
+                ended = True
+            elif detail == "reasoning" or detail.endswith("_call") or detail == "message" and item.get("role") == "assistant":
+                if ended:
+                    response, ended = f"line {number}", False
+                steps.respond(response, at, model, {})
+                if detail.endswith("_call"):
+                    steps.call(call, at, item.get("name") or detail.removesuffix("_call"))
+
+
+def _codex_tokens(item):
+    """Return the counts of the latest response. The totals of the whole session are left out."""
+    info = item.get("info")
+    places = (info.get("last_token_usage") if isinstance(info, dict) else None,
+              item.get("last_token_usage"), item.get("usage"), item)
+    return next((counts for place in places if (counts := _counts(place, (
+        "input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")))), {})
+
+
+def _codex_tool_failed(output):
+    """Say if Codex marked a tool result as failed. For many tools it only describes a failure in the text."""
+    if isinstance(output, str):
+        try:
+            output = json.loads(output)
+        except (ValueError, RecursionError):
+            return False
+    if not isinstance(output, dict):
+        return False
+    metadata = output.get("metadata")
+    status = metadata.get("exit_code") if isinstance(metadata, dict) else None
+    return output.get("success") is False or type(status) is int and status != 0
+
+
+def _canonical_uuid(value):
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError):
         return None
-    blocks = [block for block in message["content"] if isinstance(block, dict)]
-    if kind == "assistant":
-        return {"kind": "response", "id": message.get("id"), "model": message.get("model"),
-                "input_usage": _counts(message.get("usage"), ("input_tokens", "cache_read_input_tokens",
-                                                              "cache_creation_input_tokens")),
-                "blocks": [block["type"] for block in blocks
-                           if block.get("type") in ("text", "thinking", "tool_use")],
-                "tool_calls": [(block["id"], block.get("name")) for block in blocks
-                               if block.get("type") == "tool_use" and isinstance(block.get("id"), str)]}
-    if kind == "user":
-        details = event.get("tool_use_result") if len(blocks) == 1 else None
-        read = _counts(details.get("file") if isinstance(details, dict) else None, ("numLines", "startLine"))
-        return {"kind": "tool_results",
-                "results": [(block["tool_use_id"], block.get("is_error") is True, read) for block in blocks
-                            if block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str)]}
-    return None
 
 
 def _read_claude(selection, session, resumed, exit_status, events, stderr):
@@ -330,39 +473,3 @@ def _read_codex(selection, requested_session, resumed, exit_status, events, stde
                                 and (refused or not events and stderr.decode(errors="replace").strip() in missing)),
         continuable=started and ended,
         runtime_success=started and ended and terminals[0] == "turn.completed")
-
-
-def _active_codex_turn(chat, home):
-    """Read the active turn and thread originator from the matching Codex rollout."""
-    paths = list((home / "sessions").glob(f"*/*/*/rollout-*-{chat}.jsonl"))
-    if len(paths) != 1:
-        return None, None
-    with paths[0].open("rb") as stream:
-        header = json.loads(stream.readline())
-        metadata = header.get("payload", {})
-        if header.get("type") != "session_meta" or metadata.get("id") != chat:
-            return None, None
-        start = stream.tell()
-        offset, tail = stream.seek(0, os.SEEK_END), b""
-        while offset > start:
-            count = min(65536, offset - start)
-            offset -= count
-            stream.seek(offset)
-            lines = (stream.read(count) + tail).split(b"\n")
-            tail = lines.pop(0)
-            if offset == start:
-                lines.insert(0, tail)
-            for line in reversed(lines):
-                if not any(marker in line for marker in (b'"task_started"', b'"task_complete"', b'"turn_aborted"')):
-                    continue
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue  # The current last record can still be written.
-                item = event.get("payload", {})
-                if event.get("type") == "event_msg":
-                    if item.get("type") in ("task_complete", "turn_aborted"):
-                        return None, None
-                    if item.get("type") == "task_started":
-                        return str(uuid.UUID(item["turn_id"])), metadata.get("originator")
-    return None, None

@@ -19,7 +19,7 @@ class RecordOwnershipTests(unittest.TestCase):
 
     def test_only_the_owner_names_saved_fields_and_private_state(self):
         paths = [*(SOURCE / "neumann_factory").glob("*.py"), SOURCE / "neumann-factory",
-                 SOURCE / "tools/land.py", SOURCE / "tracing/langsmith.py", SOURCE / "evaluation/runtime_evidence.py"]
+                 SOURCE / "tools/land.py", SOURCE / "tools/trace_run.py", SOURCE / "evaluation/runtime_evidence.py"]
         for path in paths:
             tree = ast.parse(path.read_text())
             nodes = list(ast.walk(tree))

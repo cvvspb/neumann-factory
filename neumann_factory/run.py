@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import uuid
 
-from . import role, tracing
+from . import role
 from .agents import RUNTIMES
 from .common import (TERMINAL, Progress, Refused, RunFacts, atomic, digest, encoded, hold_lock, intact, local, now,
                      read_intact, read_json, require, require_record, slug)
@@ -21,7 +21,6 @@ from .project import (
     save_snapshot, select_framework_revision, validate_config, verify_run_storage,
 )
 from .session import Sessions
-from .tracing import observe_run
 
 PHASES = {"building", "verifying", *TERMINAL}
 REPAIR_ALLOWANCE = 10       # repairs per run, and per approval once they are used
@@ -274,21 +273,17 @@ def _dispatch_once(project, requested_role, choices, brief, *, fallback=None):
         def revalidate_return():
             require(observe(instance), "Checkout or review inputs changed while the worker was running.")
 
-        record, plugin, trace_env = dispatch.launch(instructions, assignment, brief, startup=startup,
-                                                    revalidate_return=revalidate_return, worker_fds=worker_fds)
+        record = dispatch.launch(instructions, assignment, brief, startup=startup,
+                                 revalidate_return=revalidate_return, worker_fds=worker_fds)
         summary = {"capture_directory": str(directory), "known_problems": problems, "recorded": True, **record}
         try:
             with lock_checkout(project):
                 current = Run.open(project)
                 require(current.directory == run, "The originating run is no longer active.")
-                with current.observe_updates() as receipt:
-                    summary.update(current.settle(dispatch.id))
-                    summary["run"] = current.refresh_handoff()
-                summary.update(receipt)
+                summary.update(current.settle(dispatch.id))
+                summary["run"] = current.refresh_handoff()
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
             summary.update(return_problem=str(error), recorded=False)
-        if plugin and tracing.tracing_plugin(project, run) == plugin:
-            summary.update(tracing.notify_worker(project, plugin, directory, record, "worker_outcome", trace_env))
         if record["resume_unavailable"] and summary["recorded"] and not record.get("review_problem"):
             print(f"{worker.capitalize()} conversation unavailable. See {directory}.", file=sys.stderr)
             return 2, record
@@ -340,7 +335,6 @@ class Run:
             starting_commit=state["starting_commit"], role_settings=state["role_settings"])
         self.evidence = Evidence.load(directory, evidence, self.facts)
         self.sessions = Sessions.load(directory, sessions, self.facts)
-        self._saved_blocker_count = 0
 
     @classmethod
     def read(cls, root, run_id):
@@ -402,9 +396,7 @@ class Run:
         instance = cls(root, run, state)
         instance.sessions.take_over(instance.progress)
         status = instance._save("start", "Saved the original assignment as the accepted agreement.")
-        result = {**status, "accepted_input_fingerprint": fingerprint}
-        result.update(observe_run(instance, "run_started"))
-        return result
+        return {**status, "accepted_input_fingerprint": fingerprint}
 
     @property
     def progress(self):
@@ -839,7 +831,6 @@ class Run:
             require(read_candidate(self.root) == checkout, CANDIDATE_DRIFT)
         atomic(record, record_data)
         self._state.update(state, updated_at=timestamp)
-        self._saved_blocker_count = len(problems) + len(unfinished)
         atomic(handoff, handoff_data)
         return status
 
@@ -933,16 +924,3 @@ class Run:
             if problem:
                 constraints.append(problem)
         return constraints
-
-    @contextmanager
-    def observe_updates(self):
-        """Trace saved delivery operations independently of their outcomes."""
-        before = self._state["updated_at"]
-        phase = self._state["phase"]
-        receipt = {}
-        try:
-            yield receipt
-        finally:
-            if self._state["updated_at"] != before and phase not in TERMINAL:
-                event = "run_completed" if self._state["phase"] == "complete" else "run_checkpoint"
-                receipt.update(observe_run(self, event, blocker_count=self._saved_blocker_count))

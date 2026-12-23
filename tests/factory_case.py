@@ -103,7 +103,7 @@ class FactoryCase(unittest.TestCase):
             make_repo(cls.framework)
             for name in ("neumann-factory", "AGENTS.md"):
                 shutil.copyfile(SOURCE / name, cls.framework / name)
-            for folder in ("roles", "workflows", "tracing", "neumann_factory"):
+            for folder in ("roles", "workflows", "tools", "neumann_factory"):
                 shutil.copytree(SOURCE / folder, cls.framework / folder,
                                 ignore=shutil.ignore_patterns("__pycache__"))
             commit(cls.framework)
@@ -131,7 +131,8 @@ class FactoryCase(unittest.TestCase):
     def isolated_home(home):
         home.mkdir()
         env = {key: value for key, value in os.environ.items() if key not in RUNTIME_IDENTITY_ENV}
-        env.pop("CLAUDE_CODE_SAFE_MODE", None)
+        for name in ("CLAUDE_CODE_SAFE_MODE", "CODEX_HOME"):     # No test reads this computer's Codex session logs.
+            env.pop(name, None)
         return patch.dict(os.environ, {**env, "HOME": str(home)}, clear=True)
 
     def setUp(self):

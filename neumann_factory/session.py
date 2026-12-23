@@ -4,12 +4,9 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
-import sys
 import time
 import uuid
 
-from . import tracing
 from .agents import RUNTIMES, NotStarted, Turn, current_chat, read_turn
 from .common import (FACTORY_ROOT, WORKER_RUN_ENV, Progress, Refused, RunFacts, atomic, digest, git, hold_lock, is_held,
                      local, now, read_intact, require, require_record, session_identity)
@@ -223,6 +220,31 @@ class Sessions:
             return {**result, "outcome": "stopped", "capture_problem": str(error)}
         return {**result, "outcome": "finished", "exit_status": record["exit_status"]}
 
+    def read_capture(self, invocation_id):
+        """Return an invocation's assignment, times, observed settings and raw output, for a reader of the finished run.
+
+        Refuses a settled capture that was altered since. If the worker left no trustworthy
+        outcome, this returns what its launcher saved, with None for what is unknown.
+        """
+        invocation = self._find(invocation_id)
+        settlement = invocation.get("settlement")
+        captured = settlement and settlement.get("capture")
+        try:
+            record, artifact = _read_terminal(self._directory, invocation)
+            require(not captured or artifact == captured, "Its record differs from the settled one.")
+        except PROBLEMS as error:
+            require(not captured, f"The capture of invocation {invocation_id} is altered or missing. {error}")
+            record = _read_launch(self._directory, invocation)
+        try:
+            stdout = local(self._directory, _capture_directory(invocation) + "/stdout.jsonl").read_bytes()
+        except (OSError, Refused) as error:
+            require(not captured, f"The output of invocation {invocation_id} cannot be read. {error}")
+            stdout = b""
+        return {**{key: invocation["context"]["identity"][key] for key in ("assignment_id", "attempt")},
+                **{key: record.get(key) for key in ("started_at", "finished_at", "duration_ms")},
+                "observed": record.get("observed", {}), "stdout": stdout,
+                "session_id": record.get("claude_session_id") or invocation["resume_session"]}
+
     def problem(self, role, progress):
         """Return the latest return problem for a role in the current assignment attempt."""
         latest = next((item for item in reversed(self._invocations) if item["role"] == role
@@ -408,14 +430,12 @@ class Dispatch:
         resumed = invocation["resume_session"]
         turn = Turn(requested, project, resumed)
         turn.env[WORKER_RUN_ENV] = self._facts.run_id
-        context = tracing.coordinator_context()
-        originator = context.pop("originator", None)
-        identity = {**invocation["context"]["identity"], **context, "dispatch_id": invocation["id"],
-                    "capture_id": invocation["id"], "worker_role": role, "resumed": bool(resumed)}
+        identity = {**invocation["context"]["identity"], "dispatch_id": invocation["id"],
+                    "worker_role": role, "resumed": bool(resumed)}
+        if thread := current_chat().thread_id:
+            identity["coordinator_chat_id"] = thread
         if requested["runtime"] == "claude-code":
-            # Tracing links native Claude traces by this field and turns them on for a selected plugin.
-            identity["claude_session_id"] = turn.session_id
-            turn.env["TRACE_TO_LANGSMITH"] = "false"
+            identity["claude_session_id"] = turn.session_id     # Known before the launch, unlike a Codex session.
         record = {**identity, "requested": requested, "launch_context": invocation["context"],
                   "resume_session": resumed, "started_at": now(), "finished_at": None, "exit_status": None,
                   "stdout": "stdout.jsonl", "stderr": "stderr.log", "prompt": "prompt.md",
@@ -431,23 +451,9 @@ class Dispatch:
         atomic(directory / "prompt.md", prompt)
         atomic(directory / "invocation.json", json.dumps(record, indent=2).encode() + b"\n")
 
-        plugin = tracing.tracing_plugin(project, run)
-        trace_env = None
-        if plugin == "langsmith":
-            try:
-                turn.options, trace_env, turn.env, trace_record, trace_identity = tracing.prepare_langsmith(
-                    project, directory, record, turn.env, originator)
-                identity.update(trace_identity)
-                record.update(trace_record, **trace_identity)
-            except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired, Refused) as error:
-                print(f"LangSmith tracing unavailable for this dispatch: {error}", file=sys.stderr)
-                plugin = None
-
         started = time.monotonic()
         with (directory / "events.jsonl").open("x", encoding="utf-8") as events:
             _write_event(events, identity, "worker_dispatched", record["started_at"], launcher_cwd=str(Path.cwd()))
-            if plugin:
-                tracing.notify_worker(project, plugin, directory, record, "worker_dispatched", trace_env)
             with (directory / "stdout.jsonl").open("xb") as out, (directory / "stderr.log").open("xb") as err:
                 try:
                     record["exit_status"] = turn.run(prompt, out, err, starting=startup, pass_fds=worker_fds)
@@ -480,7 +486,7 @@ class Dispatch:
             names.append("review.diff")
         record["capture_outputs"] = [_artifact(run, directory / name) for name in names]
         atomic(directory / "invocation.json", json.dumps(record, indent=2).encode() + b"\n")
-        return record, plugin, trace_env
+        return record
 
 
 def _review_diff(project, base, candidate):
@@ -529,13 +535,22 @@ def _write_event(stream, identity, kind, timestamp, **details):
     os.fsync(stream.fileno())
 
 
+def _read_launch(run, invocation):
+    """Read what the launcher saved before the worker started, if it got that far."""
+    try:
+        record = json.loads(local(run, _capture_path(invocation)).read_bytes())
+    except (OSError, ValueError, Refused):
+        return {}
+    return record if isinstance(record, dict) and record.get("dispatch_id") == invocation["id"] else {}
+
+
 def _read_terminal(run, invocation):
     """Validate a finished invocation against its reservation and original capture."""
     relative = _capture_path(invocation)
     raw = local(run, relative).read_bytes()
     record = json.loads(raw, object_pairs_hook=_unique_fields)
     expected = {**invocation["context"]["identity"], "dispatch_id": invocation["id"],
-                "capture_id": invocation["id"], "worker_role": invocation["role"],
+                "worker_role": invocation["role"],
                 "requested": invocation["requested"], "launch_context": invocation["context"],
                 "resume_session": invocation["resume_session"],
                 "resumed": bool(invocation["resume_session"])}
@@ -554,8 +569,8 @@ def _read_terminal(run, invocation):
     outputs = dict(zip(names, (read_intact(run, item) for item in artifacts)))
     require(all(data is not None for data in outputs.values()), "Capture output altered or missing.")
     first, last = map(json.loads, outputs["events.jsonl"].splitlines())
-    identity = (*invocation["context"]["identity"], "dispatch_id", "capture_id", "worker_role", "resumed",
-                "claude_session_id", "coordinator_chat_id", "coordinator_turn_id")
+    identity = (*invocation["context"]["identity"], "dispatch_id", "worker_role", "resumed",
+                "claude_session_id", "coordinator_chat_id")
     require(first["event"] == "worker_dispatched" and last["event"] == "worker_outcome"
             and all(event.get(key) == record.get(key) for event in (first, last) for key in identity)
             and first.get("timestamp") == record["started_at"]

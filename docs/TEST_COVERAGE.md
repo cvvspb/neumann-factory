@@ -51,14 +51,14 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
   - **Check types** — Model-free contract tests and live integration smoke checks.
   - **Current coverage**
 
-    - Launch arguments, pinned prompts, session identity and tracing failures have runnable fixtures. [Helper tests][helper]
+    - Launch arguments, pinned prompts, session identity, traces of finished runs and their upload have runnable fixtures. The Codex session logs are written by hand and the LangSmith CLI is a stand-in. [Helper tests][helper]
     - Codex has a runnable runtime preflight. Codex-to-Claude Verifier dispatch has a recorded live session. [Preflight procedure][evaluation] · [Dispatch record][launch]
   - **Planned coverage**
 
     - A repeatable live Codex-to-Claude Verifier dispatch through the normal launcher.
-  - **When and how** — Run the Python suite for launcher or tracing edits. Use `python3 evaluation/delivery.py probe-runtime` to qualify a runtime before a scored comparison. Trigger the planned mixed-runtime check on demand after launcher or model-selection changes.
+  - **When and how** — Run the Python suite for launcher edits, and `test_agents` and `test_tracing` for edits to `tools/trace_run.py`. Use `python3 evaluation/delivery.py probe-runtime` to qualify a runtime before a scored comparison. Trigger the planned mixed-runtime check on demand after launcher or model-selection changes.
   - **Approximate time** — Fixtures share the Python suite timing above. Two recorded Codex preflights each took about 1½ minutes from checkout preparation through the last session. Allow a few minutes for the planned mixed-runtime check (estimate).
-  - **Test paths** — `tests/test_dispatch.py`, `tests/test_tracing.py`, `tests/test_delivery.py`, `tests/test_delivery_pilot.py` and `tests/fixtures/`. The live Codex probe and its prompts are defined in `evaluation/codex_solver.py`.
+  - **Test paths** — `tests/test_agents.py`, `tests/test_dispatch.py`, `tests/test_tracing.py`, `tests/test_delivery.py`, `tests/test_delivery_pilot.py` and `tests/fixtures/`. The live Codex probe and its prompts are defined in `evaluation/codex_solver.py`.
 
 - **Specifications and instruction references**
 

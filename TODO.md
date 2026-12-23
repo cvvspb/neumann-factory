@@ -23,11 +23,7 @@ Add a checkbox with the next `NF-` number and a short description of the problem
 If an issue becomes an OpenSpec change, add its change ID here and track delivery
 in that change's `tasks.md`. Tick the box when the issue is resolved.
 
-- [ ] **NF-4 — Separate Claude worker launch from vendor tracing.** Keep worker
-  launch and local capture in the launcher. Move LangSmith-specific setup
-  behind the integration.
-  The same adapter currently behaves differently when selected by name or
-  executable path. [OpenSpec change: adopt-opentelemetry-tracing](openspec/changes/adopt-opentelemetry-tracing/proposal.md).
+No open issues.
 
 ## Resolved issues
 
@@ -38,6 +34,11 @@ in that change's `tasks.md`. Tick the box when the issue is resolved.
   For example, they can select a different Builder model and use the default
   Verifier model.
   [Archived OpenSpec change](openspec/changes/archive/2026-11-29-configure-role-models/proposal.md).
+
+- [x] **NF-4 — Separate Claude worker launch from vendor tracing.** Delivery no
+  longer traces. `tools/trace_run.py` traces a finished run on request.
+  OpenSpec change `trace-finished-runs` did this and withdrew
+  `adopt-opentelemetry-tracing`, which would have added more live tracing.
 
 - [x] **NF-5 — Hand off the Designer's worktree to the Coordinator.** The
   Designer drafts and records acceptance in a dedicated worktree. The

@@ -102,22 +102,19 @@ def execute_record_command(args, root):
         if args.command == "start":
             return Run.create(root, checkout(FACTORY_ROOT), args)
         run = Run.open(root)
-        with run.observe_updates() as receipt:
-            if args.command == "resume":
-                result = run.takeover()
-            elif args.command == "integrate":
-                result = run.integrate()
-            elif args.command == "repair":
-                result = run.repair(assignment=args.assignment, approval=args.approval)
-            elif args.command == "amend":
-                result = run.amend(amendment=args.amendment, approval=args.approval)
-            elif args.command == "cancel":
-                result = run.cancel(reason=args.reason)
-            elif args.command == "complete":
-                result = run.complete_if_verified()
-            else:
-                raise Refused(f"Unsupported run command: {args.command}")
-        return {**result, **receipt}
+        if args.command == "resume":
+            return run.takeover()
+        if args.command == "integrate":
+            return run.integrate()
+        if args.command == "repair":
+            return run.repair(assignment=args.assignment, approval=args.approval)
+        if args.command == "amend":
+            return run.amend(amendment=args.amendment, approval=args.approval)
+        if args.command == "cancel":
+            return run.cancel(reason=args.reason)
+        if args.command == "complete":
+            return run.complete_if_verified()
+        raise Refused(f"Unsupported run command: {args.command}")
 
 
 def execute_observer_command(args, root):

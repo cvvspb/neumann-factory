@@ -1,212 +1,150 @@
-"""Deliver optional tracing observations independently of run evidence."""
+"""Trace a finished run from its saved files. Delivery does not use this module."""
+from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import subprocess
-import sys
-
-from datetime import datetime, timezone
-import re
 import uuid
 
-from .agents import current_chat, read_activity
-from .common import FACTORY_ROOT, Refused, encoded, git, local, require, stop_group
+from .agents import RUNTIMES, Activity, read_activity
+from .common import TERMINAL, Refused, checkout, encoded, git, local, read_json, require
 
-LANGSMITH_PLUGIN = FACTORY_ROOT / "tracing/langsmith.py"
-
-
-def tracing_plugin(root, run, *, default=None):
-    setting = git(root, "config", "--local", "--get", "neumannFactory.tracingPlugin", ok=False)
-    if setting.returncode == 1:
-        if default is not None:
-            return default
-        if (run / "langsmith-run.json").is_file() or git(
-            root, "config", "--local", "--get-regexp", r"^neumannfactory\.langsmith", ok=False
-        ).stdout:
-            return "langsmith"
-        return None
-    selection = os.fsdecode(setting.stdout.rstrip(b"\n"))
-    if setting.returncode or not (selection in {"off", "langsmith"} or Path(selection).is_absolute()):
-        print("Tracing disabled: neumannFactory.tracingPlugin needs off, langsmith or an absolute executable path.",
-              file=sys.stderr)
-        return None
-    return None if selection == "off" else selection
+EU_LANGSMITH_API = "https://eu.api.smith.langchain.com"
+EU_LANGSMITH_SITE = "https://eu.smith.langchain.com/"
+LANGSMITH_ACCOUNTS = ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "LANGSMITH_WORKSPACE_ID")
+PROVIDERS = {"codex": "openai", "claude-code": "anthropic"}
+UPLOAD_SIZE = 100           # spans in one request
+TIME_LIMIT = 60             # seconds for one request
 
 
-def tracing_call(root, command, payload, timeout, *, reply=False, quiet=False, env=None):
-    with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE if reply else subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL if quiet else None, start_new_session=True) as process:
-        try:
-            output, _ = process.communicate(encoded(payload), timeout=timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
-            stop_group(process)
-            raise
-    require(process.returncode == 0, "exit status " + str(process.returncode))
-    return json.loads(output) if reply and output else None
+def build(run):
+    """Return the trace of a finished run as plain data, without the content of any conversation.
+
+    The IDs follow from the run, so tracing it again gives the same ones.
+    """
+    facts, phase = run.facts, run.progress.phase
+    require(phase in TERMINAL, f"Run {facts.run_id} is still {phase}. Only a finished run can be traced.")
+    identity = _identify(uuid.NAMESPACE_URL, f"neumann-factory:{facts.project_id}:{facts.run_id}")
+    return {"id": identity, "project_id": facts.project_id, "run_id": facts.run_id,
+            "factory_versions": run.factory_versions, "outcome": phase,
+            "started_at": facts.created_at, "finished_at": run.updated_at,
+            # The reason of a step can quote the user or the Coordinator, so it stays in the run.
+            "steps": [{"id": _identify(identity, f"step {number}"), "event": entry["event"], "at": entry["at"]}
+                      for number, entry in enumerate(run.timeline)],
+            "workers": [_describe_worker(run, identity, item) for item in run.sessions.summary().invocations]}
 
 
-def observe(root, plugin, event, env=None):
-    """Deliver one metadata observation outside run state and evidence."""
-    if plugin is None:
-        return {}
-    bundled = plugin == "langsmith"
-    command = [sys.executable, str(LANGSMITH_PLUGIN)] if bundled else [plugin]
+def upload(run, trace):
+    """Send a run's trace to the EU LangSmith project of its checkout.
+
+    Return the link, or None if LangSmith accepted the trace but gave no link.
+    """
+    project, profile = _find_destination(run)
+    spans = list(_spans(trace, project))
+    for first in range(0, len(spans), UPLOAD_SIZE):
+        _call_langsmith(profile, "api", "runs/batch", "-X", "POST", "--input", "-",
+                        payload={"post": spans[first:first + UPLOAD_SIZE]})
     try:
-        receipt = tracing_call(root, command, {"version": 1, **event}, 90 if bundled else 3,
-                               reply=bundled, quiet=not bundled, env=env)
-        return {"langsmith": receipt} if receipt else {}
-    except (OSError, ValueError, Refused, subprocess.TimeoutExpired) as error:
-        print(f"Tracing plugin {plugin} failed for {event['event']}: {error}", file=sys.stderr)
-        return {}
+        url = json.loads(_call_langsmith(
+            profile, "--format", "json", "runs", "get-url", "--project", project, "--run-id", trace["id"],
+            "--trace-id", trace["id"], "--start-time", trace["started_at"]))["url"]
+        return url if url.startswith(EU_LANGSMITH_SITE) else None
+    except (Refused, ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
-def coordinator_context():
-    """Identify the current unambiguous Coordinator thread and any active turn."""
-    chat = current_chat()
-    if not chat.thread_id:
-        return {}
-    context = {"coordinator_chat_id": chat.thread_id}
-    turn, originator = chat.active_turn()
-    if turn:
-        context.update(coordinator_turn_id=turn, originator=originator)
-    return context
+def _identify(parent, name):
+    """Derive an ID. A name from a worker's output can hold characters that UTF-8 cannot encode."""
+    return str(uuid.uuid5(uuid.UUID(str(parent)), name.encode("utf-8", "backslashreplace").decode()))
 
 
-def observe_run(run, event, *, blocker_count=0):
-    """Report a saved delivery step from the run's public values."""
-    root, facts, progress = run.root, run.facts, run.progress
-    plugin = tracing_plugin(root, run.directory)
-    data = {"project_id": facts.project_id, "run_id": facts.run_id, "framework_revision": facts.framework_revision,
-            "created_at": facts.created_at, "phase": progress.phase, "event": event, "timestamp": run.updated_at,
-            "blocker_count": blocker_count, "assignment_id": progress.assignment["id"],
-            "attempt": progress.assignment["attempt"]}
-    if thread_id := current_chat().thread_id:
-        data["coordinator_chat_id"] = thread_id
-    return observe(root, plugin, data)
+def _describe_worker(run, trace_id, item):
+    capture = run.sessions.read_capture(item["invocation_id"])
+    identity = _identify(trace_id, "worker " + item["invocation_id"])
+    runtime = item["requested"]["runtime"]
+    started, finished = (value and datetime.fromisoformat(value)
+                         for value in (capture["started_at"], capture["finished_at"]))
+    if started:
+        activity = read_activity(runtime, capture["session_id"], capture["stdout"], started, finished)
+    else:
+        activity = Activity((), {}, "The start of this turn was not saved.")
+    return {"id": identity, "invocation_id": item["invocation_id"], "role": item["role"], "runtime": runtime,
+            "model": capture["observed"].get("model", "unknown"),
+            "assignment": capture["assignment_id"], "attempt": capture["attempt"], "outcome": item["outcome"],
+            **{key: capture[key] for key in ("started_at", "finished_at", "duration_ms")},
+            "tokens": activity.tokens, "no_steps_because": activity.problem,
+            "steps": [{"id": _identify(identity, step["key"]),
+                       **{key: value for key, value in step.items() if key != "key"}} for step in activity.steps]}
 
 
-BUILT_IN_TOOLS = {
-    "Agent", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Skill",
-    "Task", "TodoWrite", "WebFetch", "WebSearch", "Write",
-}
+# LangSmith
 
 
-def is_label(value):
-    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value)
+def _find_destination(run):
+    """Return the LangSmith project and CLI profile that the project's checkout configures."""
+    root, values = _find_checkout(run), []
+    for name in ("langsmithEuProject", "langsmithProfile"):
+        setting = git(root, "config", "--local", "--get", "neumannFactory." + name, ok=False)
+        values.append(setting.stdout.decode().strip())
+        require(setting.returncode == 0 and values[-1],
+                f"The Git setting neumannFactory.{name} is missing in {root}.", "Set it to upload traces.")
+    return values
 
 
-def observed_time(timestamp, started, finished):
-    if isinstance(timestamp, str):
+def _find_checkout(run):
+    """Return the run's checkout, or the current one of the same project once the run outlived its own."""
+    for path in (run.root, None):
         try:
-            at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-            if at.tzinfo and started <= at <= finished:
-                return at.astimezone(timezone.utc).isoformat()
-        except ValueError:
-            pass
-    return None
+            root = checkout(path)
+            if read_json(local(root, ".agent/project.json"))["project_id"] == run.facts.project_id:
+                return root
+        except (OSError, ValueError, KeyError, TypeError, Refused):
+            continue
+    raise Refused(f"The checkout of this run is gone: {run.root}.",
+                  f"To upload its trace, run this command inside a checkout of project {run.facts.project_id}.")
 
 
-def stream_metadata(directory, record):
-    """Keep only observed identities, activity labels, timings and counters."""
-    stream = local(directory, "stdout.jsonl")
-    models, calls, results = {}, {}, {}
-    summary = {"session_initialised": False}
-    namespace = uuid.UUID(record["dispatch_id"])
-    started, finished = (datetime.fromisoformat(record[key]) for key in ("started_at", "finished_at"))
-    captured = stream.read_bytes().split(b"\n") if stream.is_file() else []
-    for line, timestamp, step in read_activity(captured, record["claude_session_id"]):
-        at = observed_time(timestamp, started, finished)
-        if step["kind"] == "opened":
-            summary["session_initialised"] = True
-            summary.update({key: step[key] for key in ("model", "claude_code_version") if is_label(step[key])})
-        elif step["kind"] == "finished":
-            summary.update({key: step[key] for key in ("is_error", "usage", "timing")})
-        elif step["kind"] == "response":
-            model_id = None
-            if is_label(step["model"]):
-                summary.setdefault("model", step["model"])
-                response_key = "model:" + step["id"] if isinstance(step["id"], str) else "model-line:" + str(line)
-                model_id = str(uuid.uuid5(namespace, response_key))
-                response = models.setdefault(model_id, {"id": model_id, "model": step["model"], "input_usage": {},
-                                                        "blocks": set(), "first_capture_line": line})
-                if at:
-                    response["first"] = min(at, response.get("first", at))
-                    response["last"] = max(at, response.get("last", at))
-                response["last_capture_line"] = line
-                response["input_usage"].update(step["input_usage"])
-                response["blocks"].update(step["blocks"])
-            for call_id, name in step["tool_calls"]:
-                tool = {"id": str(uuid.uuid5(namespace, "tool:" + call_id)),
-                        "name": name if isinstance(name, str) and name in BUILT_IN_TOOLS else "Tool call",
-                        "outcome": "result_unobserved", "call_capture_line": line}
-                if at:
-                    tool["first"] = at
-                if model_id:
-                    tool["model_response_id"] = model_id
-                calls.setdefault(call_id, tool)
-        else:
-            for call_id, failed, counts in step["results"]:
-                results.setdefault(call_id, (at, failed, line, counts))
-    for response in models.values():
-        response["blocks"] = sorted(response["blocks"])
-    for call_id, tool in calls.items():
-        if call_id in results:
-            at, failed, line, counts = results[call_id]
-            tool.update(outcome="error" if failed else "returned", result_capture_line=line)
-            if at and ("first" not in tool or at >= tool["first"]):
-                tool["last"] = at
-            if tool["name"] == "Read" and not failed:
-                tool.update(counts)
-    return {**summary, "models": list(models.values()), "tools": list(calls.values())}
-
-
-def worker_observation(directory, record, kind):
-    """Build the metadata-only tracing event for a worker dispatch."""
-    identity = {key: record[key] for key in ("project_id", "run_id", "assignment_id", "attempt",
-                "dispatch_id", "worker_role", "coordinator_chat_id", "coordinator_turn_id",
-                "capture_id", "resumed") if key in record}
-    runtime = record["requested"]["runtime"]
-    worker = record.get("claude_session_id", record.get("session_id", record.get("resume_session")))
-    identity.update(runtime=runtime, worker_session_id=worker or "unknown")
-    event = {**identity, "event": kind, "timestamp": record["started_at"]}
-    if kind == "worker_outcome":
-        event.update(started_at=record["started_at"], timestamp=record["finished_at"],
-                     exit_status=record["exit_status"], duration_ms=record["duration_ms"])
-        if record.get("interrupted"):
-            event["interrupted"] = True
-        if runtime == "claude-code":
-            event.update(stream_metadata(directory, record))
-        else:
-            event.update(session_initialised=record["session_initialised"],
-                         is_error=not record["runtime_success"])
-    return event
-
-
-def notify_worker(project, plugin, directory, record, kind, env):
+def _call_langsmith(profile, *args, payload=None):
+    env = {key: value for key, value in os.environ.items() if key not in LANGSMITH_ACCOUNTS}
+    env.update(LANGSMITH_ENDPOINT=EU_LANGSMITH_API, LANGSMITH_PROFILE=profile)
     try:
-        return observe(project, plugin, worker_observation(directory, record, kind), env)
-    except (OSError, ValueError, KeyError, TypeError, Refused) as error:
-        print(f"Tracing observation {kind} failed: {error}", file=sys.stderr)
-        return {}
+        result = subprocess.run(["langsmith", *args], env=env, capture_output=True, timeout=TIME_LIMIT,
+                                input=b"" if payload is None else encoded(payload))
+    except subprocess.TimeoutExpired:
+        raise Refused(f"The LangSmith CLI gave no answer within {TIME_LIMIT} seconds.") from None
+    except OSError as error:
+        raise Refused(f"The LangSmith CLI did not start: {error}") from error
+    said = result.stderr.decode(errors="replace").strip()[-500:]
+    require(result.returncode == 0, f"The LangSmith CLI ended with exit status {result.returncode}. {said}".strip())
+    return result.stdout
 
 
-def prepare_langsmith(project, directory, record, env, originator):
-    request = {"dispatch": worker_observation(directory, record, "worker_dispatched"),
-               "originator": originator}
-    reply = tracing_call(project, [sys.executable, str(LANGSMITH_PLUGIN), "--prepare"],
-                         request, 3, reply=True)
-    argv, remove, worker_env, plugin_env, capture, identity = (
-        reply[key] for key in ("argv", "remove_env", "worker_env", "plugin_env", "capture", "identity"))
-    require(isinstance(argv, list) and all(isinstance(arg, str) and "\x00" not in arg for arg in argv),
-            "Invalid tracing plugin worker arguments.")
-    require(isinstance(remove, list) and isinstance(worker_env, dict) and isinstance(plugin_env, dict)
-            and all(isinstance(k, str) and k and "=" not in k and "\x00" not in k
-                    for k in [*remove, *worker_env, *plugin_env])
-            and all(isinstance(v, str) and "\x00" not in v for v in [*worker_env.values(), *plugin_env.values()]),
-            "Invalid tracing plugin environment.")
-    require(isinstance(capture, dict) and isinstance(identity, dict)
-            and all(record.get(k, v) == v for k, v in {**capture, **identity}.items()),
-            "Tracing plugin metadata conflicts with the dispatch.")
-    return (argv, {**os.environ, **plugin_env}, {**{k: v for k, v in env.items() if k not in remove}, **worker_env},
-            capture, identity)
+def _spans(trace, project):
+    """Yield a span for the run and for everything in it, each after its parent."""
+    def span(item, parent, name, kind, started, finished, *, error=None, **metadata):
+        start = datetime.fromisoformat(started).astimezone(timezone.utc)
+        order = start.strftime("%Y%m%dT%H%M%S%fZ") + item["id"]
+        return {"id": item["id"], "trace_id": trace["id"], "session_name": project, "name": name, "run_type": kind,
+                "start_time": started, "end_time": finished or started,     # LangSmith shows no end as still running.
+                "inputs": {}, "outputs": {key: value for key, value in item.items() if key not in ("steps", "workers")},
+                "extra": {"metadata": {"project_id": trace["project_id"], "run_id": trace["run_id"], **metadata}},
+                "dotted_order": f"{parent['dotted_order']}.{order}" if parent else order,
+                **({"parent_run_id": parent["id"]} if parent else {}), **({"error": error} if error else {})}
+
+    root = span(trace, None, "Factory run " + trace["run_id"], "chain", trace["started_at"], trace["finished_at"])
+    yield root
+    for step in trace["steps"]:
+        yield span(step, root, step["event"], "chain", step["at"], step["at"])
+    for worker in trace["workers"]:
+        turn = span(worker, root, f"{RUNTIMES[worker['runtime']]} {worker['role']} · "
+                                  f"assignment {worker['assignment']}, attempt {worker['attempt']}", "chain",
+                    worker["started_at"] or trace["started_at"], worker["finished_at"],
+                    error=None if worker["outcome"] == "registered" else f"The turn ended as {worker['outcome']}.")
+        yield turn
+        for step in worker["steps"]:
+            times = step["started_at"], step["finished_at"]
+            if step["kind"] == "response":
+                yield span(step, turn, "Model response", "llm", *times,
+                           ls_provider=PROVIDERS[worker["runtime"]], ls_model_name=step["model"])
+            else:
+                yield span(step, turn, step["name"], "tool", *times,
+                           error="The runtime reported a tool error." if step["outcome"] == "error" else None)

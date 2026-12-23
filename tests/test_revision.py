@@ -42,19 +42,21 @@ class FactoryRevisionTests(FactoryCase):
 
     def test_stray_files_in_the_installation_never_replace_a_module(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
-        plant_stray_modules(self.framework, self.framework / "tracing")
+        self.create_run()
+        self.call("cancel")
+        plant_stray_modules(self.framework, self.framework / "tools")
         other = {"PYTHONPATH": plant_other_package(self.area)}
         helper = [str(self.framework / "neumann-factory"), "--project", str(self.root), "roles"]
-        # The plugin reads its event after every import and reports that this one is empty.
-        plugin = [str(self.framework / "tracing/langsmith.py"), "--prepare"]
-        for flags, extra in ((), {}), (("-I",), {}), ((), other):
+        tracer = [str(self.framework / "tools/trace_run.py"), str(self.directory)]
+        for flags, extra in ((), {}), (("-I",), {}), ((), other), ((), {"PYTHONSAFEPATH": "1"}):
             with self.subTest(flags=flags, extra=extra):
-                run = {"env": {**os.environ, **extra}, "input": "", "capture_output": True, "text": True}
+                run = {"env": {**os.environ, **extra}, "capture_output": True, "text": True}
                 result = subprocess.run([sys.executable, *flags, *helper], **run)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["framework_revision"], self.config["framework_ref"])
-                result = subprocess.run([sys.executable, *flags, *plugin], **run)
-                self.assertTrue(result.stderr.startswith("LangSmith tracing failed: Expecting value"), result.stderr)
+                result = subprocess.run([sys.executable, *flags, *tracer], **run)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["run_id"], self.run_id)
 
     def test_a_source_committed_as_a_symlink_is_refused(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
@@ -74,8 +76,12 @@ class FactoryRevisionTests(FactoryCase):
                 path = package / planted
                 path.parent.mkdir(exist_ok=True)
                 path.write_text("raise SystemExit('A planted module ran.')\n")
-                refused = self.call("roles", expected=2)
-                self.assertIn("would replace the Factory's own modules: " + planted.split("/")[0], refused.stderr)
+                problem = "would replace the Factory's own modules: " + planted.split("/")[0]
+                self.assertIn(problem, self.call("roles", expected=2).stderr)
+                traced = subprocess.run([sys.executable, str(self.framework / "tools/trace_run.py"), str(self.area)],
+                                        capture_output=True, text=True)
+                self.assertEqual((traced.returncode, traced.stdout), (2, ""))
+                self.assertIn(problem, traced.stderr)
             shutil.rmtree(path.parent) if path.parent != package else path.unlink()
         self.call("roles")
 

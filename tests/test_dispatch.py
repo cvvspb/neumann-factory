@@ -7,10 +7,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from textwrap import dedent
 import time
 from unittest.mock import patch
-import uuid
 
 from commands import write_python_command
 from evaluation.runtime_evidence import dispatch_records
@@ -441,49 +439,25 @@ class DispatchTests(FactoryCase):
     def test_claude_capture_links_dispatch_and_outcome_to_the_saved_assignment(self):
         original_chat = "00000000-0000-4000-8000-000000000031"
         resumed_chat = "00000000-0000-4000-8000-000000000032"
-        turn = "00000000-0000-4000-8000-000000000033"
+        root_session = "00000000-0000-4000-8000-000000000033"
         with patch.dict(os.environ, {"CODEX_THREAD_ID": original_chat}):
             self.start()
         self.assertEqual(self.state()["coordinators"][0]["thread_id"], original_chat)
         with patch.dict(os.environ, {"CODEX_THREAD_ID": resumed_chat}):
             self.call("resume")
             self.call("resume", "--takeover")
-        home = self.area / "codex"
-        rollout = home / "sessions/2026/12/19" / f"rollout-test-{resumed_chat}.jsonl"
-        rollout.parent.mkdir(parents=True)
-        entries = [
-            {"type": "session_meta", "payload": {"id": resumed_chat, "originator": "codex_cli_rs"}},
-            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
-        ]
-        rollout.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
-        state_file = self.directory / "run.json"
         before = self.state()
         assignment = self.state()["assignments"][-1]
         self.fixture_executable("claude")
-        write_python_command(self.area / "langsmith", dedent("""\
-            import os
-            from pathlib import Path
-            import sys
-
-            assert sys.argv[1:] == ["--profile", "fixture-eu", "--api-url",
-                "https://eu.api.smith.langchain.com", "api", "runs/batch", "-X", "POST", "--input", "-"]
-            assert "LANGSMITH_API_KEY" not in os.environ
-            with Path(__file__).with_name("uploaded.json").open("x") as output:
-                output.write(sys.stdin.read())
-            """))
-        git(self.root, "config", "--local", "neumannFactory.langsmithEuProject", "fixture-project")
-        git(self.root, "config", "--local", "neumannFactory.langsmithProfile", "fixture-eu")
-        dispatch_ids, span_ids, conversations = set(), set(), set()
-        for exit_status, chat in ((0, resumed_chat), (0, ""), (17, "")):
-            with self.subTest(exit_status=exit_status, coordinator=chat):
-                env = dict(os.environ, PATH=str(self.area) + os.pathsep + os.environ["PATH"],
-                           FACTORY_FIXTURE_EXIT=str(exit_status), CODEX_THREAD_ID=chat, CODEX_HOME=str(home),
-                           CLAUDE_CODE_SAFE_MODE="1", FACTORY_EXPECTED_SAFE_MODE="1",
-                           LANGSMITH_API_KEY="fixture-key", LANGSMITH_ENDPOINT="https://api.smith.langchain.com")
+        dispatch_ids, conversations = set(), set()
+        codex = {"CODEX_THREAD_ID": resumed_chat, "CODEX_SESSION_ID": root_session}
+        for exit_status, identity, chat in ((0, codex, resumed_chat), (0, {}, None),
+                                            (17, codex | {"CLAUDE_CODE_SESSION_ID": original_chat}, None)):
+            with self.subTest(exit_status=exit_status, coordinator=identity):
+                env = self.worker_env(FACTORY_FIXTURE_EXIT=str(exit_status), CLAUDE_CODE_SAFE_MODE="1",
+                                      FACTORY_EXPECTED_SAFE_MODE="1", **identity)
                 with patch.dict(os.environ, env):
                     self.assertFalse(self.call("resume")["mismatches"])
-                if exit_status:
-                    git(self.root, "config", "--local", "neumannFactory.tracingPlugin", "off")
                 result = self.dispatch(expected=exit_status, cwd=self.framework, env=env)
                 summary = json.loads(result.stdout)
                 directory = Path(summary["capture_directory"])
@@ -500,9 +474,8 @@ class DispatchTests(FactoryCase):
                 self.assertEqual(dispatch["launcher_cwd"], str(self.framework.resolve()))
                 for record in (summary, dispatch, outcome):
                     self.assertEqual(record["worker_role"], "verifier")
-                    self.assertEqual(record.get("coordinator_chat_id"), chat or None)
-                    self.assertEqual(record.get("coordinator_turn_id"), turn if chat else None)
-                self.assertNotIn(summary["claude_session_id"], (original_chat, resumed_chat, turn))
+                    self.assertEqual(record.get("coordinator_chat_id"), chat)
+                self.assertNotIn(summary["claude_session_id"], (original_chat, resumed_chat, root_session))
                 self.assertEqual(outcome["exit_status"], exit_status)
                 self.assertEqual(outcome["duration_ms"], summary["duration_ms"])
                 manifest = self.directory / outcome["invocation_record"]
@@ -510,45 +483,6 @@ class DispatchTests(FactoryCase):
                 self.assertEqual(git(self.root, "check-ignore", str(events_path)), str(events_path))
                 dispatch_ids.add(dispatch["dispatch_id"])
                 conversations.add(dispatch["claude_session_id"])
-                if exit_status == 0:
-                    uploaded_path = self.area / "uploaded.json"
-                    uploaded = uploaded_path.read_text()
-                    self.assertNotIn("PRIVATE_FIXTURE_", uploaded)
-                    self.assertNotIn(str(self.root), uploaded)
-                    root, worker, model, tool = json.loads(uploaded)["post"]
-                    self.assertEqual(root["id"], dispatch["dispatch_id"])
-                    label = self.run_id.replace("-", " ")
-                    self.assertEqual(root["inputs"], {"input": f"Claude verifier · {label} · A1/1"})
-                    self.assertEqual(root["extra"]["metadata"]["worker_role"], "verifier")
-                    self.assertEqual(root["extra"]["metadata"]["run_id"], self.run_id)
-                    self.assertEqual(root["extra"]["metadata"].get("coordinator_chat_id"), chat or None)
-                    self.assertEqual(root["extra"]["metadata"].get("coordinator_turn_id"), turn if chat else None)
-                    self.assertTrue(root["outputs"]["output"].startswith("Succeeded · "))
-                    self.assertEqual(root["outputs"]["exit_status"], 0)
-                    self.assertEqual(root["events"][1]["name"], "worker_outcome")
-                    self.assertEqual(worker["id"], str(uuid.uuid5(uuid.UUID(dispatch["dispatch_id"]),
-                                                                 "claude-invocation")))
-                    self.assertEqual(worker["parent_run_id"], root["id"])
-                    for span in (root, worker, model, tool):
-                        self.assertEqual(span["extra"]["metadata"]["thread_id"], dispatch["claude_session_id"])
-                        self.assertNotIn(span["id"], span_ids)
-                        span_ids.add(span["id"])
-                    self.assertEqual(model["run_type"], "llm")
-                    self.assertEqual(model["parent_run_id"], worker["id"])
-                    self.assertEqual(model["outputs"]["observed_blocks"], ["thinking", "tool_use"])
-                    self.assertEqual(model["inputs"]["recorded_input_usage"], {"input_tokens": 42})
-                    self.assertEqual(tool["run_type"], "tool")
-                    self.assertEqual(tool["name"], "Read")
-                    self.assertEqual(tool["parent_run_id"], worker["id"])
-                    self.assertEqual(tool["outputs"], {"outcome": "returned", "numLines": 3, "startLine": 2})
-                    self.assertEqual(tool["extra"]["metadata"]["model_response_run_id"], model["id"])
-                    self.assertEqual(tool["extra"]["metadata"]["result_capture_line"], 4)
-                    self.assertEqual(worker["outputs"]["usage"], {"input_tokens": 42})
-                    self.assertEqual(summary["langsmith"]["status"], "submitted")
-                    uploaded_path.unlink()
-                else:
-                    self.assertNotIn("langsmith", summary)
-                    self.assertFalse((directory / "langsmith.json").exists())
         self.assertEqual(len(dispatch_ids), 3)
         self.assertEqual(len(conversations), 1)
         self.assertEqual(self.state()["checks"], before["checks"])

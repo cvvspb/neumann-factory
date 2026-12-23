@@ -1122,10 +1122,17 @@ the session starts.
 For either sign-in, the Factory removes
 `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
 and the Bedrock, Vertex and Foundry switches from the session's environment.
-Use it in trusted projects, where unattended startup can run project and user
-hooks. Factory preserves inherited `CLAUDE_CODE_SAFE_MODE`. The optional
-[LangSmith plugin path](#link-a-dispatch-to-eu-langsmith) uses its existing
-configured startup controls. Report unavailable access to the Coordinator.
+Dispatch workers only in trusted projects. Unattended startup can use project
+configuration and run project and user hooks or other integrations without an
+interactive trust prompt. The Factory does not turn those off, and a worker still
+communicates with its model provider. The one exception is `TRACE_TO_LANGSMITH=false`,
+which keeps a LangSmith plugin installed for other work from uploading a Claude Code
+session. Factory preserves inherited `CLAUDE_CODE_SAFE_MODE`. Report unavailable
+access to the Coordinator.
+
+A worker gets its own session identity and does not inherit the Coordinator's. If
+one Codex thread is clearly the dispatching chat, the invocation records it as
+`coordinator_chat_id`.
 
 Each invocation gets an ignored
 `.agent/runs/<run-id>/artifacts/<role>-<invocation-id>/` directory containing
@@ -1153,156 +1160,36 @@ The Factory checks its own lock to see if a worker still runs. A running Builder
 blocks initial integration and another Builder. Use the saved diagnostic if a
 launch setting fails, and choose other settings for the next dispatch if needed.
 
-### Select factory tracing for a checkout
+## Trace a finished run
 
-Run and dispatch commands use one consumer selected in the target checkout's local Git configuration.
-
-| Selection | Command |
-| --- | --- |
-| Installed executable | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin /absolute/path/to/plugin` |
-| LangSmith with the opt-ins below | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin langsmith` |
-| Off, including existing runs and Factory-selected native hooks | `git -C "$PROJECT" config --local neumannFactory.tracingPlugin off` |
-| Restore the checkout's previous defaults | `git -C "$PROJECT" config --local --unset neumannFactory.tracingPlugin` |
-
-An explicit selection takes precedence over saved LangSmith settings.
-With the selection unset, existing LangSmith settings and Factory run receipts can
-still select the bundled adapter. Without configuration the Factory exports
-no traces. Set the selection to `off` to disable Factory tracing for the
-checkout. Claude Code still communicates with its model provider, and
-independently configured hooks and plugins can still run and send data.
-
-### Write a tracing plugin
-
-Install a trusted executable and select its absolute path. The factory invokes it directly with no arguments, the target checkout as its working directory, and a single UTF-8 JSON object on standard input. Return zero after accepting the observation. The factory ignores executable output and reports launch failures, non-zero status and timeouts on its own standard error. An external callback has three seconds, after which the factory stops its process group. Each invocation is independent. Use an ignored receipt or an external destination for plugin state. Authoritative run records, captured evidence and verification decisions belong to the factory.
-
-Version 1 observations carry `version`, `event`, `timestamp` (ISO 8601 with timezone), `project_id`, `run_id`, `assignment_id` and `attempt`. Consumers should accept additional fields.
-
-| Event | Additional metadata |
-| --- | --- |
-| `run_started`, `run_checkpoint`, `run_completed` | Saved `phase`, `created_at`, `framework_revision`, `blocker_count` for observed integrity discrepancies and unfinished checks, and the Coordinator chat ID when available. Saved delivery operations emit `run_checkpoint`. Ordinary resume has no callback. |
-| `worker_dispatched` | `dispatch_id`, `worker_session_id`, `worker_role`, `runtime` (`codex` or `claude-code`) and any observed Coordinator chat and turn IDs. The local dispatch record already exists. |
-| `worker_outcome` | The same worker identity, `started_at`, `duration_ms`, process `exit_status` (null if unavailable), `interrupted` when observed, and the stream metadata below. The local outcome has been saved. |
-
-Building and verifying phases supply the default Builder and Verifier roles. The `--role` option selects the role and its trace label. The optional `model` comes from session initialisation, or the first observed assistant model if initialisation omits it. The `models` array identifies the model reported by each observed response and includes timing, block types and input usage where available. The `tools` array carries an observation ID, a built-in tool name (or `Tool call`), and an outcome of `returned`, `error` or `result_unobserved`. A tool's optional `model_response_id` matches the corresponding entry in `models`. Model identity stays unknown when the runtime omits it, even with a saved model selection.
-
-`dispatch` obtains `coordinator_chat_id` from the current unambiguous Codex
-thread at dispatch, including after resumption in a different chat. It adds
-`coordinator_turn_id` when the active thread's rollout identifies a turn.
-This applies to Desktop, CLI and Work Mode threads. When no thread is
-available, the dispatch still carries its run and worker identities.
-A continued worker retains its runtime session ID across invocations. Inherited native identity
-variables are cleared from its environment even when tracing is off. The
-common protocol contains metadata only. The local capture can include
-prompt text, responses, tool arguments and raw results. An integration must
-own any separate opt-in for exporting conversation content.
-
-### Trace the Factory run from the desktop coordinator
-
-With an EU LangSmith project and CLI profile configured below, opt in for this
-checkout:
+A trace shows a completed or cancelled run, its delivery steps and each worker
+turn with its model responses and tool calls. Print it as JSON from the run's
+directory or from an archived copy that keeps the directory's name:
 
 ```sh
-git -C "$PROJECT" config --local neumannFactory.langsmithRunTracing true
+python3 "$FACTORY/tools/trace_run.py" "$PROJECT/.agent/runs/$RUN_ID"
 ```
 
-A run started from a Codex desktop conversation creates a **Factory run**
-trace after the local run record is saved. The start output includes its
-LangSmith link. Delivery updates add spans showing phase and the count of observed discrepancies and unfinished checks. Completion
-and cancellation end the trace. The root trace includes a **Claude worker
-trace** link for each published dispatch to the same destination. Workers
-still have their own traces and Threads entries. Factory-created thread previews
-show the run name, worker role and assignment attempt. The output preview shows
-the run phase or worker outcome.
+A trace holds names, times, outcomes and token counts. Prompts, responses, tool
+arguments, results and the reasons in the run's history stay out.
 
-The run trace sends identifiers, phase, timing and the observed discrepancy count. The CLI
-receipt lives in `langsmith-run.json` inside the ignored run directory.
-`run.json` remains authoritative. A failed upload leaves the local run
-usable, and the next saved delivery operation retries the sync.
+Codex keeps the steps of its workers in a session log on the computer where they
+ran, in a format it does not document. Without a readable log, the trace shows that
+turn without steps and says why. Codex marks only some failed tool calls as
+failed, so the others appear as `returned`.
 
-The separate [LangSmith Codex plugin](https://docs.langchain.com/langsmith/trace-with-codex)
-captures coordinator turns and Codex subagents. In the coordinator trace, the
-Factory start command's output contains the mission link. Enable the plugin
-for the target Codex project and review its hooks in the desktop app. The plugin
-can upload prompt, response, and tool content.
-
-### Link a dispatch to EU LangSmith
-
-Use an authenticated EU LangSmith CLI profile. Set both values in the target
-checkout's local Git configuration to submit traces on routine dispatches.
+To also upload the trace, name an EU LangSmith project and an authenticated
+LangSmith CLI profile once in the project's checkout, then add `--langsmith`:
 
 ```sh
 git -C "$PROJECT" config --local neumannFactory.langsmithEuProject "$TRACING_PROJECT"
 git -C "$PROJECT" config --local neumannFactory.langsmithProfile "$EU_PROFILE"
+python3 "$FACTORY/tools/trace_run.py" "$PROJECT/.agent/runs/$RUN_ID" --langsmith
 ```
 
-With the bundled adapter selected and no native plugin configured,
-dispatch publishes metadata using those settings.
-
-```sh
-python3 "$FACTORY/neumann-factory" --project "$PROJECT" dispatch --role verifier
-```
-
-The trace uses a **Factory Claude dispatch** parent with dispatch and outcome
-events and a **Claude Code session** child when the stream contains session
-initialisation. Each Builder and Verifier invocation gets its own trace and child span.
-Both spans use the Claude conversation ID as their LangSmith `thread_id`, so
-reviews in the same conversation appear together in **Threads**.
-Expand the session for the model responses and tool calls observed in the
-stream. Tool spans show outcome and timing between the call and result events.
-Model spans show the time between observed response blocks, which excludes
-unobserved request time. Span metadata includes the corresponding JSONL line
-numbers. Default EU submission includes correlation IDs and available usage
-counts. The Factory excludes prompts, response text, tool arguments and raw
-results from metadata submissions.
-
-For a checkout approved for cloud content tracing, set the installed LangSmith
-plugin directory in its local Git configuration:
-
-```sh
-git -C "$PROJECT" config --local neumannFactory.langsmithNativePlugin "$LANGSMITH_PLUGIN_DIR"
-```
-
-This opt-in applies to ordinary dispatch commands whenever the bundled
-adapter is selected. A relative plugin path resolves from the target checkout
-root. To return to metadata-only tracing, unset
-`neumannFactory.langsmithNativePlugin` in local Git configuration.
-
-For this opt-in, the Factory clears `CLAUDE_CODE_SAFE_MODE` for the worker,
-passes the selected plugin directory, disables other settings sources and
-supplies an empty, strict MCP configuration. Native tracing uses the EU
-project and CLI profile and nests Claude Code turns under the Factory session.
-Expand a turn to inspect visible model inputs and responses, tool arguments and results
-in LangSmith. The plugin uploads conversation content, which can include file
-contents; its built-in redaction covers known secret patterns. Local capture and
-Claude subscription sign-in still apply. Use the installed plugin from a trusted
-source and verify the trace in the destination project.
-
-### Expand Claude work inside the Codex trace
-
-Enable this per checkout after configuring the native Claude and Codex plugins
-for the same EU LangSmith project:
-
-```sh
-git -C "$PROJECT" config --local neumannFactory.langsmithCodexNesting true
-```
-
-A dispatch from an active, full-tracing Codex desktop turn records that turn
-alongside the Claude session. After successful worker publication, the
-LangSmith adapter starts a background job tied to the original capture and
-recorded destination. It retries for up to an hour while the native traces
-become visible. Selecting `off` or a different integration stops further
-nesting. The job copies published Claude spans into the Codex trace and
-links back to the original Claude Threads entry. The copied
-spans carry their source IDs and omit usage accounting fields. Building and
-verifying phases give the branches their default names. Use `--role` to select
-a different delivery role.
-
-The capture's `langsmith.json` records worker publication status.
-`codex-nesting.json` records the background job's status and
-`codex-nesting.log` records job errors when available. These receipts are
-independent of the worker's exit status and verification. Tracing settings
-apply to new dispatches. Existing captures remain local and cannot be
-submitted or retried through dispatch.
+If the run's own checkout is gone, run the command inside another checkout of the
+project. A second upload of a run uses the same trace and span IDs. Delivery
+commands neither trace nor read these settings.
 
 ## Verify the helper
 

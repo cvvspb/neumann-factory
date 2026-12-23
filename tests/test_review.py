@@ -59,29 +59,14 @@ class ReviewTests(FactoryCase):
                 after = self.state()
                 self.assertEqual(after["checks"], before["checks"])
                 self.assertEqual(registered_reports(after), [])
-                self.assertEqual(after["invocations"][-1]["settlement"]["outcome"], "failed")
+                settlement = after["invocations"][-1]["settlement"]
+                self.assertEqual(settlement["outcome"], "failed")
+                self.assertIn(message, settlement["return_problem"])
+                invocation = json.loads((self.directory / settlement["capture"]["path"]).read_bytes())
+                self.assertIsNone(invocation["exit_status"])
+                self.assertIn(message, invocation["launch_error"])
+                self.assertIsNotNone(invocation["finished_at"])
                 (self.root / "code.py").write_bytes(original)
-
-    def test_review_dispatch_refuses_last_minute_checkout_drift_after_tracing(self):
-        self.start()
-        before = self.state()
-        self.fixture_executable("claude")
-        plugin = self.fixture_executable("record_trace", after="""
-            if event["event"] == "worker_dispatched":
-                Path("code.py").write_text("changed")
-            """)
-        git(self.root, "config", "--local", "neumannFactory.tracingPlugin", str(plugin))
-        with patch.dict(os.environ, {"PATH": str(self.area) + os.pathsep + os.environ["PATH"],
-                                     "TRACE_FIXTURE_PROJECT": str(self.root), "FACTORY_FIXTURE_EXIT": "0"}):
-            refused = self.dispatch(expected=2)
-        self.assertIn("Pinned candidate HEAD or working-tree contents changed.", refused.stderr)
-        manifest, = self.directory.glob("artifacts/*-*/invocation.json")
-        invocation = json.loads(manifest.read_bytes())
-        self.assertIsNone(invocation["exit_status"])
-        self.assertIn("Pinned candidate", invocation["launch_error"])
-        self.assertIsNotNone(invocation["finished_at"])
-        self.assertEqual(self.state()["checks"], before["checks"])
-        self.assertIn("Pinned candidate", self.state()["invocations"][-1]["settlement"]["return_problem"])
 
     def test_review_diff_includes_work_committed_before_the_run(self):
         base = git(self.root, "rev-parse", "HEAD")

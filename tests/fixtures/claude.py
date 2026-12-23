@@ -5,7 +5,6 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
-import uuid
 
 for variable in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
     assert variable not in os.environ
@@ -59,26 +58,10 @@ assert flags.isdisjoint({
     "--permission-mode", "--chrome", "--no-chrome", "--add-dir",
     "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions",
 })
-native_plugin = os.environ.get("FACTORY_NATIVE_PLUGIN")
-if native_plugin:
-    assert option("--plugin-dir") == native_plugin and option("--setting-sources") == ""
-    assert "CLAUDE_CODE_SAFE_MODE" not in os.environ
-    assert sys.argv.count("--strict-mcp-config") == 1
-    assert sys.argv.count("--mcp-config") == 1 and json.loads(option("--mcp-config")) == {"mcpServers": {}}
-    assert os.environ["TRACE_TO_LANGSMITH"] == "true" and os.environ["CC_LANGSMITH_PROJECT"] == "fixture"
-    assert os.environ["LANGSMITH_ENDPOINT"] == "https://eu.api.smith.langchain.com"
-    assert os.environ["LANGSMITH_PROFILE"] == "eu" and "LANGSMITH_API_KEY" not in os.environ
-    parent, child = os.environ["CC_LANGSMITH_PARENT_DOTTED_ORDER"].split(".")
-    child_id = str(uuid.uuid5(uuid.UUID(dispatch_id), "claude-invocation")) if dispatch_id else session
-    assert parent.endswith(dispatch["dispatch_id"]) and child.endswith(child_id)
-    metadata = json.loads(os.environ["CC_LANGSMITH_METADATA"])
-    assert metadata["thread_id"] == metadata["claude_session_id"] == session
-    assert all(metadata[key] == dispatch[key] for key in ("dispatch_id", "run_id", "assignment_id", "attempt"))
-else:
-    assert flags <= {"--verbose", "--output-format", "--session-id", "--resume",
-                     "--permission-prompts", "--model", "--effort"}
-    assert os.environ.get("CLAUDE_CODE_SAFE_MODE") == os.environ.get("FACTORY_EXPECTED_SAFE_MODE")
-    assert os.environ.get("TRACE_TO_LANGSMITH") == "false"
+assert flags <= {"--verbose", "--output-format", "--session-id", "--resume",
+                 "--permission-prompts", "--model", "--effort"}
+assert os.environ.get("CLAUDE_CODE_SAFE_MODE") == os.environ.get("FACTORY_EXPECTED_SAFE_MODE")
+assert os.environ.get("TRACE_TO_LANGSMITH") == "false"
 
 review_path = capture / "review.diff"
 if dispatch["worker_role"] == "verifier":

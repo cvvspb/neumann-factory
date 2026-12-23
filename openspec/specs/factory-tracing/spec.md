@@ -1,7 +1,7 @@
 # factory-tracing Specification
 
 ## Purpose
-Let operators select a tracing plugin for each checkout and let integrations correlate factory runs and worker sessions while preserving local execution and verification.
+Let the user see what happened in a finished run and its worker turns, without the content of any conversation, while delivery stays free of tracing.
 
 ## Requirements
 

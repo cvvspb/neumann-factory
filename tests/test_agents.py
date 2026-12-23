@@ -1,5 +1,6 @@
 """The agents module, exercised through its interface with stand-in CLIs on PATH."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -67,15 +68,14 @@ class TurnTests(AgentCase):
                 self.assert_isolated(selection)
         self.assertEqual(self.cli.auth_checks(), ["normal", "normal"])
 
-    def test_tracing_options_and_environment_reach_the_agent(self):
-        for selection in (CODEX, CLAUDE):
-            with self.subTest(runtime=selection["runtime"]):
+    def test_the_caller_adds_to_the_environment_and_a_langsmith_plugin_stays_off(self):
+        for selection, upload in ((CODEX, "true"), (CLAUDE, "false")):
+            with self.subTest(runtime=selection["runtime"]), patch.dict(os.environ, TRACE_TO_LANGSMITH="true"):
                 turn = agents.Turn(selection, self.project)
-                turn.options.extend(["--extra", "value"])
-                turn.env["TRACE"] = "on"
+                turn.env["ADDED"] = "on"
                 turn.run(b"")
-                self.assertIn("--extra", self.cli.call()["argv"])
-                self.assertEqual(self.cli.call()["env"]["TRACE"], "on")
+                env = self.cli.call()["env"]
+                self.assertEqual((env["ADDED"], env["TRACE_TO_LANGSMITH"]), ("on", upload))
 
     def test_a_turn_that_cannot_start_says_so(self):
         started = []
@@ -203,30 +203,153 @@ class ReadTurnTests(unittest.TestCase):
                         result = self.read(selection, [event], resumed=resumed, status=1)
                         self.assertFalse(result.resume_unavailable or result.continuable or result.runtime_success)
 
-    def test_the_steps_of_a_claude_session_leave_out_its_content(self):
-        def event(kind, **fields):
-            return {"type": kind, "session_id": SESSION, "timestamp": "2026-12-22T00:00:00Z", **fields}
 
+def at(second):
+    return datetime(2026, 12, 22, 0, 0, second, tzinfo=timezone.utc)
+
+
+def response(key, model, tokens, first, last):
+    return {"key": "response " + key, "kind": "response", "model": model, "tokens": tokens,
+            "started_at": at(first).isoformat(), "finished_at": at(last).isoformat()}
+
+
+def tool(key, name, outcome, first, last=None):
+    return {"key": "tool " + key, "kind": "tool", "name": name, "outcome": outcome,
+            "started_at": at(first).isoformat(), "finished_at": last and at(last).isoformat()}
+
+
+class ActivityTests(unittest.TestCase):
+    """Read the steps of a turn that ran from second 10 to second 50."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        installed = patch.dict(os.environ, CODEX_HOME=str(self.home))
+        installed.start()
+        self.addCleanup(installed.stop)
+
+    def read(self, runtime, stdout="", session=SESSION, finished=at(50)):
+        return agents.read_activity(runtime, session, stdout.encode(), at(10), finished)
+
+    def save_log(self, text, session=SESSION, day="22"):
+        log = self.home / "sessions/2026/12" / day / f"rollout-2026-12-{day}T00-00-00-{session}.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_bytes(text if isinstance(text, bytes) else text.encode())
+        return log
+
+    @staticmethod
+    def entry(second, kind, **payload):
+        return {"timestamp": f"2026-12-22T00:00:{second:02}.000Z", "type": kind, "payload": payload}
+
+    def item(self, second, kind, **payload):
+        return self.entry(second, "response_item", type=kind, **payload)
+
+    def test_the_steps_of_a_claude_turn_leave_out_its_content(self):
+        def event(second, kind, *content, **fields):
+            message = {"content": list(content), **fields.pop("message", {})}
+            return {"type": kind, "session_id": SESSION, "timestamp": f"2026-12-22T00:00:{second:02}Z",
+                    "message": message, **fields}
+
+        def call(name, tool_name):
+            return {"type": "tool_use", "id": name, "name": tool_name, "input": {"file_path": "private"}}
+
+        def returned(name, **fields):
+            return {"type": "tool_result", "tool_use_id": name, "content": "private", **fields}
+
+        first = {"id": "message-1", "model": "claude-opus-5-5",
+                 "usage": {"input_tokens": 3, "output_tokens": 1, "cache_read_input_tokens": -1}}
         output = lines(
-            event("system", subtype="init", model="claude-opus-5-5", claude_code_version="2.1.0"), "not an event",
-            event("assistant", message={"id": "message-1", "model": "claude-opus-5-5",
-                                        "usage": {"input_tokens": 3, "output_tokens": 9, "cache_read_input_tokens": -1},
-                                        "content": [{"type": "text", "text": "private"},
-                                                    {"type": "tool_use", "id": "call-1", "name": "Read",
-                                                     "input": {"file_path": "private"}}]}),
-            event("user", message={"content": [{"type": "tool_result", "tool_use_id": "call-1", "content": "private"}]},
-                  tool_use_result={"file": {"numLines": 4, "content": "private"}}),
-            event("assistant", message={"content": "private"}) | {"session_id": OTHER},
-            event("result", is_error=True, num_turns=1, usage={"output_tokens": 9}, result="private"))
-        steps = list(agents.read_activity(output.encode().splitlines(), SESSION))
-        self.assertEqual([number for number, _, _ in steps], [1, 3, 4, 6])
-        self.assertEqual({timestamp for _, timestamp, _ in steps}, {"2026-12-22T00:00:00Z"})
-        self.assertEqual([step for _, _, step in steps], [
-            {"kind": "opened", "model": "claude-opus-5-5", "claude_code_version": "2.1.0"},
-            {"kind": "response", "id": "message-1", "model": "claude-opus-5-5", "input_usage": {"input_tokens": 3},
-             "blocks": ["text", "tool_use"], "tool_calls": [("call-1", "Read")]},
-            {"kind": "tool_results", "results": [("call-1", False, {"numLines": 4})]},
-            {"kind": "finished", "is_error": True, "usage": {"output_tokens": 9}, "timing": {"num_turns": 1}}])
+            {"type": "system", "subtype": "init", "session_id": SESSION}, "not an event",
+            event(5, "assistant", message={"id": "earlier"}),
+            event(11, "assistant", {"type": "text", "text": "private"}, message=first),
+            event(12, "assistant", call("call-1", "Read"), call("call-2", "private words"), message=first),
+            event(14, "user", returned("call-1"), returned("call-2", is_error=True), returned("unknown")),
+            event(15, "assistant", call("call-3", "Bash"), message={"id": "message-2", "model": "private words"}),
+            event(16, "assistant", message={"id": "foreign"}) | {"session_id": OTHER},
+            event(17, "assistant", message={"content": "private"}),
+            {"type": "result", "session_id": SESSION, "result": "private",
+             "usage": {"input_tokens": 7, "output_tokens": 9, "service_tier": "private"}})
+        activity = self.read("claude-code", output)
+        self.assertEqual(activity.steps, (
+            response("message-1", "claude-opus-5-5", {"input_tokens": 3}, 11, 12),
+            tool("call-1", "Read", "returned", 12, 14),
+            tool("call-2", "Tool call", "error", 12, 14),
+            response("message-2", "unknown", {}, 15, 15),
+            tool("call-3", "Bash", "unobserved", 15)))
+        self.assertEqual((activity.tokens, activity.problem), ({"input_tokens": 7, "output_tokens": 9}, None))
+        self.assertEqual(self.read("claude-code", output), activity)
+
+    def test_the_steps_of_a_codex_turn_come_from_its_session_log(self):
+        counts = {"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 9, "reasoning_output_tokens": 4}
+        def count(second, **latest):
+            return self.entry(second, "event_msg", type="token_count", rate_limits={"plan": "private"},
+                              info={"total_token_usage": {"input_tokens": 999}, "last_token_usage": latest})
+
+        self.save_log(lines(
+            self.entry(1, "session_meta", id=SESSION, instructions="private"),
+            self.item(5, "message", role="assistant", content="private, from an earlier turn"),
+            self.entry(10, "turn_context", model="gpt-6-luna", cwd="/private"),
+            self.item(10, "message", role="user", content="private"),
+            self.item(12, "reasoning", summary="private"),
+            self.item(13, "function_call", name="shell", call_id="call-1", arguments="private"),
+            self.item(13, "custom_tool_call", name="apply_patch", call_id="call-2", input="private"),
+            count(14, **counts), count(15, input_tokens=1),
+            self.item(16, "function_call_output", call_id="call-1", output="private"),
+            self.item(17, "custom_tool_call_output", call_id="call-2",
+                      output=json.dumps({"output": "private", "metadata": {"exit_code": 1}})),
+            self.item(18, "web_search_call", action={"query": "private"}),
+            self.item(20, "message", role="assistant", content="private"),
+            self.entry(21, "token_usage_record", usage={"output_tokens": 5}),
+            self.item(55, "message", role="assistant", content="private, from a later turn")))
+        activity = self.read("codex", lines({"type": "thread.started", "thread_id": SESSION}), session=None)
+        self.assertEqual(activity.steps, (
+            response("line 5", "gpt-6-luna", counts, 12, 13),
+            tool("call-1", "shell", "returned", 13, 16),
+            tool("call-2", "apply_patch", "error", 13, 17),
+            response("line 12", "gpt-6-luna", {"output_tokens": 5}, 18, 20),
+            tool("line 12", "web_search", "unobserved", 18)))
+        self.assertEqual((activity.tokens, activity.problem), ({}, None))
+        self.assertEqual(self.read("codex"), activity)      # A resumed session is known without output.
+
+    def test_strange_lines_in_a_codex_log_do_not_hide_the_others(self):
+        good = lines(self.item(12, "function_call", name="shell", call_id="call-1")).encode()
+        strange = lines(
+            [], None, {"timestamp": 5}, self.entry(11, "response_item") | {"payload": "text"},
+            self.entry(11, ["type"], type={}), self.item(11, "function_call", name={}, call_id=[]) | {"timestamp": "soon"},
+            self.item(11, "reasoning") | {"timestamp": "2026-12-22T00:00:11"},
+            self.item(13, "function_call_output", call_id="unknown", output=[1]),
+            self.entry(13, "turn_context", model=["other"]),
+            self.entry(13, "event_msg", type="token_count", info="none"),
+            self.entry(13, "event_msg", type="token_count", info={"last_token_usage": {"input_tokens": "many"}}))
+        self.save_log(strange.encode() + b"\xff\xfe\n" + b"[" * 100000 + b"\n" + good + b'{"cut off')
+        activity = self.read("codex")
+        self.assertEqual([(step["kind"], step.get("name")) for step in activity.steps],
+                         [("response", None), ("tool", "shell")])
+        self.assertIsNone(activity.problem)
+
+    def test_a_turn_without_steps_says_why(self):
+        def problem(**options):
+            activity = self.read("codex", **options)
+            self.assertEqual(activity.steps, ())
+            return activity.problem
+
+        self.assertIn("is unknown", problem(session=None))
+        self.assertIn("is unknown", problem(session="../*"))
+        self.assertIn(f"{SESSION} is not on this computer", problem())
+        log = self.save_log("not JSON\n")
+        self.assertIn("no step with a time in this turn", problem())
+        self.save_log("", day="23")
+        self.assertIn("has 2 logs", problem())
+        log.unlink()
+        (self.home / "sessions/2026/12/23" / log.name.replace("-22T", "-23T")).unlink()
+        log.mkdir()
+        self.assertIn("cannot be read: Is a directory", problem())
+        self.assertIn("The worker's output has no step", self.read("claude-code", "not JSON\n").problem)
+
+    def test_a_turn_without_a_known_end_keeps_the_steps_after_its_start(self):
+        self.save_log(lines(self.item(5, "reasoning"), self.item(55, "reasoning")))
+        self.assertEqual([step["started_at"] for step in self.read("codex", finished=None).steps], [at(55).isoformat()])
 
 
 class AskTests(AgentCase):
