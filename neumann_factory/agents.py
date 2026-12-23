@@ -36,9 +36,7 @@ class NotStarted(Refused):
 class TurnResult:
     """What one finished turn proves about itself. Unknown values are "unknown"."""
     session_id: str
-    session_initialised: bool
     observed: dict              # runtime, model and effort that the CLI reported
-    resume_unavailable: bool    # the CLI no longer has the conversation to resume
     continuable: bool           # a later turn can resume this session
     runtime_success: bool
 
@@ -113,16 +111,16 @@ class Turn:
         return ["codex", "exec", *(["resume", self._resume] if self._resume else []), "--json", *settings, "-"]
 
 
-def read_turn(selection, session_id, resumed, exit_status, stdout, stderr):
-    """Interpret the captured output of a turn that was asked to use `session_id`."""
+def read_turn(selection, session_id, exit_status, stdout):
+    """Interpret the captured output of a turn in `session_id`, which is None for a new Codex session."""
     try:
         events = [json.loads(line, object_pairs_hook=_unique_fields) for line in stdout.splitlines() if line.strip()]
-        if not all(isinstance(event, dict) for event in events):
-            events = None
     except ValueError:
-        events = None
+        events = []
+    if not all(isinstance(event, dict) for event in events):
+        events = []
     read = _read_claude if selection["runtime"] == "claude-code" else _read_codex
-    return read(selection, session_id, resumed, exit_status, events, stderr.strip())
+    return read(selection, session_id, exit_status, events)
 
 
 def read_activity(runtime, session_id, resumed, stdout, started, finished=None):
@@ -458,9 +456,9 @@ def _canonical_uuid(value):
         return None
 
 
-def _read_claude(selection, session, resumed, exit_status, events, stderr):
-    valid = events is not None and all(event.get("session_id", session) == session for event in events)
-    events = events if valid else []
+def _read_claude(selection, session, exit_status, events):
+    if not all(event.get("session_id", session) == session for event in events):
+        events = []
     own = [event for event in events if event.get("session_id") == session]
     openings = [event for event in own if event.get("type") == "system" and event.get("subtype") == "init"]
     results = [event for event in events if event.get("type") == "result"]
@@ -469,30 +467,21 @@ def _read_claude(selection, session, resumed, exit_status, events, stderr):
     last = next((event for event in reversed(events) if event not in statuses), None)
     result = results[0] if len(results) == 1 and results[0] is last else {}
     started, ended = bool(openings), result.get("session_id") == session
-    missing = f"No conversation found with session ID: {session}"
-    refused = (ended and len(events) == 1 and result.get("subtype") == "error_during_execution"
-               and result.get("is_error") is True and result.get("num_turns") == 0
-               and result.get("startup_failure_reason") == "resume_target_not_found"
-               and result.get("errors") == [missing])
     reports = [event if event in openings else event["message"] for event in own if event in openings
                or event.get("type") == "assistant" and isinstance(event.get("message"), dict)]
     efforts = [report["reasoning_effort"] if report.get("effort") is None and "reasoning_effort" in report
                else report.get("effort") for report in reports]
     return TurnResult(
-        session_id=session if started else "unknown", session_initialised=started,
+        session_id=session if started else "unknown",
         observed={"runtime": "claude-code" if exit_status is not None else "unknown",
                   "model": _reported([report.get("model") for report in reports], selection["model"]),
                   "effort": _reported(efforts, selection["effort"])},
-        resume_unavailable=bool(resumed and exit_status == 1 and valid and (not events or refused)
-                                and stderr == missing.encode()),
         continuable=started and ended,
         runtime_success=(started and ended and result.get("is_error") is not True
                          and result.get("subtype", "success") == "success"))
 
 
-def _read_codex(selection, requested_session, resumed, exit_status, events, stderr):
-    valid = events is not None
-    events = events or []
+def _read_codex(selection, requested_session, exit_status, events):
     threads = [event.get("thread_id") for event in events if event.get("type") == "thread.started"]
     terminals = [event["type"] for event in events if event.get("type") in ("turn.completed", "turn.failed")]
     session = "unknown"
@@ -501,22 +490,15 @@ def _read_codex(selection, requested_session, resumed, exit_status, events, stde
             session = str(uuid.UUID(threads[0]))
         except ValueError:
             pass
-    started = valid and session != "unknown" and (not resumed or session == requested_session)
+    started = session != "unknown" and requested_session in (None, session)
     ended = len(terminals) == 1 and events[-1].get("type") == terminals[0]
     reports = [event for event in events if event.get("type") in (
         "thread.started", "turn.started", "turn.completed", "turn.failed")]
     efforts = [report.get(key) for report in reports for key in ("reasoning_effort", "model_reasoning_effort", "effort")]
-    missing = [f"{prefix}no rollout found for {kind} id {requested_session}"
-               for prefix in ("", "Error: ") for kind in ("thread", "conversation")]
-    missing.append(f"Error: thread/resume: thread/resume failed: no rollout found for thread id "
-                f"{requested_session} (code -32600)")
-    refused = not stderr and len(events) == 1 and events[0].get("type") == "error" and events[0].get("message") in missing
     return TurnResult(
-        session_id=session, session_initialised=started,
+        session_id=session,
         observed={"runtime": "codex" if exit_status is not None else "unknown",
                   "model": _reported([report.get("model") for report in reports], selection["model"]),
                   "effort": _reported(efforts, selection["effort"])},
-        resume_unavailable=bool(resumed and exit_status == 1 and valid
-                                and (refused or not events and stderr.decode(errors="replace").strip() in missing)),
         continuable=started and ended,
         runtime_success=started and ended and terminals[0] == "turn.completed")

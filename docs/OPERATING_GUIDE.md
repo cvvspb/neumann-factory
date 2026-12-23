@@ -1093,9 +1093,13 @@ Verifier, even with a failing check.
 Default dispatch continues an eligible Builder or Verifier conversation within
 the run if the requested settings are the same. A correction for a missing or malformed report can continue its
 conversation if the preceding turn is known and reusable. Explicit
-`--role builder` or `--role verifier` starts fresh. A definite pre-start resume refusal can trigger fresh dispatch with a
-new opening and invocation. Each fresh Verifier follows the initial scenario
+`--role builder` or `--role verifier` starts fresh. Each fresh Verifier follows the initial scenario
 procedure in [the Verifier role](../roles/verifier.md).
+
+One `dispatch` launches at most one worker. If the CLI refuses to continue the
+conversation, or a continued turn ends with any other nonzero exit status, the
+return fails and says that the next `dispatch` starts a fresh conversation. Run
+it, and repeat any settings you chose for that turn alone.
 
 A Verifier's opening references a local `review.diff`. It covers every
 commit since the branch left local `main`, including work from before the run
@@ -1139,6 +1143,9 @@ Each invocation gets an ignored
 the exact `prompt.md`, raw `stdout.jsonl` and `stderr.log`, lifecycle events
 and `invocation.json`. The worker creates `report.json` there. Factory records
 the original report's path and hash after a successful, attributable turn.
+It interprets the output once, when the turn ends. Later commands use that record.
+They refuse it if a captured file is altered or missing, or if the record does not
+match its reservation and lifecycle events.
 A Verifier report is a JSON object with `verdict`, `omissions` and `findings`.
 The Factory compares its own record of the reviewed candidate, inputs and check
 results. A Builder report can take any form. Reports are claims. Configured

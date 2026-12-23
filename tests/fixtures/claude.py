@@ -34,12 +34,7 @@ if dispatch_id:
     assert dispatch["resumed"] == resumed
     session_record = Path(os.environ["HOME"]) / ("fixture-claude-" + session)
     if resumed and (not session_record.exists() or os.environ.get("FACTORY_FIXTURE_UNAVAILABLE")):
-        message = f"No conversation found with session ID: {session}"
-        sys.stderr.write(message + "\n")
-        print(json.dumps({"type": "result", "subtype": "error_during_execution", "session_id": session,
-                          "is_error": True, "num_turns": 0, "errors": [message],
-                          "startup_failure_reason": "resume_target_not_found"}))
-        sys.exit(1)
+        sys.exit(f"No conversation found with session ID: {session}")
     if not resumed:
         session_record.touch(exist_ok=False)
     if resumed and os.environ.get("FACTORY_FIXTURE_INTERRUPT"):

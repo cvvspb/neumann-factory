@@ -103,9 +103,9 @@ class TurnTests(AgentCase):
 
 
 class ReadTurnTests(unittest.TestCase):
-    def read(self, selection, events, *, resumed=False, status=0, stderr=b""):
+    def read(self, selection, events, *, resumed=False, status=0):
         stdout = events if isinstance(events, bytes) else lines(*events).encode()
-        return agents.read_turn(selection, SESSION, resumed, status, stdout, stderr)
+        return agents.read_turn(selection, SESSION if resumed or selection is CLAUDE else None, status, stdout)
 
     def test_a_complete_turn_reports_its_session_and_settings(self):
         turns = (
@@ -118,8 +118,7 @@ class ReadTurnTests(unittest.TestCase):
         for selection, events in turns:
             with self.subTest(runtime=selection["runtime"]):
                 self.assertEqual(self.read(selection, events), agents.TurnResult(
-                    session_id=SESSION, session_initialised=True, observed=dict(selection),
-                    resume_unavailable=False, continuable=True, runtime_success=True))
+                    session_id=SESSION, observed=dict(selection), continuable=True, runtime_success=True))
                 self.assertFalse(self.read(selection, events[:-1]).continuable)
                 self.assertFalse(self.read(selection, events + events[-1:]).runtime_success)
 
@@ -172,36 +171,16 @@ class ReadTurnTests(unittest.TestCase):
             for data in damaged:
                 with self.subTest(runtime=selection["runtime"], data=data):
                     result = self.read(selection, data, resumed=True)
-                    self.assertFalse(result.session_initialised or result.continuable or result.runtime_success)
-                    self.assertFalse(result.resume_unavailable)
+                    self.assertFalse(result.continuable or result.runtime_success)
 
-    def test_only_the_exact_refusal_means_the_conversation_is_gone(self):
-        codex = f"Error: thread/resume: thread/resume failed: no rollout found for thread id {SESSION} (code -32600)"
-        claude = f"No conversation found with session ID: {SESSION}"
-        refusal = {"type": "result", "subtype": "error_during_execution", "is_error": True, "num_turns": 0,
-                   "startup_failure_reason": "resume_target_not_found", "errors": [claude], "session_id": SESSION}
-        accepted = ((CODEX, [], codex), (CODEX, [], f"no rollout found for conversation id {SESSION}"),
-                    (CODEX, [{"type": "error", "message": codex}], ""), (CLAUDE, [], claude), (CLAUDE, [refusal], claude))
-        for selection, events, stderr in accepted:
-            with self.subTest(runtime=selection["runtime"], events=events):
-                def unavailable(**changed):
-                    options = {"resumed": True, "status": 1, "stderr": stderr.encode(), **changed}
-                    return self.read(selection, events, **options).resume_unavailable
-                self.assertTrue(unavailable())
-                self.assertFalse(unavailable(resumed=False))
-                self.assertFalse(unavailable(status=2))
-                for near in (b"network unavailable", b"\xff" + stderr.encode(), b"Warning.\n" + stderr.encode()):
-                    self.assertFalse(unavailable(stderr=near))
-        self.assertFalse(self.read(CLAUDE, [refusal], resumed=True, status=1,
-                                   stderr=b"\xc2\xa0" + claude.encode()).resume_unavailable)
-
-    def test_an_unexpected_error_shape_is_an_ordinary_failure(self):
+    def test_an_error_event_of_any_shape_is_an_ordinary_failure(self):
         for selection in (CODEX, CLAUDE):
-            for event in ({"type": "error", "message": {"reason": "unavailable"}}, {"type": {}}, {"type": ["error"]}):
+            for event in ({"type": "error", "message": {"reason": "unavailable"}}, {"type": {}}, {"type": ["error"]},
+                          {"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": SESSION}):
                 for resumed in (False, True):
                     with self.subTest(runtime=selection["runtime"], event=event, resumed=resumed):
                         result = self.read(selection, [event], resumed=resumed, status=1)
-                        self.assertFalse(result.resume_unavailable or result.continuable or result.runtime_success)
+                        self.assertFalse(result.continuable or result.runtime_success)
 
 
 def at(second):

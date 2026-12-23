@@ -12,7 +12,7 @@ from .common import (FACTORY_ROOT, WORKER_RUN_ENV, Progress, Refused, RunFacts, 
                      local, now, read_intact, require, require_record, session_identity)
 from .evidence import EvidenceSummary
 from .project import review_base
-from .role import REPORT_ROLES, find_setting_mismatches, get_requested_settings
+from .role import REPORT_ROLES, ROLE_FIELDS, find_setting_mismatches, get_requested_settings
 
 PROBLEMS = (OSError, ValueError, KeyError, TypeError, AttributeError, Refused)
 
@@ -118,30 +118,19 @@ class Sessions:
             return f"Active run {self._facts.run_id} records a different Coordinator."
         return None
 
-    def begin_dispatch(self, role, progress, evidence, checkout, *, integration, requested, fresh, problems,
-                       fallback=None):
+    def begin_dispatch(self, role, progress, evidence, checkout, *, integration, requested, fresh, problems):
         """Reserve the role's slot and create its capture directory.
 
         `integration` is the number of the last integration, which a Builder also carries without a pin.
         Another choice of `requested` settings starts a fresh conversation.
         `problems` are observed differences the worker needs to know about.
-        `fallback` is the refused resume that this fresh launch replaces.
         """
         pending = [item["id"] for item in self._invocations if item["role"] == role and not item.get("settlement")]
         require(not pending, f"The {role} is still running as invocation {', '.join(pending)}.",
                 "Wait for it or stop it before another launch.")
-        context = self._context(role, progress, evidence, checkout)
-        latest = self._latest(role)
-        if fallback:
-            require(latest and fallback["run_id"] == self._facts.run_id and latest["id"] == fallback["dispatch_id"]
-                    and latest["context"] == context, "The dispatch context changed before fresh fallback.")
-            terminal, artifact = _read_terminal(self._directory, latest)
-            require(latest["settlement"]["capture"] == artifact and terminal["resume_unavailable"],
-                    "The resume refusal cannot support fresh fallback.")
-        invocation = {"id": str(uuid.uuid4()), "role": role, "integration": integration, "context": context,
-                      "requested": requested,
-                      "resume_session": None if fresh or fallback else self._reusable(latest, requested),
-                      "fallback_from": latest["id"] if fallback else None}
+        invocation = {"id": str(uuid.uuid4()), "role": role, "integration": integration,
+                      "context": self._context(role, progress, evidence, checkout), "requested": requested,
+                      "resume_session": None if fresh else self._reusable(self._latest(role), requested)}
         project = Path(self._facts.checkout_root)
         directory = local(self._directory, _capture_directory(invocation))
         require(git(project, "check-ignore", "-q", "--no-index",
@@ -240,9 +229,11 @@ class Sessions:
         except (OSError, Refused) as error:
             require(not captured, f"The output of invocation {invocation_id} cannot be read. {error}")
             stdout = b""
+        observed = record.get("observed")
         return {**{key: invocation["context"]["identity"][key] for key in ("assignment_id", "attempt")},
                 **{key: record.get(key) for key in ("started_at", "finished_at", "duration_ms")},
-                "observed": record.get("observed", {}), "stdout": stdout, "resumed": bool(invocation["resume_session"]),
+                "observed": observed if isinstance(observed, dict) else {}, "stdout": stdout,
+                "resumed": bool(invocation["resume_session"]),
                 "session_id": record.get("claude_session_id") or invocation["resume_session"]}
 
     def problem(self, role, progress):
@@ -440,8 +431,6 @@ class Dispatch:
                   "resume_session": resumed, "started_at": now(), "finished_at": None, "exit_status": None,
                   "stdout": "stdout.jsonl", "stderr": "stderr.log", "prompt": "prompt.md",
                   "events": "events.jsonl"}
-        if invocation["fallback_from"]:
-            record["fallback_from"] = invocation["fallback_from"]
         prompt = self._prompt(instructions, assignment, brief)
         if role == "verifier":
             commit = self._progress.candidate["commit"]
@@ -467,13 +456,10 @@ class Dispatch:
                 except (OSError, ValueError, TypeError, KeyError, Refused) as error:
                     record["review_problem"] = str(error) or "Review revalidation was incomplete."
             record.update(finished_at=now(), duration_ms=round((time.monotonic() - started) * 1000))
-            stdout, stderr = ((directory / name).read_bytes() for name in ("stdout.jsonl", "stderr.log"))
-            record.update(_turn_result(record, stdout, stderr))
-            record["mismatches"] = find_setting_mismatches(requested, record["observed"])
             report_path = directory / "report.json"
             if report_path.exists() or report_path.is_symlink():
                 try:
-                    record["report"] = _artifact(run, report_path)
+                    record["report"], _ = _capture_file(run, report_path)
                 except (OSError, Refused) as error:
                     record["report_problem"] = str(error)
             outcome = {key: record[key] for key in ("exit_status", "duration_ms", "launch_error",
@@ -484,7 +470,12 @@ class Dispatch:
         names = ["prompt.md", "events.jsonl", "stdout.jsonl", "stderr.log"]
         if role == "verifier":
             names.append("review.diff")
-        record["capture_outputs"] = [_artifact(run, directory / name) for name in names]
+        captured = {name: _capture_file(run, directory / name) for name in names}
+        record["capture_outputs"] = [artifact for artifact, _ in captured.values()]
+        # This is the only reading of the output, so it uses the bytes that were hashed.
+        _, stdout = captured["stdout.jsonl"]
+        record.update(asdict(read_turn(requested, turn.session_id, record["exit_status"], stdout)))
+        record["mismatches"] = find_setting_mismatches(requested, record["observed"])
         atomic(directory / "invocation.json", json.dumps(record, indent=2).encode() + b"\n")
         return record
 
@@ -517,16 +508,13 @@ def _validate_verifier_report(data):
                 "Each omission needs a description and boolean blocking field.")
 
 
-def _turn_result(record, stdout, stderr):
-    session_id = record.get("claude_session_id") or record["resume_session"]
-    return asdict(read_turn(record["requested"], session_id, record["resumed"], record["exit_status"], stdout, stderr))
-
-
-def _artifact(run, path):
+def _capture_file(run, path):
+    """Return the path and hash to record for a file, with the bytes that were hashed."""
     relative = str(path.relative_to(run))
     path = local(run, relative)
     require(path.is_file(), f"Missing or invalid invocation file: {relative}")
-    return {"path": relative, "sha256": digest(path.read_bytes())}
+    data = path.read_bytes()
+    return {"path": relative, "sha256": digest(data)}, data
 
 
 def _write_event(stream, identity, kind, timestamp, **details):
@@ -559,6 +547,12 @@ def _read_terminal(run, invocation):
             and isinstance(record.get("finished_at"), str) and record["finished_at"]
             and (type(status) is int or (status is None and (record.get("launch_error") or record.get("interrupted")))),
             "No trustworthy terminal outcome for this reservation.")
+    observed, mismatches = record.get("observed"), record.get("mismatches")
+    require(isinstance(record.get("session_id"), str)
+            and all(type(record.get(key)) is bool for key in ("continuable", "runtime_success"))
+            and isinstance(observed, dict) and all(isinstance(observed.get(field), str) for field in ROLE_FIELDS)
+            and isinstance(mismatches, list) and all(isinstance(text, str) for text in mismatches),
+            "The terminal record has a missing or invalid field.")
     directory = _capture_directory(invocation)
     names = ["prompt.md", "events.jsonl", "stdout.jsonl", "stderr.log"]
     if invocation["role"] == "verifier":
@@ -578,10 +572,6 @@ def _read_terminal(run, invocation):
             and all(last.get(key) == record.get(key) for key in
                     ("exit_status", "duration_ms", "launch_error", "interrupted", "review_problem")),
             "Capture lifecycle disagrees with its terminal record.")
-    observed = _turn_result(record, outputs["stdout.jsonl"], outputs["stderr.log"])
-    require(all(record.get(key) == value for key, value in observed.items())
-            and record.get("mismatches") == find_setting_mismatches(record["requested"], observed["observed"]),
-            "Capture observations disagree with the runtime output.")
     return record, {"path": relative, "sha256": digest(raw)}
 
 
@@ -591,7 +581,8 @@ def _terminal_problem(record):
     if record.get("interrupted"):
         return "Worker execution was interrupted."
     if record["exit_status"] != 0:
-        return f"Worker returned exit status {record['exit_status']}."
+        return (f"Worker returned exit status {record['exit_status']}."
+                + (" The next dispatch starts a fresh conversation." if record["resumed"] else ""))
     if record.get("review_problem"):
         return record["review_problem"]
     if not record["runtime_success"]:

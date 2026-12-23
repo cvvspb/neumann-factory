@@ -15,7 +15,7 @@ resumed = args[1] == "resume"
 session = args[2] if resumed else str(uuid.uuid4())
 session_record = Path.home() / ("fixture-codex-" + session)
 if resumed and (not session_record.exists() or os.environ.get("FACTORY_FIXTURE_UNAVAILABLE")):
-    sys.exit(f"Error: thread/resume: thread/resume failed: no rollout found for thread id {session} (code -32600)")
+    sys.exit(f"Error: no rollout found for thread id {session}")
 if not resumed:
     session_record.touch(exist_ok=False)
 with session_record.open("a") as turns:

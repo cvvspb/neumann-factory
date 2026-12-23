@@ -230,24 +230,16 @@ def dispatch_session(project, args):
     """Run one worker turn."""
     choices = {field: getattr(args, field) for field in role.ROLE_FIELDS if getattr(args, field) is not None}
     brief = _read_assignment(args.brief_path) if args.brief_path is not None else None
-    status, fallback = _dispatch_once(project, args.role, choices, brief)
-    if fallback:
-        status, _ = _dispatch_once(project, args.role, choices, brief, fallback=fallback)
-    return status
-
-
-def _dispatch_once(project, requested_role, choices, brief, *, fallback=None):
     with ExitStack() as leases:
         with lock_checkout(project):
             instance = Run.open(project)
             run = instance.directory
-            worker, selection, checkout, inputs = instance.prepare_dispatch(requested_role, choices)
+            worker, selection, checkout, inputs = instance.prepare_dispatch(args.role, choices)
             problems = inputs.drift
             assignment = _read_saved_assignment(run, instance.progress.assignment)
             instructions = role.read_instructions(run, instance.inputs, worker)
             worker_fds = leases.enter_context(lock_builder(project)) if worker == "builder" else ()
-            dispatch = instance.reserve(worker, checkout, problems, requested=selection, fresh=requested_role is not None,
-                                        fallback=fallback)
+            dispatch = instance.reserve(worker, checkout, problems, requested=selection, fresh=args.role is not None)
             worker_fds += (leases.enter_context(dispatch.lease()),)
             instance._save(f"{worker}-dispatch", " ".join([f"Reserved {worker} invocation {dispatch.id}.", *problems]))
         directory = dispatch.directory
@@ -284,19 +276,16 @@ def _dispatch_once(project, requested_role, choices, brief, *, fallback=None):
                 summary["run"] = current.refresh_handoff()
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
             summary.update(return_problem=str(error), recorded=False)
-        if record["resume_unavailable"] and summary["recorded"] and not record.get("review_problem"):
-            print(f"{worker.capitalize()} conversation unavailable. See {directory}.", file=sys.stderr)
-            return 2, record
         print(json.dumps(summary, indent=2))
         if summary.get("return_problem"):
             print(f"{worker} {RUNTIMES[selection['runtime']]} with model {selection['model']} and effort {selection['effort']}: "
                   f"{summary['return_problem']} See {directory}.", file=sys.stderr)
         if record.get("interrupted"):
-            return 130, None
+            return 130
         status = record["exit_status"]
         if status is None or summary.get("return_problem"):
-            return (status if type(status) is int and status > 0 else 2), None
-        return (status if status >= 0 else 128 - status), None
+            return status if type(status) is int and status > 0 else 2
+        return status if status >= 0 else 128 - status
 
 
 def _read_assignment(source):
@@ -504,11 +493,11 @@ class Run:
         """Read a worker's inputs. Only a Builder can work in a drifted checkout."""
         return self._read_protected_inputs(checkout) if worker == "builder" else self._read_checked_inputs(checkout)
 
-    def reserve(self, worker, checkout, problems, *, requested, fresh, fallback):
+    def reserve(self, worker, checkout, problems, *, requested, fresh):
         """Reserve the worker's slot. From then on, no earlier review counts."""
         return self.sessions.begin_dispatch(worker, self.progress, self.captured, checkout,
                                             integration=self._state["integration"]["number"], requested=requested,
-                                            fresh=fresh, problems=problems, fallback=fallback)
+                                            fresh=fresh, problems=problems)
 
     def require_current_invocation(self, invocation_id, checkout):
         self.sessions.require_current(invocation_id, self.progress, self.captured, checkout)

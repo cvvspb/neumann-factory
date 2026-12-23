@@ -12,12 +12,14 @@ from unittest.mock import patch
 
 from commands import write_python_command
 from evaluation.runtime_evidence import dispatch_records
-from factory_case import FactoryCase, git, read_run, registered_reports
-from neumann_factory.common import is_held
+from factory_case import FactoryCase, git, read_run, registered_reports, run_record
+from neumann_factory.agents import read_turn
+from neumann_factory.common import Refused, is_held
+from neumann_factory.run import Run
 
 
 class DispatchTests(FactoryCase):
-    def test_builder_fallback_and_interruption_keep_each_invocation(self):
+    def test_builder_refusal_and_interruption_keep_each_invocation(self):
         settings = {"runtime": "claude-code", "model": "claude-sonnet-5", "effort": "medium"}
         self.create_run(*self.start_settings({"builder": settings}))
         self.fixture_executable("claude")
@@ -26,18 +28,17 @@ class DispatchTests(FactoryCase):
         self.assertNotIn("JSON", (Path(first["capture_directory"]) / "prompt.md").read_text().split("Factory role: ")[1])
         self.call("integrate")
         self.call("repair")
-        fallback = json.loads(self.dispatch(expected=0, env=self.worker_env(FACTORY_FIXTURE_UNAVAILABLE="1")).stdout)
-        self.assertFalse(fallback["resumed"])
-        self.assertEqual(fallback["requested"], settings)
-        self.assertNotEqual(fallback["claude_session_id"], first["claude_session_id"])
-        failed_capture = self.directory / "artifacts" / (fallback["worker_role"] + "-" + fallback["fallback_from"])
-        failure = json.loads((failed_capture / "invocation.json").read_text())
-        self.assertTrue(failure["resume_unavailable"])
-        self.assertEqual(failure["claude_session_id"], first["claude_session_id"])
+        refused = json.loads(self.dispatch(expected=1, env=self.worker_env(FACTORY_FIXTURE_UNAVAILABLE="1")).stdout)
+        self.assertEqual((refused["resumed"], refused["claude_session_id"]), (True, first["claude_session_id"]))
+        self.assertEqual(len(self.state()["invocations"]), 2)
+        fresh = json.loads(self.dispatch(expected=0, env=self.worker_env()).stdout)
+        self.assertFalse(fresh["resumed"])
+        self.assertEqual(fresh["requested"], settings)
+        self.assertNotEqual(fresh["claude_session_id"], first["claude_session_id"])
         interrupted = json.loads(self.dispatch(expected=130, env=self.worker_env(FACTORY_FIXTURE_INTERRUPT="1"),
                                                cwd=self.root).stdout)  # The interrupt must reach a real CLI process.
         self.assertTrue(interrupted["interrupted"])
-        self.assertEqual(interrupted["claude_session_id"], fallback["claude_session_id"])
+        self.assertEqual(interrupted["claude_session_id"], fresh["claude_session_id"])
         self.assertEqual(len(list(self.directory.glob("artifacts/*-*/invocation.json"))), 4)
         self.assertEqual(len(registered_reports(self.state())), 2)
         replacement = json.loads(self.dispatch("--role", "builder", expected=0, env=self.worker_env()).stdout)
@@ -61,7 +62,7 @@ class DispatchTests(FactoryCase):
         dispatch = json.loads((capture / record["events"]).read_text().splitlines()[0])
         self.assertEqual(dispatch["launcher_cwd"], str(nested.resolve()))
 
-    def test_both_worker_clis_keep_original_reports_across_repair_and_fallback(self):
+    def test_both_worker_clis_keep_original_reports_across_repair_and_refused_continuation(self):
         for executable, runtime, model in (
             ("codex", "codex", "gpt-fixture"), ("claude", "claude-code", "claude-fixture"),
         ):
@@ -81,18 +82,27 @@ class DispatchTests(FactoryCase):
                 self.assertEqual(corrected["session_id"], builder["session_id"])
                 self.assertNotEqual(corrected["report"]["path"], builder["report"]["path"])
                 self.call("integrate")
-                fallback = json.loads(self.dispatch(env=self.worker_env(FACTORY_FIXTURE_UNAVAILABLE="1"),
-                                                    expected=0).stdout)
-                self.assertNotEqual(fallback["session_id"], first["session_id"])
-                self.assertIsNotNone(fallback["fallback_from"])
-                opening = (Path(fallback["capture_directory"]) / "prompt.md").read_text()
+                before = len(self.state()["invocations"])
+                refused = json.loads(self.dispatch(env=self.worker_env(FACTORY_FIXTURE_UNAVAILABLE="1"), expected=1).stdout)
+                self.assertEqual((refused["resume_session"], refused["outcome"]), (first["session_id"], "failed"))
+                self.assertEqual(refused["return_problem"],
+                                 "Worker returned exit status 1. The next dispatch starts a fresh conversation.")
+                self.assertIn(first["session_id"], (Path(refused["capture_directory"]) / "stderr.log").read_text())
+                self.assertEqual(len(self.state()["invocations"]), before + 1)      # The Factory launched no other worker.
+                self.assertIn(refused["return_problem"], self.call("resume")["constraints"])
+                self.assertIsNone(self.counting_review())
+                fresh = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+                self.assertFalse(fresh["resumed"])
+                self.assertNotEqual(fresh["session_id"], first["session_id"])
+                opening = (Path(fresh["capture_directory"]) / "prompt.md").read_text()
                 self.assertIn("initial independent review", opening)
-                self.assertIn(fallback["dispatch_id"], opening)
+                self.assertIn(fresh["dispatch_id"], opening)
+                self.assertIn(str(Path(fresh["capture_directory"]) / "report.json"), opening)
                 first_check, latest = (check["id"] for check in self.state()["checks"])
                 self.assertIn(latest, opening)
                 self.assertNotIn(first_check, opening)
                 state = self.state()
-                self.assertEqual(self.counting_review(), fallback["report_id"])
+                self.assertEqual(self.counting_review(), fresh["report_id"])
                 reports = registered_reports(state)
                 for report in reports:
                     self.assertTrue(report["path"].endswith("/report.json"))
@@ -131,6 +141,94 @@ class DispatchTests(FactoryCase):
                     history = next(row for row in state["history"] if row["event"] == "integrate")
                     self.assertIn(result["dispatch_id"], history["reason"])
                 self.call("cancel")
+
+    def test_only_a_turn_that_ends_has_its_output_interpreted(self):
+        self.create_run()
+        self.fixture_executable("codex")
+        self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2)
+        self.release_checkout_lock()
+        with patch("neumann_factory.session.read_turn", side_effect=AssertionError("Interpreted again.")):
+            self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "finished")
+            self.assertEqual(self.call("integrate")["unresolved_invocations"], [])
+        self.assertEqual(len(registered_reports(self.state())), 1)
+
+    def test_output_that_changes_after_it_was_interpreted_does_not_count(self):
+        self.create_run()
+        self.fixture_executable("codex")
+
+        def read_then_grow(*args):
+            output, = self.directory.glob("artifacts/*/stdout.jsonl")
+            with output.open("a") as late:
+                late.write('{"type": "turn.failed"}\n')
+            return read_turn(*args)
+
+        with patch("neumann_factory.session.read_turn", read_then_grow):
+            result = json.loads(self.dispatch(env=self.worker_env(), expected=2).stdout)
+        self.assertIn("no trustworthy outcome. Capture output altered", result["return_problem"])
+        self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "stopped")
+
+    def test_a_damaged_record_is_no_trustworthy_outcome(self):
+        """Damage a finished turn before it is settled, then a settled one together with its saved hash."""
+        observed = {"runtime": "codex", "model": "gpt-fixture", "effort": "high"}
+        damages = [{field: value} for field, values in (
+            ("session_id", (None, 5)), ("continuable", (None, "yes")), ("runtime_success", (None, 1)),
+            ("mismatches", (None, "model", [5])),
+            ("observed", (None, [], "codex", {**observed, "model": 5}, {"runtime": "codex", "model": "gpt-fixture"})),
+        ) for value in values]
+        self.create_run()
+        self.fixture_executable("codex")
+        finished = json.loads(self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2).stdout)
+        self.release_checkout_lock()
+        invocation, capture = finished["dispatch_id"], Path(finished["capture_directory"])
+        record = capture / "invocation.json"
+        intact = record.read_bytes()
+
+        def damage(changes):
+            """Change fields of the record. A field without a value is also removed, in turn."""
+            saved = json.loads(record.read_bytes())
+            return [json.dumps(saved | changes).encode(),
+                    *([json.dumps({key: value for key, value in saved.items() if key not in changes}).encode()]
+                      if None in changes.values() else [])]
+
+        def refuse():
+            sessions = Run.read(self.root.resolve(), self.run_id).sessions
+            self.assertEqual(sessions.status(invocation)["outcome"], "stopped")
+            with self.assertRaisesRegex(Refused, "has no trustworthy outcome"):
+                sessions.settle(invocation, lambda: None)
+            self.assertIsInstance(sessions.read_capture(invocation)["observed"], dict)
+
+        for changes in (*damages, {"duration_ms": -1}, {"exit_status": 3}, {"capture_outputs": None}):
+            for damaged in damage(changes):
+                with self.subTest(changes=changes, damaged=damaged):
+                    record.write_bytes(damaged)
+                    refuse()
+        record.write_bytes(intact)
+        for name in ("prompt.md", "events.jsonl", "stdout.jsonl", "stderr.log"):
+            data = (capture / name).read_bytes()
+            for change in (lambda path: path.write_bytes(data + b"\n"), Path.unlink):
+                with self.subTest(altered=name):
+                    change(capture / name)
+                    refuse()
+                    (capture / name).write_bytes(data)
+        record.write_bytes(damage({"observed": None})[0])
+        self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "stopped")
+        latest = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+        self.assertFalse(latest["resumed"])
+        self.assertEqual(self.state()["invocations"][0]["settlement"]["outcome"], "lost")
+
+        for field in ("session_id", "continuable", "runtime_success", "mismatches", "observed"):
+            with self.subTest(settled_without=field):
+                record = Path(latest["capture_directory"]) / "invocation.json"
+                damaged = damage({field: None})[1]
+                record.write_bytes(damaged)
+                state = self.state()
+                state["invocations"][-1]["settlement"]["capture"]["sha256"] = hashlib.sha256(damaged).hexdigest()
+                (self.directory / "run.json").write_text(run_record(state))
+                with self.assertRaisesRegex(Refused, "altered or missing"):
+                    Run.read(self.root.resolve(), self.run_id).sessions.read_capture(latest["dispatch_id"])
+                latest = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+                self.assertFalse(latest["resumed"])
+        self.assertTrue(json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)["resumed"])
 
     def test_launcher_death_blocks_integration_only_while_the_worker_runs(self):
         self.create_run()
