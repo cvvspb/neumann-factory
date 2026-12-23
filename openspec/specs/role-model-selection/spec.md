@@ -281,8 +281,8 @@ the current integration SHALL make the earlier pass ineligible.
 
 - **WHEN** no usable conversation can be resumed, its context is exhausted or unreliable, or the Coordinator requests a fresh reviewer
 - **THEN** Factory uses the requested settings and the latest accepted inputs, outstanding findings and evidence for the fresh review
-- **AND** a fresh Verifier receives the initial review opening, including when a resume refusal triggered the fresh launch
-- **AND** automatic fallback after a resume refusal requires a definite pre-start refusal for the addressed conversation
+- **AND** a fresh Verifier receives the initial review opening
+- **AND** a CLI that refuses to continue the conversation leaves a failed return, and the next dispatch starts the fresh review
 - **AND** a previous turn that may still be running prevents a new one, and failure evidence stays on record
 
 #### Scenario: Request another review of an unchanged candidate
@@ -325,7 +325,7 @@ conversation reuse. Reuse SHALL introduce no public CLI option or setting.
 
 - **WHEN** continuation is unavailable or the Coordinator requests a replacement
 - **THEN** a fresh Builder can take the current assignment once no other Builder is running
-- **AND** automatic fallback requires a definite pre-start refusal of the requested continuation
+- **AND** Factory never launches a replacement by itself
 
 #### Scenario: Keep the provenance of continued work
 
@@ -626,8 +626,15 @@ Each conversation SHALL have at most one unresolved turn.
 
 #### Scenario: A resumed conversation is definitely unavailable
 
-- **WHEN** the CLI definitively refuses the addressed conversation before starting the requested turn
-- **THEN** Factory retains the refusal under the original invocation and starts fresh with the same requested settings, a distinct invocation ID, a rebuilt opening and a new report path
+- **WHEN** the CLI refuses to continue the addressed conversation
+- **THEN** Factory launches no other worker, records the failed return with its captured output and says that the next dispatch starts a fresh conversation
+- **AND** that dispatch uses a distinct invocation ID, a rebuilt opening and a new report path
+
+#### Scenario: Interpret the output of a turn once
+
+- **WHEN** a turn has ended and its outcome is recorded
+- **THEN** every later command uses that record and does not interpret the output again
+- **AND** a command refuses the record if a captured file is altered or missing, or if the record does not match its reservation and saved events
 
 ### Requirement: Record a worker outcome that its launcher could not
 
