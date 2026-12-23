@@ -425,6 +425,18 @@ class Run:
         """Say what blocks completion, or name the saved files that it rests on."""
         return self.evidence.judge_completion(self.progress, self._latest_review())
 
+    @property
+    def damage(self):
+        """Name each saved file that is altered or missing: the agreement, briefs, inputs and current results.
+
+        Results that the run replaced or already recorded as altered do not count.
+        """
+        captured, builder = self.captured, self.sessions.summary().latest("builder")
+        problems = [*self._find_artifact_problems(), *captured.altered_outputs, *captured.altered_report]
+        if builder and builder["outcome"] == "registered" and not intact(self.directory, builder["report"]):
+            problems.append("Builder report altered or missing: " + builder["report"]["path"])
+        return problems
+
     def _latest_review(self):
         return self.sessions.summary().latest("verifier")
 

@@ -67,7 +67,7 @@ class TracingCase(FactoryCase):
     def trace(self, **options):
         return json.loads(self.run_tracer(**options).stdout)
 
-    def log_codex(self, launch, tool):
+    def log_codex(self, launch, tool, model="gpt-logged"):
         """Append what Codex would log during a finished turn: one response that calls a tool, and the result."""
         capture = Path(launch["capture_directory"])
         record = json.loads((capture / "invocation.json").read_bytes())
@@ -80,10 +80,12 @@ class TracingCase(FactoryCase):
         call = {"call_id": "call-" + tool}
         with log.open("a") as out:
             for kind, payload in (
-                    ("turn_context", {"model": "gpt-fixture", "cwd": PRIVATE}),
+                    ("turn_context", {"model": model, "cwd": PRIVATE}),
                     ("response_item", {"type": "reasoning", "summary": PRIVATE}),
                     ("response_item", {"type": "function_call", "name": tool, "arguments": PRIVATE, **call}),
-                    ("event_msg", {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 7}}}),
+                    ("token_usage_record", {"model": model, "turn_id": tool, "usage": {"input_tokens": 3},
+                                            "turn_token_usage": {"input_tokens": 7},
+                                            "thread_token_usage": {"input_tokens": 999}}),
                     ("response_item", {"type": "function_call_output", "output": PRIVATE, **call})):
                 print(json.dumps({"timestamp": when, "type": kind, "payload": payload}), file=out)
 
@@ -91,16 +93,16 @@ class TracingCase(FactoryCase):
 class TraceTests(TracingCase):
     def test_a_run_shows_its_steps_and_each_worker_turn(self):
         self.begin()
-        launches = [self.work()]
+        launches = [self.work(FACTORY_OBSERVED_MODEL="")]
         self.call("integrate")
         launches.append(self.work(FACTORY_FIXTURE_VERDICT="fail"))
         self.call("repair")
-        launches.append(self.work(expected=17, FACTORY_FIXTURE_EXIT="17"))
+        launches.append(self.work(expected=17, FACTORY_FIXTURE_EXIT="17", FACTORY_OBSERVED_MODEL=""))
         launches.append(self.work())
         self.call("integrate")
         launches.append(self.work(FACTORY_OBSERVED_MODEL="", FACTORY_RESPONSE_MODEL=""))
-        for number in (0, 2, 3):
-            self.log_codex(launches[number], f"tool-{number}")
+        for number, model in ((0, "gpt-first"), (2, "gpt-second"), (3, "gpt-fixture")):
+            self.log_codex(launches[number], f"tool-{number}", model)
         self.assertEqual(launches[2]["session_id"], launches[0]["session_id"])  # One log holds both turns.
         self.call("complete")
 
@@ -114,9 +116,9 @@ class TraceTests(TracingCase):
         workers = trace["workers"]
         self.assertEqual([tuple(worker[key] for key in ("role", "runtime", "model", "assignment", "attempt", "outcome"))
                           for worker in workers],
-                         [("builder", "codex", "gpt-fixture", 1, 1, "registered"),
+                         [("builder", "codex", "gpt-first", 1, 1, "registered"),
                           ("verifier", "claude-code", "claude-fixture", 1, 1, "registered"),
-                          ("builder", "codex", "gpt-fixture", 1, 2, "failed"),
+                          ("builder", "codex", "gpt-second", 1, 2, "failed"),
                           ("builder", "codex", "gpt-fixture", 1, 2, "registered"),
                           ("verifier", "claude-code", "unknown", 1, 2, "registered")])
         for worker, launch in zip(workers, launches):
@@ -127,10 +129,11 @@ class TraceTests(TracingCase):
                          [["response", "tool-0"], ["response", "Read"], ["response", "tool-2"], ["response", "tool-3"],
                           ["response", "Read"]])
         self.assertEqual([[step.get("outcome", step.get("model")) for step in worker["steps"]] for worker in workers],
-                         [["gpt-fixture", "returned"], ["claude-fixture", "returned"], ["gpt-fixture", "returned"],
+                         [["gpt-first", "returned"], ["claude-fixture", "returned"], ["gpt-second", "returned"],
                           ["gpt-fixture", "returned"], ["unknown", "returned"]])
-        self.assertEqual([worker["steps"][0]["tokens"] for worker in workers[:2]], [{"input_tokens": 7}, {"input_tokens": 42}])
-        self.assertEqual([worker["tokens"] for worker in workers[:2]], [{}, {"input_tokens": 42}])
+        self.assertEqual([worker["steps"][0]["tokens"] for worker in workers[:2]], [{"input_tokens": 3}, {"input_tokens": 42}])
+        self.assertEqual([worker["tokens"] for worker in workers[:3]],
+                         [{"input_tokens": 7}, {"input_tokens": 42}, {"input_tokens": 7}])
         parts = [trace, *trace["steps"], *workers, *(step for worker in workers for step in worker["steps"])]
         self.assertEqual(len({uuid.UUID(part["id"]) for part in parts}), len(parts))
 
@@ -160,10 +163,18 @@ class TraceTests(TracingCase):
         self.assertEqual(self.run_tracer(directory=archive).stdout, printed)
 
     def test_a_missing_codex_log_leaves_the_rest_of_the_trace(self):
-        self.finish()
-        builder, verifier = self.trace()["workers"]
-        self.assertEqual((builder["steps"], builder["outcome"]), ([], "registered"))
-        self.assertIn("is not on this computer", builder["no_steps_because"])
+        self.begin()
+        self.work(FACTORY_OBSERVED_MODEL="")
+        self.call("repair")
+        self.work(FACTORY_OBSERVED_MODEL="")
+        self.call("integrate")
+        self.work()
+        self.call("complete")
+        first, resumed, verifier = self.trace()["workers"]
+        for builder in (first, resumed):
+            self.assertEqual((builder["steps"], builder["outcome"], builder["model"]), ([], "registered", "unknown"))
+            self.assertIn("is not on this computer", builder["no_steps_because"])
+        self.assertEqual((first["tokens"], resumed["tokens"]), ({"input_tokens": 7}, {}))
         self.assertEqual(len(verifier["steps"]), 2)
 
     def test_a_worker_without_a_recorded_end_is_still_shown(self):
@@ -190,25 +201,65 @@ class TraceTests(TracingCase):
                     self.call(name)
                 worker, = self.trace()["workers"]
                 self.assertEqual((worker["outcome"], worker["finished_at"], worker["duration_ms"], worker["model"]),
-                                 (outcome, None, None, "unknown"))
+                                 (outcome, None, None, "gpt-logged"))
                 self.assertIsNotNone(worker["started_at"])
                 self.assertEqual([step["kind"] for step in worker["steps"]], ["response", "tool"])
 
-    def test_a_run_that_cannot_be_traced_prints_no_trace(self):
-        def refuse(message, directory=None):
-            refused = self.run_tracer("--langsmith", directory=directory, expected=2)
-            self.assertEqual(refused.stdout, "")
-            self.assertTrue(refused.stderr.startswith("No trace: "), refused.stderr)
-            self.assertIn(message, refused.stderr)
-
+    def refuse(self, message, directory=None):
+        """Expect a diagnostic and no trace, even with a request to upload it."""
         write_python_command(self.area / "langsmith", LANGSMITH)
+        for key, value in (("langsmithEuProject", "fixture-project"), ("langsmithProfile", "fixture-eu")):
+            git(self.root, "config", "--local", "neumannFactory." + key, value)
+        refused = self.run_tracer("--langsmith", directory=directory, expected=2)
+        self.assertEqual(refused.stdout, "")
+        self.assertTrue(refused.stderr.startswith("No trace: "), refused.stderr)
+        self.assertIn(message, refused.stderr)
+        self.assertFalse((self.area / "requests.jsonl").exists())
+
+    def test_a_finished_run_with_a_damaged_file_prints_no_trace(self):
+        self.finish(CLAUDE)
+        archive = shutil.copytree(self.directory, self.area / "archive" / self.run_id)
+        state = self.state()
+        builder, verifier = (item["settlement"]["report"]["path"] for item in state["invocations"])
+        for path in (state["assignments"][0]["path"], state["inputs"][0]["path"], state["checks"][0]["outputs"][0]["path"],
+                     builder, verifier):
+            saved = (archive / path).read_bytes()
+            for damage in ("altered", "missing"):
+                with self.subTest(path=path, damage=damage):
+                    (archive / path).write_bytes(saved + b"DAMAGE") if damage == "altered" else (archive / path).unlink()
+                    self.refuse("altered or missing: " + path, archive)
+            (archive / path).write_bytes(saved)
+        self.assertEqual(self.trace(directory=archive), self.trace())
+
+    def test_evidence_that_the_run_replaced_or_withdrew_does_not_block_its_trace(self):
+        def alter(artifact):
+            (self.directory / artifact["path"]).write_text("altered")
+
         self.begin(CLAUDE)
-        refuse("is still building")
+        self.work()
+        self.call("integrate")
+        alter(self.state()["checks"][0]["outputs"][0])
+        self.call("integrate")      # This withdraws the altered result and runs the check again.
+        self.work(FACTORY_FIXTURE_VERDICT="fail")
+        self.assertEqual(len(self.state()["alterations"]), 1)
+        self.call("repair")
+        self.work()
+        self.call("integrate")
+        alter(self.state()["checks"][1]["outputs"][0])
+        for invocation in self.state()["invocations"][:2]:
+            alter(invocation["settlement"]["report"])
+        self.work()
+        self.call("complete")
+        self.assertEqual([worker["outcome"] for worker in self.trace()["workers"]], ["registered"] * 4)
+
+    def test_a_run_that_cannot_be_traced_prints_no_trace(self):
+        self.begin(CLAUDE)
+        self.refuse("is still building")
         launch = self.work()
         self.call("integrate")
-        refuse("is still verifying")
+        self.refuse("is still verifying")
         self.call("cancel")
-        refuse("", self.area / "absent")
+        self.refuse("", self.area / "absent")
         record, output = self.directory / "run.json", Path(launch["capture_directory"]) / "stdout.jsonl"
         for path, changed, message in (
                 (record, record.read_bytes()[:-9], "run record"),
@@ -219,10 +270,9 @@ class TraceTests(TracingCase):
             with self.subTest(path=path.name, message=message):
                 saved = path.read_bytes()
                 path.write_bytes(changed)
-                refuse(message)
+                self.refuse(message)
                 path.write_bytes(saved)
         self.trace()
-        self.assertFalse((self.area / "requests.jsonl").exists())
 
 
 class UploadTests(TracingCase):

@@ -24,6 +24,8 @@ _CLAUDE_OAUTH_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
 _OTHER_CLAUDE_ACCOUNTS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
                           _CLAUDE_OAUTH_TOKEN, "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
                           "CLAUDE_CODE_USE_FOUNDRY")
+# Codex logs these calls once they have ended, with a status and without an `_output` item.
+_CODEX_CALLS_WITHOUT_OUTPUT = ("web_search_call", "image_generation_call")
 
 
 class NotStarted(Refused):
@@ -45,7 +47,8 @@ class TurnResult:
 class Activity:
     """The model responses and tool calls of one turn, without their content."""
     steps: tuple            # dicts in time order, each with a `key` that is the same at every reading
-    tokens: dict            # counts for the whole turn, if the CLI reports them
+    model: str              # the only model that the turn names, or "unknown" if it names none or several
+    tokens: dict            # counts for the whole turn, if they can be told from the rest of the conversation
     problem: str | None     # why there are no steps
 
 
@@ -122,27 +125,29 @@ def read_turn(selection, session_id, resumed, exit_status, stdout, stderr):
     return read(selection, session_id, resumed, exit_status, events, stderr.strip())
 
 
-def read_activity(runtime, session_id, stdout, started, finished=None):
-    """Return the Activity of the turn that ran in a session between two times.
+def read_activity(runtime, session_id, resumed, stdout, started, finished=None):
+    """Return the Activity of the turn that ran in a new or resumed session between two times.
 
     Claude Code prints its steps. Codex keeps them in a session log on this computer, in an
     undocumented format, so anything unexpected in it is skipped. A step without a time in
     the turn is left out, because a session can hold several turns.
     """
-    steps, tokens = _Steps(started, finished), {}
+    steps = _Steps(started, finished)
     if runtime == "claude-code":
         tokens, source = _collect_claude(stdout.splitlines(), session_id, steps), "The worker's output"
     else:
+        opened, tokens = _read_codex_output(stdout, resumed)
+        session_id, source = opened or session_id, "The Codex session log"
         try:
-            session_id, source = _codex_thread(stdout) or session_id, "The Codex session log"
             with _find_codex_log(session_id).open("rb") as log:
-                _collect_codex(log, steps)
+                tokens = _collect_codex(log, resumed, steps) or tokens
         except Refused as error:
-            return Activity((), tokens, str(error))
+            return Activity((), "unknown", tokens, str(error))
         except OSError as error:
-            return Activity((), tokens, f"The log of Codex session {session_id} cannot be read: {error.strerror}.")
+            return Activity((), "unknown", tokens,
+                            f"The log of Codex session {session_id} cannot be read: {error.strerror}.")
     found = steps.in_order()
-    return Activity(found, tokens, None if found else f"{source} has no step with a time in this turn.")
+    return Activity(found, steps.model, tokens, None if found else f"{source} has no step with a time in this turn.")
 
 
 def ask(selection, prompt, timeout):
@@ -256,30 +261,38 @@ class _Steps:
     """Collect the steps of one turn from what either CLI records."""
 
     def __init__(self, started, finished):
-        self._started, self._finished, self._steps = started, finished, {}
+        self.started, self.finished = started, finished
+        self._steps, self._models = {}, set()
 
     def time(self, event):
         """Return when an event of this turn happened, or None if that is unknown or outside the turn."""
-        try:
-            at = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
-            inside = self._started <= at and (self._finished is None or at <= self._finished)
-            return at.astimezone(timezone.utc) if inside else None
-        except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
-            return None     # Comparing a time without a zone raises TypeError.
+        at = _event_time(event)
+        return at if at and self.started <= at and (self.finished is None or at <= self.finished) else None
+
+    @property
+    def model(self):
+        return next(iter(self._models)) if len(self._models) == 1 else "unknown"
+
+    def name_model(self, model):
+        """Note a model that the turn names, unless it is some other text."""
+        if _is_label(model):
+            self._models.add(model)
 
     def respond(self, key, at, model, tokens):
         """Add what a model response showed at one time. Its duration is the time between these."""
         step = self._steps.setdefault("response " + key, {
             "kind": "response", "model": "unknown", "tokens": {}, "started_at": at, "finished_at": at})
         step.update(started_at=min(at, step["started_at"]), finished_at=max(at, step["finished_at"]))
-        step["tokens"].update(tokens)
-        if _is_label(model):
-            step["model"] = model
+        self._describe(step, model, {**step["tokens"], **tokens})
 
-    def count(self, key, tokens):
-        """Set the tokens of a response once. Codex can repeat its latest counts."""
+    def count(self, key, tokens, model=None):
+        """Set the tokens of a response once, and its model if named. Codex can repeat its latest counts."""
         step = self._steps["response " + key]
-        step["tokens"] = step["tokens"] or tokens
+        self._describe(step, model, step["tokens"] or tokens)
+
+    def _describe(self, step, model, tokens):
+        self.name_model(model)
+        step.update(tokens=tokens, model=model if _is_label(model) else step["model"])
 
     def call(self, key, at, name):
         self._steps.setdefault("tool " + key, {
@@ -296,6 +309,15 @@ class _Steps:
         rows = sorted(self._steps.items(), key=lambda row: row[1]["started_at"])
         return tuple({"key": key, **step, **{field: step[field] and step[field].isoformat()
                                              for field in ("started_at", "finished_at")}} for key, step in rows)
+
+
+def _event_time(event):
+    """Return the time of a recorded event, or None if it has none with a time zone."""
+    try:
+        at = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+        return at.astimezone(timezone.utc) if at.tzinfo else None
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+        return None
 
 
 def _is_label(value):
@@ -331,10 +353,18 @@ def _collect_claude(lines, session_id, steps):
     return total
 
 
-def _codex_thread(stdout):
-    """Return the session that a Codex turn says it opened, even if its output breaks off later."""
-    return next((_canonical_uuid(event.get("thread_id")) for _, event in _json_objects(stdout.splitlines())
-                 if event.get("type") == "thread.started"), None)
+def _read_codex_output(stdout, resumed):
+    """Return the session that a Codex turn says it opened and the turn's token counts, as far as its output goes.
+
+    Codex prints the counts of the whole conversation. In a resumed one they say nothing about this turn.
+    """
+    session, tokens = None, {}
+    for _, event in _json_objects(stdout.splitlines()):
+        if event.get("type") == "thread.started":
+            session = session or _canonical_uuid(event.get("thread_id"))
+        elif event.get("type") == "turn.completed" and not resumed:
+            tokens = _codex_tokens(event.get("usage"))
+    return session, tokens
 
 
 def _find_codex_log(session_id):
@@ -347,26 +377,41 @@ def _find_codex_log(session_id):
     return logs[0]
 
 
-def _collect_codex(lines, steps):
-    """Collect the steps from a Codex session log.
+def _collect_codex(lines, resumed, steps):
+    """Collect the steps from a Codex session log. Return the token counts of the turn.
 
     The log lists a response's items one by one. A tool result or a token count ends the response.
+    The counts of the turn are in its last usage record. Without one they are what the turn added to
+    the total of the conversation, if the log shows what that was before a resumed turn.
     """
-    model = response = None
-    ended = True
+    model = response = turn = None
+    ended, own, total, before = True, {}, {}, None if resumed else {}
     for number, event in _json_objects(lines):
-        item, at = event.get("payload"), steps.time(event)
-        if not isinstance(item, dict):
+        item, happened = event.get("payload"), _event_time(event)
+        if not isinstance(item, dict) or happened is None:
             continue
-        kind, detail = event.get("type"), item.get("type")
-        if kind == "turn_context":
-            model = item.get("model")
+        detail = item.get("type")
+        kind = detail if event.get("type") == "event_msg" else event.get("type")
+        info = item.get("info") if kind == "token_count" and isinstance(item.get("info"), dict) else {}
+        if happened < steps.started:
+            before = _codex_tokens(info.get("total_token_usage")) or before
+        at = steps.time(event)
         if at is None:
             continue
-        if {"token_count", "token_usage_record"} & {name for name in (kind, detail) if isinstance(name, str)}:
-            tokens = _codex_tokens(item)
+        if steps.finished is None and isinstance(item.get("turn_id"), str):
+            turn = turn or item["turn_id"]
+            if item["turn_id"] != turn:
+                break       # The end of this turn was not saved, and a later turn begins here.
+        if kind == "turn_context":
+            model = item.get("model")
+            steps.name_model(model)
+        elif kind == "token_usage_record" or kind == "token_count":
+            own = _codex_tokens(item.get("turn_token_usage")) or own
+            total = _codex_tokens(info.get("total_token_usage")) or total
+            steps.name_model(item.get("model"))
+            tokens = _codex_tokens(info.get("last_token_usage") if kind == "token_count" else item.get("usage"))
             if response and tokens:
-                steps.count(response, tokens)
+                steps.count(response, tokens, item.get("model"))
                 ended = True
         elif kind == "response_item" and isinstance(detail, str):
             call = item.get("call_id") if isinstance(item.get("call_id"), str) else f"line {number}"
@@ -379,15 +424,17 @@ def _collect_codex(lines, steps):
                 steps.respond(response, at, model, {})
                 if detail.endswith("_call"):
                     steps.call(call, at, item.get("name") or detail.removesuffix("_call"))
+                    # Any other call is "completed" once it is written, and only its output shows the outcome.
+                    if detail in _CODEX_CALLS_WITHOUT_OUTPUT and item.get("status") in ("completed", "failed"):
+                        steps.result(call, at, item["status"] == "failed")
+    if own or before is None:
+        return own
+    added = {key: count - before.get(key, 0) for key, count in total.items()}
+    return added if all(count >= 0 for count in added.values()) else {}
 
 
-def _codex_tokens(item):
-    """Return the counts of the latest response. The totals of the whole session are left out."""
-    info = item.get("info")
-    places = (info.get("last_token_usage") if isinstance(info, dict) else None,
-              item.get("last_token_usage"), item.get("usage"), item)
-    return next((counts for place in places if (counts := _counts(place, (
-        "input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")))), {})
+def _codex_tokens(usage):
+    return _counts(usage, ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"))
 
 
 def _codex_tool_failed(output):

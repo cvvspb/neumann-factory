@@ -18,7 +18,9 @@ if resumed and (not session_record.exists() or os.environ.get("FACTORY_FIXTURE_U
     sys.exit(f"Error: thread/resume: thread/resume failed: no rollout found for thread id {session} (code -32600)")
 if not resumed:
     session_record.touch(exist_ok=False)
-model = args[args.index("--model") + 1]
+with session_record.open("a") as turns:
+    turns.write(".")
+model = os.environ.get("FACTORY_OBSERVED_MODEL", args[args.index("--model") + 1])
 effort = json.loads(args[args.index("-c") + 1].split("=", 1)[1])
 prompt = sys.stdin.read()
 
@@ -30,7 +32,7 @@ def field(prefix):
 report_path = Path(field("Assigned report path: "))
 invocation = field("Current invocation ID: ")
 role = field("Factory role: ")
-print(json.dumps({"type": "thread.started", "thread_id": session, "model": model,
+print(json.dumps({"type": "thread.started", "thread_id": session, **({"model": model} if model else {}),
                   "reasoning_effort": os.environ.get("FACTORY_OBSERVED_EFFORT", effort)}), flush=True)
 print(json.dumps({"type": "turn.started"}), flush=True)
 if role == "builder":
@@ -46,7 +48,8 @@ if marker := os.environ.get("FACTORY_FIXTURE_PAUSE"):
     deadline = time.monotonic() + 15
     while marker.exists() and time.monotonic() < deadline:
         time.sleep(.02)
-print(json.dumps({"type": "turn.completed"}), flush=True)
+# Codex prints the counts of the whole conversation, not of this turn.
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 7 * session_record.stat().st_size}}), flush=True)
 if os.environ.get("FACTORY_HOLD_LOCK"):
     # Keep the checkout lock held until the test releases it, so that the launcher cannot record this return.
     code = ("import fcntl, os, sys, time; lock = open('.agent/runs/.coordinator.lock', 'a'); "

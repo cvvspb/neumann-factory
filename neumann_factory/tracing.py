@@ -23,6 +23,8 @@ def build(run):
     """
     facts, phase = run.facts, run.progress.phase
     require(phase in TERMINAL, f"Run {facts.run_id} is still {phase}. Only a finished run can be traced.")
+    damage = run.damage
+    require(not damage, f"Run {facts.run_id} is damaged. " + "; ".join(damage))
     identity = _identify(uuid.NAMESPACE_URL, f"neumann-factory:{facts.project_id}:{facts.run_id}")
     return {"id": identity, "project_id": facts.project_id, "run_id": facts.run_id,
             "factory_versions": run.factory_versions, "outcome": phase,
@@ -64,11 +66,12 @@ def _describe_worker(run, trace_id, item):
     started, finished = (value and datetime.fromisoformat(value)
                          for value in (capture["started_at"], capture["finished_at"]))
     if started:
-        activity = read_activity(runtime, capture["session_id"], capture["stdout"], started, finished)
+        activity = read_activity(runtime, capture["session_id"], capture["resumed"], capture["stdout"], started, finished)
     else:
-        activity = Activity((), {}, "The start of this turn was not saved.")
+        activity = Activity((), "unknown", {}, "The start of this turn was not saved.")
+    reported = capture["observed"].get("model", "unknown")
     return {"id": identity, "invocation_id": item["invocation_id"], "role": item["role"], "runtime": runtime,
-            "model": capture["observed"].get("model", "unknown"),
+            "model": activity.model if reported == "unknown" else reported,
             "assignment": capture["assignment_id"], "attempt": capture["attempt"], "outcome": item["outcome"],
             **{key: capture[key] for key in ("started_at", "finished_at", "duration_ms")},
             "tokens": activity.tokens, "no_steps_because": activity.problem,

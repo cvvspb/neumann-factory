@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from factory_case import (
     SOURCE, STANDALONE_ROLES, VERSION_POLICY_KEY, commit, FactoryCase, git, make_repo,
-    plant_other_package, plant_stray_modules,
+    name_factory_folder, plant_other_package, plant_stray_modules,
 )
 
 
@@ -57,6 +57,20 @@ class FactoryRevisionTests(FactoryCase):
                 result = subprocess.run([sys.executable, *flags, *tracer], **run)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["run_id"], self.run_id)
+
+    def test_a_search_path_to_the_installation_loads_nothing_else_from_it(self):
+        self.framework = shutil.copytree(self.framework, self.area / "installation")
+        self.create_run()
+        self.call("cancel")
+        for extra, cwd in name_factory_folder(self.framework, self.area):
+            for script, *args in (("neumann-factory", "--project", str(self.root), "roles"),
+                                  ("tools/trace_run.py", str(self.directory))):
+                for path in (self.framework / script, os.path.relpath(self.framework / script, cwd)):
+                    with self.subTest(script=str(path), extra=extra):
+                        result = subprocess.run([sys.executable, str(path), *args], cwd=cwd, env={**os.environ, **extra},
+                                                capture_output=True, text=True)
+                        self.assertEqual((result.returncode, result.stderr), (0, ""))
+                        self.assertTrue(json.loads(result.stdout))
 
     def test_a_source_committed_as_a_symlink_is_refused(self):
         self.framework = shutil.copytree(self.framework, self.area / "installation")

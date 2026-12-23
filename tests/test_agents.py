@@ -229,8 +229,8 @@ class ActivityTests(unittest.TestCase):
         installed.start()
         self.addCleanup(installed.stop)
 
-    def read(self, runtime, stdout="", session=SESSION, finished=at(50)):
-        return agents.read_activity(runtime, session, stdout.encode(), at(10), finished)
+    def read(self, runtime, stdout="", session=SESSION, finished=at(50), resumed=False):
+        return agents.read_activity(runtime, session, resumed, stdout.encode(), at(10), finished)
 
     def save_log(self, text, session=SESSION, day="22"):
         log = self.home / "sessions/2026/12" / day / f"rollout-2026-12-{day}T00-00-00-{session}.jsonl"
@@ -277,14 +277,21 @@ class ActivityTests(unittest.TestCase):
             tool("call-2", "Tool call", "error", 12, 14),
             response("message-2", "unknown", {}, 15, 15),
             tool("call-3", "Bash", "unobserved", 15)))
-        self.assertEqual((activity.tokens, activity.problem), ({"input_tokens": 7, "output_tokens": 9}, None))
+        self.assertEqual((activity.model, activity.tokens, activity.problem),
+                         ("claude-opus-5-5", {"input_tokens": 7, "output_tokens": 9}, None))
         self.assertEqual(self.read("claude-code", output), activity)
+
+    def count(self, second, total, **latest):
+        """What Codex logs after a response, with the total of the whole conversation."""
+        return self.entry(second, "event_msg", type="token_count", rate_limits={"plan": "private"},
+                          info={"total_token_usage": total, "last_token_usage": latest})
+
+    def usage(self, second, model, turn, response, so_far):
+        return self.entry(second, "token_usage_record", model=model, turn_id=turn, usage={"input_tokens": response},
+                          turn_token_usage={"input_tokens": so_far}, thread_token_usage={"input_tokens": 999})
 
     def test_the_steps_of_a_codex_turn_come_from_its_session_log(self):
         counts = {"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 9, "reasoning_output_tokens": 4}
-        def count(second, **latest):
-            return self.entry(second, "event_msg", type="token_count", rate_limits={"plan": "private"},
-                              info={"total_token_usage": {"input_tokens": 999}, "last_token_usage": latest})
 
         self.save_log(lines(
             self.entry(1, "session_meta", id=SESSION, instructions="private"),
@@ -294,13 +301,13 @@ class ActivityTests(unittest.TestCase):
             self.item(12, "reasoning", summary="private"),
             self.item(13, "function_call", name="shell", call_id="call-1", arguments="private"),
             self.item(13, "custom_tool_call", name="apply_patch", call_id="call-2", input="private"),
-            count(14, **counts), count(15, input_tokens=1),
+            self.count(14, {"input_tokens": 999}, **counts), self.count(15, {"input_tokens": 999}, input_tokens=1),
             self.item(16, "function_call_output", call_id="call-1", output="private"),
             self.item(17, "custom_tool_call_output", call_id="call-2",
                       output=json.dumps({"output": "private", "metadata": {"exit_code": 1}})),
             self.item(18, "web_search_call", action={"query": "private"}),
             self.item(20, "message", role="assistant", content="private"),
-            self.entry(21, "token_usage_record", usage={"output_tokens": 5}),
+            self.entry(21, "token_usage_record", usage={"output_tokens": 5}, turn_token_usage={"output_tokens": 14}),
             self.item(55, "message", role="assistant", content="private, from a later turn")))
         activity = self.read("codex", lines({"type": "thread.started", "thread_id": SESSION}), session=None)
         self.assertEqual(activity.steps, (
@@ -309,8 +316,65 @@ class ActivityTests(unittest.TestCase):
             tool("call-2", "apply_patch", "error", 13, 17),
             response("line 12", "gpt-6-luna", {"output_tokens": 5}, 18, 20),
             tool("line 12", "web_search", "unobserved", 18)))
-        self.assertEqual((activity.tokens, activity.problem), ({}, None))
-        self.assertEqual(self.read("codex"), activity)      # A resumed session is known without output.
+        self.assertEqual((activity.model, activity.tokens, activity.problem), ("gpt-6-luna", {"output_tokens": 14}, None))
+        self.assertEqual(self.read("codex", resumed=True), activity)    # A resumed session is known without output.
+
+    def test_a_codex_turn_names_only_its_own_model(self):
+        def context(second, model):
+            return self.entry(second, "turn_context", model=model)
+
+        earlier, later = context(5, "gpt-earlier"), context(55, "gpt-later")
+        reply = self.item(20, "message", role="assistant", content="private")
+        for entries, model, responses in (
+                ([context(11, "gpt-own"), reply], "gpt-own", ["gpt-own"]),
+                ([context(11, "gpt-own"), reply, self.usage(21, "gpt-own", "one", 5, 5)], "gpt-own", ["gpt-own"]),
+                ([reply], "unknown", ["unknown"]),
+                ([reply, self.usage(21, "gpt-own", "one", 5, 5)], "gpt-own", ["gpt-own"]),
+                ([context(11, "gpt-own"), reply, context(30, "gpt-other"), self.item(31, "function_call_output"),
+                  self.item(32, "reasoning")], "unknown", ["gpt-own", "gpt-other"]),
+                ([context(11, "private words"), reply], "unknown", ["unknown"])):
+            with self.subTest(entries=entries):
+                self.save_log(lines(earlier, *entries, later))
+                activity = self.read("codex", resumed=True)
+                self.assertEqual(activity.model, model)
+                self.assertEqual([step["model"] for step in activity.steps], responses)
+
+    def test_a_codex_turn_counts_only_its_own_tokens(self):
+        printed = lines({"type": "thread.started", "thread_id": SESSION},
+                        {"type": "turn.completed", "usage": {"input_tokens": 117, "output_tokens": 23}})
+        whole = {"input_tokens": 117, "output_tokens": 23}
+        # Without a log, only the output of a new conversation counts this turn alone.
+        self.assertEqual(self.read("codex", printed).tokens, whole)
+        self.assertEqual(self.read("codex", printed, resumed=True).tokens, {})
+        before = self.count(5, {"input_tokens": 100, "output_tokens": 20}, input_tokens=100)
+        own = [self.count(12, {"input_tokens": 110, "output_tokens": 21}, input_tokens=10),
+               self.count(13, whole, input_tokens=7)]
+        records = [self.usage(12, "gpt-own", "one", 10, 10), self.usage(13, "gpt-own", "one", 7, 18)]
+        for entries, resumed, tokens in (
+                ([before, *own], True, {"input_tokens": 17, "output_tokens": 3}),
+                (own, True, {}),                        # Nothing shows what the conversation had used before.
+                (own, False, whole),
+                ([before, *own, *records, self.usage(55, "gpt-own", "two", 9, 9)], True, {"input_tokens": 18}),
+                ([self.usage(5, "gpt-own", "one", 9, 9)], True, {}),
+                ([self.usage(5, "gpt-own", "one", 9, 9)], False, whole)):
+            with self.subTest(entries=entries, resumed=resumed):
+                self.save_log(lines(*entries))
+                self.assertEqual(self.read("codex", printed, resumed=resumed).tokens, tokens)
+
+    def test_a_status_is_an_outcome_only_for_a_codex_call_without_an_output(self):
+        self.save_log(lines(
+            self.item(11, "function_call", name="shell", call_id="call-1", status="completed"),
+            self.item(12, "custom_tool_call", name="apply_patch", call_id="call-2", status="completed"),
+            self.item(13, "custom_tool_call_output", call_id="call-2", output={"success": False}),
+            self.item(14, "web_search_call", status="completed", action={"query": "private"}),
+            self.item(15, "web_search_call", status="failed"),
+            self.item(16, "web_search_call", status="in_progress")))
+        self.assertEqual([step for step in self.read("codex").steps if step["kind"] == "tool"], [
+            tool("call-1", "shell", "unobserved", 11),
+            tool("call-2", "apply_patch", "error", 12, 13),
+            tool("line 4", "web_search", "returned", 14, 14),
+            tool("line 5", "web_search", "error", 15, 15),
+            tool("line 6", "web_search", "unobserved", 16)])
 
     def test_strange_lines_in_a_codex_log_do_not_hide_the_others(self):
         good = lines(self.item(12, "function_call", name="shell", call_id="call-1")).encode()
@@ -350,6 +414,13 @@ class ActivityTests(unittest.TestCase):
     def test_a_turn_without_a_known_end_keeps_the_steps_after_its_start(self):
         self.save_log(lines(self.item(5, "reasoning"), self.item(55, "reasoning")))
         self.assertEqual([step["started_at"] for step in self.read("codex", finished=None).steps], [at(55).isoformat()])
+        self.save_log(lines(
+            self.entry(11, "turn_context", model="gpt-own", turn_id="one"), self.item(12, "reasoning"),
+            self.usage(13, "gpt-own", "one", 5, 5),
+            self.entry(55, "turn_context", model="gpt-later", turn_id="two"), self.item(56, "reasoning"),
+            self.usage(57, "gpt-later", "two", 9, 9)))
+        activity = self.read("codex", finished=None)
+        self.assertEqual((activity.model, activity.tokens, len(activity.steps)), ("gpt-own", {"input_tokens": 5}, 1))
 
 
 class AskTests(AgentCase):

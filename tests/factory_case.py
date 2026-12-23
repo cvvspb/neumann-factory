@@ -61,6 +61,18 @@ def plant_stray_modules(*folders):
             (folder / f"{name}.py").write_text("import os\nos.write(2, b'A stray module ran.')\nos._exit(99)\n")
 
 
+def name_factory_folder(factory, folder):
+    """Yield each environment, with a working folder, that puts the Factory folder on Python's search path.
+
+    The folder gets stray modules that Python itself does not need before the command starts.
+    """
+    for name in ("argparse", "json", "subprocess", "hashlib"):
+        (factory / f"{name}.py").write_text("import os\nos.write(2, b'A stray module ran.')\nos._exit(99)\n")
+    for path, cwd in ((".", factory), (os.path.relpath(factory, folder), folder), (str(factory), folder)):
+        for safe in ({}, {"PYTHONSAFEPATH": "1"}):
+            yield {"PYTHONPATH": path, **safe}, cwd
+
+
 def plant_other_package(folder):
     """Return a search path entry holding a different neumann_factory package, which fails to import."""
     package = folder / "elsewhere/neumann_factory"

@@ -242,7 +242,7 @@ class Sessions:
             stdout = b""
         return {**{key: invocation["context"]["identity"][key] for key in ("assignment_id", "attempt")},
                 **{key: record.get(key) for key in ("started_at", "finished_at", "duration_ms")},
-                "observed": record.get("observed", {}), "stdout": stdout,
+                "observed": record.get("observed", {}), "stdout": stdout, "resumed": bool(invocation["resume_session"]),
                 "session_id": record.get("claude_session_id") or invocation["resume_session"]}
 
     def problem(self, role, progress):
