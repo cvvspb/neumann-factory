@@ -96,36 +96,32 @@ to Neumann Factory and real Coordinator, Builder and Verifier sessions.
 
 ### Requirement: Land linearly on Neumann Factory main
 
-A Coordinator delivery, a requested Designer spec-only landing or a manual
-landing on Neumann Factory's `main` SHALL advance the branch only by
-fast-forwarding to the exact checked candidate. The candidate SHALL descend
-from the recorded target tip and introduce zero merge commits. Before the
-update, the landing procedure SHALL confirm under the shared branch lock that
-the target is still at the recorded tip.
+Every landing on Neumann Factory's `main` SHALL use `tools/land.py`. It lands a
+completed run, the accepted specs of one change or edits to the root README. It
+SHALL advance the branch only by fast-forwarding to the exact checked candidate.
+The candidate SHALL descend from the recorded target tip and introduce zero merge
+commits. Before the update, the script SHALL confirm under the shared branch lock
+that the target is still at the recorded tip.
 
 #### Scenario: The verified feature and main have diverged
 
 - **WHEN** the Coordinator prepares a verified linear feature for landing
-- **THEN** the Coordinator rebases the feature commits onto the recorded
-  target tip in a detached worktree and checks the resulting committed candidate
-- **AND** the original feature branch remains at the verified source revision
-  through landing and evidence preservation
-- **AND** the Coordinator records the source and landed revisions
+- **THEN** the script rebases the feature commits onto the recorded target tip in a detached worktree, and the Coordinator checks the resulting committed candidate
+- **AND** the original feature branch remains at the verified source revision through landing and evidence preservation
+- **AND** the script records the source and landed revisions
 
 #### Scenario: The source has a merge absent from main
 
-- **WHEN** a Coordinator delivery would replay a feature range containing a
-  merge commit that is absent from the target
-- **THEN** the Coordinator reports the blocker and retains the feature
-  worktree and source revision for resolution
+- **WHEN** a delivery or a README landing would replay a range containing a merge commit that is absent from the target
+- **THEN** the script refuses, names the problem and leaves the feature worktree and source revision for resolution
 
 #### Scenario: The Designer is asked to land specs from a mixed feature branch
 
-- **WHEN** the user explicitly requests a spec-only landing and the feature
-  history outside the target includes other work or merge commits
-- **THEN** the Designer prepares a candidate limited to the agreed spec changes
-  on the recorded target tip and checks it before using the same landing procedure
-- **AND** the landed spec files match the exact accepted versions
+- **WHEN** the user explicitly requests a spec-only landing and the feature history outside the target includes other work or merge commits
+- **THEN** the script prepares one commit on the recorded target tip that contains only the named change's folder, exactly as committed at the feature tip
+- **AND** the full configured checks run on that candidate, and the feature branch and worktree stay for delivery
+- **AND** the script refuses uncommitted edits to that folder, and a folder that changed on the target since the branch left it
+- **AND** if the target already has that exact folder, the script says so and lands nothing
 
 #### Scenario: A checked candidate contains a new merge commit
 
@@ -135,14 +131,17 @@ the target is still at the recorded tip.
 - **AND** merge commits already reachable from the recorded target tip do not
   prevent a linear candidate from landing
 
+#### Scenario: A change fits no kind of landing
+
+- **WHEN** someone wants to land work that is neither a completed run, one spec change nor edits to the root README alone
+- **THEN** the script refuses and the work needs a run
+
 ### Requirement: Check only the diff and links for a README-only landing
 
-For Neumann Factory's local main, a clean linear candidate whose incoming
-changes consist solely of edits to the root `README.md` SHALL require only
-a Git diff check and a local README link check for landing. The procedure
-SHALL record the selection against the current tip and candidate and keep
-the shared update safeguards. Run verification and consumer project checks
-SHALL remain unchanged.
+For a clean linear candidate whose incoming changes consist solely of edits to the
+root `README.md`, `tools/land.py` SHALL require only a Git diff check and a local
+README link check. It SHALL keep the shared update safeguards. Run verification and
+consumer project checks SHALL remain unchanged.
 
 #### Scenario: Land a README edit
 
@@ -157,13 +156,13 @@ SHALL remain unchanged.
 
 #### Scenario: Preserve normal scope
 
-- **WHEN** a candidate edits a nested README, another file, or includes a non-README change earlier in its incoming history
-- **THEN** the full required checks still apply even when the last commit only edits the root README
+- **WHEN** a README landing contains an edit to a nested README or another file, or includes a non-README change earlier in its incoming history
+- **THEN** the script refuses it, even when the last commit only edits the root README
 
 #### Scenario: Rebuild on a new tip
 
-- **WHEN** the target moves after check selection
-- **THEN** the previous result cannot authorize landing and the procedure reselects and reruns checks against the new tip
+- **WHEN** the target moves after preparation
+- **THEN** the previous result cannot authorize landing, and a new candidate on the new tip gets its own checks
 
 ### Requirement: Automate repository-local delivery to main
 
@@ -216,15 +215,22 @@ of this script.
 
 #### Scenario: Keep the reusable workflow independent
 
-- **WHEN** a consumer project delivers using its own conventions or a Designer lands only accepted specs
+- **WHEN** a consumer project delivers using its own conventions
 - **THEN** no new Factory CLI command, configuration, extra verification stage or consumer-specific Git policy is required
-- **AND** the spec-only and manual update paths retain the same shared lock and checked linear landing protections, with no delivery cleanup on a spec-only landing
+- **AND** the guide names what a safe update of a shared branch needs and refers to the script only for Neumann Factory
 
 #### Scenario: Name another commit
 
 - **WHEN** the Coordinator names a commit other than the prepared candidate
 - **THEN** the script refuses before running any check
 - **AND** it asks for no written review
+
+#### Scenario: Keep the evidence of a landing without a run
+
+- **WHEN** the script lands specs or README edits
+- **THEN** it saves the request, the check results and the source and landed revisions in the external archive, outside `.agent/runs/`
+- **AND** after a README landing it preserves original commits absent from the landed history, then removes the clean worktree and the unused branch
+- **AND** it refuses a README landing from a checkout that holds runs
 
 ### Requirement: Judge a delivery with the run's own completion rules
 

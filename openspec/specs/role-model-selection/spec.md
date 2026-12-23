@@ -394,6 +394,11 @@ before the Factory checks its own files.
 - **WHEN** the package folder holds a folder or compiled module with the name of one of its own modules, such as `role/` beside `role.py`
 - **THEN** every command refuses and names it before any of its code runs
 
+#### Scenario: The search path names a Factory folder
+
+- **WHEN** `PYTHONPATH` names the Factory folder or its `tools/` folder, by a relative or an absolute path, and that folder holds a stray module that Python does not load while it starts
+- **THEN** each of these commands uses the standard library's module and the stray file does not run
+
 ### Requirement: Resolve launch settings for each Factory role
 
 For each role, the Factory SHALL resolve runtime, concrete model ID
