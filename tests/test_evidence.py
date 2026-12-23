@@ -34,10 +34,10 @@ class SavedEvidenceTests(unittest.TestCase):
         self.check, = self.saved["evidence"]["checks"]
         self.review, = self.saved["sessions"]["invocations"]
 
-    def load(self, checks=None, reviews=None):
-        """Read the run back with its checks or its Verifier invocations replaced."""
+    def load(self, checks=None, reviews=None, alterations=()):
+        """Read the run back with its checks, what was found altered or its Verifier invocations replaced."""
         self.record.write_text(seal(self.saved | {
-            "evidence": {"checks": [self.check] if checks is None else checks},
+            "evidence": {"checks": [self.check] if checks is None else checks, "alterations": alterations},
             "sessions": self.saved["sessions"] | {"invocations": [self.review] if reviews is None else reviews}}))
         return Run.read(self.project, "run")
 
@@ -53,9 +53,11 @@ class SavedEvidenceTests(unittest.TestCase):
         pending = {key: value for key, value in self.review.items() if key != "settlement"}
         newer = {"id": str(uuid.uuid4())}
         failed = self.check | {"id": "again", "outcome": "failed", "exit_status": 1}
-        withdrawn = self.check | {"altered": ["Check output altered or missing: checks/unit/stdout"]}
-        covering_none = self.review | {"context": {"checks": {}}}
-        after_withdrawal = self.review | {"context": {"checks": {"unit": "unit withdrawn"}}}
+        again = self.check | {"id": "again"}
+        first_altered, again_altered = (
+            {"execution": name, "problems": ["Check output altered or missing: checks/unit/stdout"]} for name in ("unit", "again"))
+        covering_none = self.review | {"context": {"checks": {}, "alterations": 0}}
+        after_alteration = self.review | {"context": {"checks": {}, "alterations": 1}}
         for label, records, problem in (
             ("no review", {"reviews": []}, "Missing current Verifier report."),
             ("review in progress", {"reviews": [pending]}, "awaiting reconciliation"),
@@ -64,19 +66,22 @@ class SavedEvidenceTests(unittest.TestCase):
                "Missing current Verifier report.") for outcome in ("failed", "lost")),
             ("earlier integration", {"reviews": [self.review | {"integration": 0}]}, "Missing current Verifier report."),
             ("other checks", {"reviews": [covering_none]}, "Missing current Verifier report."),
-            ("newer check", {"checks": [self.check, self.check | {"id": "again"}]}, "Missing current Verifier report."),
-            ("withdrawn check", {"checks": [withdrawn]}, "Missing current Verifier report."),
-            ("pass before a withdrawn check", {"checks": [self.check, withdrawn | {"id": "again"}]},
+            ("newer check", {"checks": [self.check, again]}, "Missing current Verifier report."),
+            ("altered check", {"alterations": [first_altered]}, "Missing current Verifier report."),
+            ("pass before an altered check", {"checks": [self.check, again], "alterations": [again_altered]},
              "Missing current Verifier report."),
-            ("review after a withdrawal", {"checks": [withdrawn], "reviews": [after_withdrawal]},
+            ("review of no check before an alteration", {"alterations": [first_altered], "reviews": [covering_none]},
+             "Missing current Verifier report."),
+            ("review after an alteration", {"alterations": [first_altered], "reviews": [after_alteration]},
              "Missing required checks: unit"),
-            ("review before another withdrawal", {"checks": [withdrawn, withdrawn | {"id": "again"}],
-                                                  "reviews": [after_withdrawal]}, "Missing current Verifier report."),
+            ("review before another alteration", {"checks": [self.check, again], "reviews": [after_alteration],
+                                                  "alterations": [first_altered, again_altered]},
+             "Missing current Verifier report."),
             ("missing check", {"checks": [], "reviews": [covering_none]}, "Missing required checks: unit"),
             ("check of an earlier integration", {"checks": [self.check | {"integration": 0}], "reviews": [covering_none]},
              "Missing required checks: unit"),
             ("failed check", {"checks": [self.check, failed],
-                              "reviews": [self.review | {"context": {"checks": {"unit": "again"}}}]},
+                              "reviews": [self.review | {"context": {"checks": {"unit": "again"}, "alterations": 0}}]},
              "failed, unfinished or ineligible"),
             ("unsound check", {"checks": [self.check | {"ineligible_reason": "The checkout changed."}]},
              "failed, unfinished or ineligible"),
@@ -109,7 +114,9 @@ class SavedEvidenceTests(unittest.TestCase):
     def test_a_registered_report_must_come_from_its_own_invocation(self):
         for reviews in ([self.review | {"id": str(uuid.uuid4())}], [self.settled(report=None)],
                         [self.settled(capture=self.review["settlement"]["report"])], [self.settled(outcome="unknown")],
-                        [self.review | {"integration": None}], [self.review | {"context": {}}]):
+                        [self.review | {"integration": None}],
+                        *([self.review | {"context": {key: value for key, value in self.review["context"].items() if key != gone}}]
+                          for gone in ("checks", "alterations"))):
             with self.subTest(reviews=reviews), self.assertRaisesRegex(Refused, r"\(invocations\)"):
                 self.load(reviews=reviews)
 
@@ -147,6 +154,14 @@ class SavedEvidenceTests(unittest.TestCase):
             with self.subTest(integration=integration), self.assertRaisesRegex(Refused, r"\(checks\)"):
                 self.load(checks=[self.check | {"integration": integration}])
         self.assertTrue(self.load(checks=[running]).captured.unfinished)
+
+    def test_an_alteration_must_name_a_saved_execution_and_its_problems(self):
+        valid = {"execution": "unit", "problems": ["Check output altered or missing: checks/unit/stdout"]}
+        self.assertEqual(self.load(alterations=[valid]).captured.outstanding, ("unit",))
+        for alterations in (None, {}, ["unit"], [valid | {"execution": "gone"}], [{"problems": valid["problems"]}],
+                            *([valid | {"problems": problems}] for problems in (None, [], "altered", [None]))):
+            with self.subTest(alterations=alterations), self.assertRaisesRegex(Refused, r"\(alterations\)"):
+                self.load(alterations=alterations)
 
     def test_a_pass_counts_only_if_its_own_record_shows_an_unchanged_clean_checkout(self):
         pin = self.check["before"]
@@ -247,7 +262,8 @@ class EvidenceTests(FactoryCase):
         self.assertIn("Withdrew results with altered or missing output: " + altered["id"], next(
             item["reason"] for item in state["history"] if item["event"] == "integrate-retry"))
         problem = "Check output altered or missing: " + altered["outputs"][0]["path"]
-        self.assertEqual(state["checks"][:2], [altered | {"altered": [problem]}, sibling])
+        self.assertEqual(state["checks"][:2], [altered, sibling])
+        self.assertEqual(state["alterations"], [{"execution": altered["id"], "problems": [problem]}])
         self.assertIsNone(self.counting_review())
         self.assertEqual(state["integration"]["number"], 1)
         self.assertEqual(state["run_repairs"], 0)
@@ -299,6 +315,7 @@ class EvidenceTests(FactoryCase):
 
         self.start()
         self.report()
+        before = self.state()
         saved = self.alter_outputs()
         save = delivery.Run._save
 
@@ -310,7 +327,10 @@ class EvidenceTests(FactoryCase):
         with delivery.lock_checkout(root), patch.object(delivery.Run, "_save", stop_after_save):
             with self.assertRaises(KeyboardInterrupt):
                 delivery.Run.open(root).integrate()
-        self.assertEqual(self.state()["history"][-1]["event"], "integrate-retry")
+        state = self.state()
+        self.assertEqual(state["history"][-1]["event"], "integrate-retry")
+        self.assertEqual((state["checks"], state["invocations"]), (before["checks"], before["invocations"]))
+        self.assertEqual([item["execution"] for item in state["alterations"]], [before["checks"][0]["id"]])
         for file, data in saved.items():
             file.write_bytes(data)
         self.assertEqual(self.call("resume")["outstanding_checks"], ["unit"])

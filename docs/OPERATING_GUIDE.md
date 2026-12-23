@@ -923,10 +923,10 @@ worker invocation saves the number in force when it started. The Factory works
 out what counts from the numbers, the order of results and the saved files each
 time, and never saves the answer. A check counts if it belongs to the pinned
 integration, is the latest execution of that check, passed with a sound capture,
-has intact output and was not withdrawn because its output was found altered. A
-review counts if it is the run's latest Verifier invocation, belongs to the pinned
-integration and covers the latest check executions. While the run is building,
-nothing counts.
+has intact output and `integrate` never found that output altered. A review counts
+if it is the run's latest Verifier invocation, belongs to the pinned integration
+and covers the latest check executions, and `integrate` found no altered output
+since it started. While the run is building, nothing counts.
 
 Each save writes a hash of the record's whole content into `run.json`, and
 commands refuse a record that was edited outside the Factory. As with every other
@@ -942,7 +942,8 @@ and hashes. If a check fails, restore any drift and retry `integrate` on the
 same candidate. This keeps the number and runs only the checks that do not count.
 
 If `integrate` finds altered output of a current result on the pinned candidate, it
-records what it found with that execution before any check starts. The result and
+adds the execution's ID and what it found to the `alterations` list in `run.json`
+before any check starts. The record of the execution stays as it was. The result and
 the review of it then stop counting for good, even if the retry stops early and you
 restore the file, and later changes to its files do not matter. `integrate` runs
 the check again. If another current output is altered while a check runs, the

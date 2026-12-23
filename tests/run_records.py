@@ -49,7 +49,7 @@ def write_run(root, *, project, config, base, candidate, phase="complete", agree
         capture = write(f"{folder}/invocation.json", json.dumps({"capture_outputs": [output]}))
         report = write(f"{folder}/report.json", json.dumps({"verdict": "pass", "omissions": [], "findings": "R1 holds."}))
         invocations = [{"id": REVIEW, "role": "verifier", "integration": 1, "requested": {},
-                        "context": {"checks": {check["id"]: check["id"] for check in checks}},
+                        "context": {"checks": {check["id"]: check["id"] for check in checks}, "alterations": 0},
                         "settlement": {"outcome": "registered", "capture": capture, "report": report}}, *invocations]
     settings = {"runtime": "codex", "model": "fixture", "effort": "high",
                 "sources": dict.fromkeys(("runtime", "model", "effort"), "fixture")}
@@ -61,7 +61,7 @@ def write_run(root, *, project, config, base, candidate, phase="complete", agree
                 "phase": phase, "assignments": [assignment], "run_repairs": 0,
                 "role_settings": dict.fromkeys(RUN_ROLES, settings),
                 "history": [{"at": "recorded", "event": "integrate", "reason": "fixture"}]},
-        "evidence": {"checks": results},
+        "evidence": {"checks": results, "alterations": []},
         "sessions": {"coordinators": [], "invocations": list(invocations)},
     }))
     return root / "run.json"

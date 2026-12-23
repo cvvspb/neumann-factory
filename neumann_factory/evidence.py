@@ -20,7 +20,8 @@ class EvidenceSummary:
     unfinished: tuple       # checks without a recorded end, and if they still run
     outstanding: tuple      # required check IDs that cannot support completion
     current_checks: dict    # current result of each required check, or that it is missing
-    executions: dict        # latest execution of each check under the pin, and if it was withdrawn, which a review covers
+    executions: dict        # ID of the current execution of each check, which a review covers
+    alterations: int        # how many executions were found altered in this run so far, which dates a review
     unsuccessful: tuple     # every check run that failed, did not finish or could not count, with its output files
     altered_outputs: tuple  # problems with the saved output of current results, passed or not
     altered_report: tuple   # the problem with the saved report of the current review, if any
@@ -74,12 +75,13 @@ class Evidence:
         self._directory = directory
         self._facts = facts
         self._checks = record["checks"]
+        self._alterations = record["alterations"]
 
     @classmethod
     def load(cls, directory, record, facts):
         """Validate a saved section, or start an empty one from None."""
         if record is None:
-            record = {"checks": []}
+            record = {"checks": [], "alterations": []}
         require_record(isinstance(record, dict), directory, "evidence")
         checks = record.get("checks")
         require_record(isinstance(checks, list) and all(
@@ -89,10 +91,16 @@ class Evidence:
             require_record(_valid_check_status(check), directory, f"checks: invalid saved status for {check['id']}")
             require_record(_valid_check_observation(check.get("before")), directory,
                            f"checks: invalid saved before observation for {check['id']}")
+        alterations, saved = record.get("alterations"), [check["id"] for check in checks]
+        require_record(isinstance(alterations, list) and all(
+            isinstance(item, dict) and item.get("execution") in saved
+            and isinstance(item.get("problems"), list) and item["problems"]
+            and all(isinstance(problem, str) for problem in item["problems"]) for item in alterations),
+            directory, "alterations")
         return cls(directory, record, facts)
 
     def to_record(self):
-        return {"checks": self._checks}
+        return {"checks": self._checks, "alterations": self._alterations}
 
     def run_check(self, check_id, progress, checkout, save, verify_checkout):
         """Persist the running check and final evidence through Run's save callback.
@@ -142,14 +150,12 @@ class Evidence:
                 check.update(outcome="interrupted", finished_at=now(), exit_status=None, outputs=outputs)
         return stopped
 
-    def withdraw_altered(self, progress) -> list[str]:
-        """Record on each current result what is wrong with its output. It never counts again, even once restored."""
-        withdrawn = []
-        for check in self._current_checks(progress).values():
-            if problems := self._find_altered_output(check):
-                check["altered"] = problems
-                withdrawn.append(check["id"])
-        return withdrawn
+    def record_alterations(self, progress) -> list[str]:
+        """Record each current execution whose output is altered or missing, and what is wrong. Return their IDs."""
+        found = [{"execution": check["id"], "problems": problems} for check in self._current_checks(progress).values()
+                 if (problems := self._find_altered_output(check))]
+        self._alterations += found
+        return [item["execution"] for item in found]
 
     def summary(self, progress, review) -> EvidenceSummary:
         latest, required = self._current_checks(progress), progress.required_check_ids
@@ -161,6 +167,7 @@ class Evidence:
             outstanding=tuple(name for name in required if name not in latest or latest[name]["id"] not in eligible),
             current_checks={name: _describe_result(latest.get(name), eligible) for name in required},
             executions=self._name_executions(progress),
+            alterations=len(self._alterations),
             unsuccessful=tuple(
                 {**{key: item.get(key) for key in ("id", "check_id", "outcome", "timeout_seconds")},
                  "output_paths": item.get("output_paths", []), "problem": item.get("error") or item.get("ineligible_reason")}
@@ -183,22 +190,19 @@ class Evidence:
         return read_signer(local(self._directory, _lock_path(check["id"])))
 
     def _current_checks(self, progress):
-        """Return the latest execution of each check under the pin, unless it was withdrawn."""
-        return {name: check for name, check in self._latest_executions(progress).items() if "altered" not in check}
-
-    def _latest_executions(self, progress):
-        """Return the latest execution of each check under the pin. Without a pin there is none."""
-        return {check["check_id"]: check for check in self._checks if check["integration"] == progress.integration}
+        """Return the latest execution of each check under the pin, unless it was found altered. Without a pin there is none."""
+        latest = {check["check_id"]: check for check in self._checks if check["integration"] == progress.integration}
+        altered = {item["execution"] for item in self._alterations}
+        return {name: check for name, check in latest.items() if check["id"] not in altered}
 
     def _name_executions(self, progress):
-        """Name withdrawn executions too, so that a review from before a check ran again never matches later."""
-        return {name: check["id"] + (" withdrawn" if "altered" in check else "")
-                for name, check in self._latest_executions(progress).items()}
+        return {name: check["id"] for name, check in self._current_checks(progress).items()}
 
     def _is_current(self, review, progress):
-        """Say if the review registered a report on the latest executions of the pinned integration."""
+        """Say if the review registered a report on the current executions, and none was found altered since it began."""
         return bool(review and review["outcome"] == "registered" and review["integration"] == progress.integration
-                    and review["checks"] == self._name_executions(progress))
+                    and review["checks"] == self._name_executions(progress)
+                    and review["alterations"] == len(self._alterations))
 
     def _find_altered_output(self, check):
         return ["Check output altered or missing: " + output["path"]

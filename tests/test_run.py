@@ -100,7 +100,7 @@ class RunLifecycleTests(FactoryCase):
         for field, value in (("run_id", self.run_id), ("checkout_root", str(self.area)),
                              ("phase", "unknown"), ("phase", ["complete"]), ("phase", None), ("assignments", []),
                              ("integration", {}), ("integration", {"number": "1", "commit": "a"}),
-                             ("checks", [None]), ("coordinators", [None]), ("invocations", [None])):
+                             ("checks", [None]), ("alterations", [None]), ("coordinators", [None]), ("invocations", [None])):
             with self.subTest(field=field, value=value):
                 record.write_text(run_record(other | {field: value}))
                 for args in (("cancel",), self.start_args()):
@@ -537,13 +537,29 @@ class RunLifecycleTests(FactoryCase):
         self.assertEqual([(item["role"], item["integration"]) for item in state["invocations"]],
                          [("builder", 0), ("verifier", 1), ("builder", 1), ("builder", 1), ("verifier", 2)])
         self.assertEqual(state["history"][-1]["event"], "dispatch-return")
+        self.assertEqual(state["alterations"], [])
+        output = state["checks"][1]["outputs"][0]["path"]
+        (self.directory / output).write_text("Altered evidence.")
+        self.call("integrate")
+        self.report()
+        after = self.state()
+        self.assertEqual((after["checks"][:-1], after["invocations"][:-1]), (state["checks"], state["invocations"]))
+        self.assertEqual(after["alterations"], [{"execution": state["checks"][1]["id"],
+                                                 "problems": ["Check output altered or missing: " + output]}])
+        self.assertEqual([check.keys() for check in after["checks"]], [state["checks"][0].keys()] * 3)
+        context = after["invocations"][-1]["context"]
+        self.assertEqual(context.keys(), {"identity", "phase", "checks", "alterations", "checkout"})
+        self.assertEqual((context["checks"], context["alterations"]), ({"unit": after["checks"][-1]["id"]}, 1))
         saved = (self.directory / "run.json").read_text()
         record = json.loads(saved)
-        self.assertEqual((record.keys(), record["evidence"].keys()), ({"run", "evidence", "sessions", "sha256"}, {"checks"}))
-        for report in registered_reports(state):
+        self.assertEqual((record.keys(), record["evidence"].keys()),
+                         ({"run", "evidence", "sessions", "sha256"}, {"checks", "alterations"}))
+        self.assertEqual(len(registered_reports(after)), 6)
+        for report in registered_reports(after):
             self.assertEqual(saved.count(report["path"]), 1)
-        for derived in ("eligible", "invalidated_reason", "pending", "report_id"):
+        for derived in ("eligible", "invalidated_reason", "pending", "report_id", "altered"):
             self.assertNotIn(f'"{derived}"', saved)
+        self.assertNotIn("withdrawn", saved)
 
     def test_one_active_run_cancellation_and_no_fake_complete_transition(self):
         self.start()

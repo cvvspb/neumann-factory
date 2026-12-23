@@ -538,7 +538,7 @@ class Run:
         with lock_builder(self.root):
             pass
         candidate = read_candidate(self.root)
-        withdrawn = self.evidence.withdraw_altered(self.progress)
+        altered = self.evidence.record_alterations(self.progress)
         inputs = self._read_checked_inputs(candidate)
         require(not candidate["status"], "Integration needs a clean committed candidate:\n" + candidate["status"])
         activities = []
@@ -555,8 +555,8 @@ class Run:
             state.update(candidate=candidate, phase="verifying", integration={
                 "number": state["integration"]["number"] + 1, "commit": candidate["commit"]})
             activities.insert(0, f"Integrated candidate {candidate['commit']} and entered verifying.")
-        if withdrawn:
-            activities.append("Withdrew results with altered or missing output: " + ", ".join(withdrawn) + ".")
+        if altered:
+            activities.append("Withdrew results with altered or missing output: " + ", ".join(altered) + ".")
         outstanding = self.captured.outstanding
         if outstanding and not initial:
             activities.append("Retried outstanding checks on the pinned candidate.")

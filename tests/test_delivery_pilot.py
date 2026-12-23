@@ -496,7 +496,8 @@ class ScoredPilotTests(unittest.TestCase):
             report = capture_dir / "report.json"
             report.write_text("{}")
             invocations.append({
-                "id": invocation, "role": role, "integration": 1, "context": {"checks": {}}, "requested": {}, "settlement": {
+                "id": invocation, "role": role, "integration": 1, "context": {"checks": {}, "alterations": 0},
+                "requested": {}, "settlement": {
                     **{key: {"path": f"{path}/{file.name}", "sha256": grading.sha256(file.read_bytes())}
                        for key, file in (("capture", capture), ("report", report))},
                     "outcome": "registered"}})

@@ -78,7 +78,7 @@ def read_run(directory):
 def run_record(state):
     """Return a mapping from read_run to its owned sections, ready to write with a matching hash."""
     evidence, sessions = ({key: state[key] for key in keys if key in state}
-                          for keys in (("checks",), ("coordinators", "invocations")))
+                          for keys in (("checks", "alterations"), ("coordinators", "invocations")))
     run = {key: value for key, value in state.items() if key not in evidence.keys() | sessions.keys()}
     return seal({"run": run, "evidence": evidence, "sessions": sessions})
 

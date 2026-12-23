@@ -23,7 +23,7 @@ PROBLEMS = (OSError, ValueError, KeyError, TypeError, AttributeError, Refused)
 @dataclass(frozen=True)
 class SessionSummary:
     """What other modules and outside readers can know about the sessions."""
-    invocations: tuple      # identity, integration, checks to review, and settlement or observed state
+    invocations: tuple      # identity, integration, evidence to review, and settlement or observed state
 
     @property
     def unsettled(self):
@@ -62,7 +62,8 @@ class Sessions:
             and item.get("role") in REPORT_ROLES
             and type(item.get("integration")) is int
             and isinstance(item.get("context"), dict)
-            and (item["role"] != "verifier" or isinstance(item["context"].get("checks"), dict))
+            and (item["role"] != "verifier" or isinstance(item["context"].get("checks"), dict)
+                 and type(item["context"].get("alterations")) is int)
             and isinstance(item.get("requested"), dict)
             and (item.get("settlement") is None or _valid_settlement(item))
             for item in invocations) and len({item["id"] for item in invocations}) == len(invocations),
@@ -132,7 +133,7 @@ class Sessions:
         pending = [item["id"] for item in self._invocations if item["role"] == role and not item.get("settlement")]
         require(not pending, f"The {role} is still running as invocation {', '.join(pending)}.",
                 "Wait for it or stop it before another launch.")
-        context = self._context(role, progress, evidence.executions, checkout)
+        context = self._context(role, progress, evidence, checkout)
         latest = self._latest(role)
         if fallback:
             require(latest and fallback["run_id"] == self._facts.run_id and latest["id"] == fallback["dispatch_id"]
@@ -162,7 +163,7 @@ class Sessions:
         invocation = self._find(invocation_id)
         require(not invocation.get("settlement") and self._latest(invocation["role"]) is invocation,
                 "Invocation is stale: it no longer owns the worker return slot.")
-        require(self._context(invocation["role"], progress, evidence.executions, checkout) == invocation["context"],
+        require(self._context(invocation["role"], progress, evidence, checkout) == invocation["context"],
                 "Invocation is stale for the current assignment or verification context.")
 
     def settle(self, invocation_id, revalidate, *, recovery=False):
@@ -232,7 +233,8 @@ class Sessions:
         return SessionSummary(tuple(
             {**self.status(item["id"]), "settled": bool(item.get("settlement")),
              "recovered": item.get("recovered", False), "integration": item["integration"],
-             "checks": item["context"].get("checks")} for item in self._invocations))
+             "checks": item["context"].get("checks"), "alterations": item["context"].get("alterations")}
+            for item in self._invocations))
 
     def _lock(self, invocation):
         return local(self._directory, _lock_path(invocation))
@@ -253,11 +255,11 @@ class Sessions:
                 "assignment_sha256": assignment["sha256"],
                 "agreement_sha256": [item["sha256"] for item in progress.agreement]}
 
-    def _context(self, role, progress, checks, checkout):
-        """Name what a return depends on. A Verifier covers one checkout and the check executions on it."""
+    def _context(self, role, progress, evidence, checkout):
+        """Name what a return depends on. A Verifier covers one checkout and the evidence on it."""
         context = {"identity": self._identity(progress), "phase": progress.phase}
         if role == "verifier":
-            context.update(checks=checks, checkout=checkout)
+            context.update(checks=evidence.executions, alterations=evidence.alterations, checkout=checkout)
         return context
 
     def _reusable(self, latest, requested):
