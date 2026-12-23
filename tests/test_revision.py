@@ -62,7 +62,8 @@ class FactoryRevisionTests(FactoryCase):
         self.framework = shutil.copytree(self.framework, self.area / "installation")
         self.create_run()
         self.call("cancel")
-        for extra, cwd in name_factory_folder(self.framework, self.area):
+        for extra, cwd in (case for folder in (self.framework, self.framework / "tools")
+                           for case in name_factory_folder(folder, self.area)):
             for script, *args in (("neumann-factory", "--project", str(self.root), "roles"),
                                   ("tools/trace_run.py", str(self.directory))):
                 for path in (self.framework / script, os.path.relpath(self.framework / script, cwd)):

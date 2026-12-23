@@ -26,7 +26,8 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
   - **Current coverage**
 
     - The runnable delivery benchmark starts with an accepted brief, exercises Coordinator, Builder and Verifier, and independently grades the result. [Pilot record][pilot]
-    - Designer handoff and fresh Coordinator recovery have recorded live sessions. Landing after the target branch moves has recorded Git fixtures. [Handoff][handoff] · [Recovery][demo] · [Landing][landing]
+    - Designer handoff and fresh Coordinator recovery have recorded live sessions. [Handoff][handoff] · [Recovery][demo]
+    - Landing a run, specs or README edits on local `main` has runnable Git fixtures. They cover moved targets, held locks, failed checks, interruption and retried cleanup. [Run][landing] · [Specs][landing-specs] · [README][landing-readme]
   - **Planned coverage**
 
     - Initial request through design acceptance, handoff, delivery, verification, landing and cleanup. A separate simulated user answers from a private brief. Grade the delivered change and the required workflow milestones independently.
@@ -107,7 +108,9 @@ The [evaluation guide][evaluation] gives complete live-run commands, case argume
 [grading]: ../tests/test_delivery.py
 [handoff]: ../openspec/changes/archive/2026-11-29-hand-off-designer-worktree/tasks.md
 [helper]: ../tests/factory_case.py
-[landing]: ../openspec/changes/archive/2026-11-29-linear-factory-landings/tasks.md
+[landing]: ../tests/test_land.py
+[landing-readme]: ../tests/test_land_readme.py
+[landing-specs]: ../tests/test_land_specs.py
 [launch]: ../openspec/changes/archive/2026-11-29-configure-role-models/tasks.md
 [openspec]: OPENSPEC.md
 [pilot]: ../openspec/changes/archive/2026-11-29-extend-delivery-evaluation-pilot/tasks.md

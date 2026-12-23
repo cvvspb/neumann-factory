@@ -141,15 +141,13 @@ mandatory, block the dependent step and continue independent work.
    or ask the user to decide if accepted behaviours conflict. Capture fresh feature checks and obtain a fresh verdict when
    resolution changes the verified feature result. Reuse the existing verdict
    when the verified feature result survives integration.
-   On Neumann Factory's local `main`, use `tools/land.py` for full delivery.
-   Manual and spec-only landings share its branch lock, tip and linear-history
-   guards. If the tip moved, rebuild from the new tip and run the required checks
-   on the new candidate. After delivery
-   lands, confirm the external archive before removing clean owned worktrees
+   Every landing on Neumann Factory's local `main` uses `tools/land.py`. If the
+   tip moved, rebuild from the new tip and run the required checks on the new
+   candidate. After delivery lands, confirm the external archive before removing clean owned worktrees
    and deleting the dedicated branch at the verified tip when unused. Report
    any remaining cleanup. A Designer's spec-only landing keeps the branch and
    worktree for delivery. Follow the
-   [landing and cleanup recipe](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
+   [landing and cleanup procedure](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
    Stop after the applicable delivery steps.
 
 When resuming, read the pinned Coordinator role and run `resume` in the

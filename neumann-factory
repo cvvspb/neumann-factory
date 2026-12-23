@@ -4,9 +4,10 @@ import os
 import sys
 
 if __name__ == "__main__":
-    # Python searches this folder first. Drop it, so that a stray json.py here cannot run before the revision check.
+    # Python searches this folder first, and PYTHONPATH can name tools/. Drop both, so that a stray json.py there
+    # cannot run before the revision check.
     HERE = os.path.dirname(os.path.realpath(__file__))
-    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry) != HERE]
+    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry) not in (HERE, os.path.join(HERE, "tools"))]
 
 import argparse
 import json

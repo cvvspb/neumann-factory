@@ -121,8 +121,10 @@ def local(root, relative):
 def git(root, *args, ok=True, stdin=None):
     # Without optional locks, reading the status leaves the index alone while another command uses it.
     result = subprocess.run(["git", "--no-optional-locks", "-C", str(root), *args], input=stdin, capture_output=True)
-    if ok:
-        require(result.returncode == 0, result.stderr.decode(errors="replace").strip())
+    if ok and result.returncode:
+        # Some commands explain a failure on standard output, such as commit, or not at all.
+        detail = (result.stderr or result.stdout).decode(errors="replace").strip()
+        raise Refused(detail or f"git {' '.join(map(str, args))} failed.")
     return result
 
 

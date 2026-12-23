@@ -8,17 +8,13 @@ Read `README.md` and [the operating guide](docs/OPERATING_GUIDE.md) before a sub
 Contributor setup and strict validation commands are in `docs/OPENSPEC.md`.
 Consumer projects use their own conventions.
 
-For any landing on this repository's `main`, including a manual update, use
-the [shared landing procedure](docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
-Use `tools/land.py` for a full delivery. Check the exact combined candidate,
-including after a clean rebase, and name its commit to `land`.
-Fast-forward to the exact checked candidate from the current tip, with zero
-merge commits in the newly introduced history.
-
-For edits confined to the root `README.md`, use the
-[README landing checks](docs/OPERATING_GUIDE.md#readme-only-landing-checks).
-Run only the diff and local link checks when the tool confirms the scope.
-Keep the full checks for other changes, including other Markdown files.
+Every landing on this repository's `main` uses `tools/land.py` and the
+[landing procedure](docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature).
+It lands a completed run, the specs of one change or edits to only the root
+`README.md`. Any other change needs a run, including edits to other Markdown
+files. Check the exact combined candidate, including after a clean rebase, and
+name its commit to `land`. The script fast-forwards to it from the current tip,
+with zero merge commits in the newly introduced history.
 
 Maintain backwards compatibility only when explicitly requested. When
 replacing a Factory interface, remove the old one and update affected callers,

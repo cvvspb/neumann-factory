@@ -41,19 +41,16 @@ checkout's branch and local work stay intact. Record the revision and exact
 paths, including the active proposal, in the original assignment passed to
 `start FILE`. [Change workflow](../workflows/change.md)
 
-The Designer lands accepted specs on `main` only on explicit request. Check
-that the candidate contains only the agreed spec changes relative to the
-current target tip. Strictly validate the active change with the local CLI.
-Run the configured project checks on the clean, committed candidate, including
-`pnpm spec validate --all --strict`. Use the shared branch lock, tip check and
-linear-history guard. Report the landing revision or blocker and retain the
-feature worktree.
+The Designer lands accepted specs on `main` only on explicit request, with
+`tools/land.py prepare --specs`. Strictly validate the active change with the
+local CLI first. The script runs the configured checks on the candidate,
+including `pnpm spec validate --all --strict`. Report the landing revision or
+blocker and retain the feature worktree.
 [Spec-only merge procedure](OPERATING_GUIDE.md#merge-accepted-specs-on-request)
 
 Keep the change active while its bounded runs are being verified. When the
-whole delivery is accepted, `tools/land.py prepare` syncs the deltas into
-`openspec/specs/` and archives the change in the detached candidate. For a
-manual delivery, use `pnpm spec archive <name>` there. Review the combined
-diff before running the required checks, including
-`pnpm spec validate --all --strict`. Earlier handoffs remain available at their
-recorded revisions. [Local delivery procedure](OPERATING_GUIDE.md#land-and-clean-up-your-feature)
+whole delivery is accepted, `tools/land.py prepare --run` syncs the deltas into
+`openspec/specs/` and archives the change in the detached candidate. Review the
+combined diff before `land` runs the required checks. Earlier handoffs remain
+available at their recorded revisions.
+[Landing procedure](OPERATING_GUIDE.md#land-and-clean-up-your-feature)

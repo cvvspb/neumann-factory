@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,8 @@ class LandingFixture(unittest.TestCase):
     change = "example"
     archive_name = "2026-12-19-example"
     script = SCRIPT
+    branch = BRANCH
+    kind = ("--run", "run")
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="local-landing-")
@@ -88,6 +91,7 @@ if [ "$1" = first ]; then test -f file; fi
 printf 'checked %s\n' "$1"
 """)
         self.archive = self.home / ".local/share/neumann-factory/archive/factory-fixture/.agent/runs"
+        self.landings = self.archive.parents[1] / "landings"
         self.lock = self.primary / ".git/neumann-factory/refs/heads/main.lock"
 
     def write(self, root, name, body):
@@ -114,6 +118,15 @@ printf 'checked %s\n' "$1"
         self.write(self.primary, name, value)
         return self.commit(self.primary)
 
+    def copy_factory(self, into):
+        """Run the script from a copy that a test can change. Return the copy's root."""
+        factory = into / "factory"
+        for folder in ("tools", "neumann_factory", "roles"):
+            shutil.copytree(SOURCE / folder, factory / folder, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(SOURCE / "neumann-factory", factory)
+        self.script = factory / "tools/land.py"
+        return factory
+
     def invoke(self, *args, error=None):
         result = subprocess.run([sys.executable, self.script, *args], cwd=self.area,
                                 env=self.env, capture_output=True, text=True, timeout=30)
@@ -124,9 +137,9 @@ printf 'checked %s\n' "$1"
             self.assertIn(error, result.stderr)
         return result.stdout
 
-    def prepare(self, *, error=None):
-        output = self.invoke("prepare", "--project", self.project, "--feature-branch", BRANCH,
-                             "--run", "run", error=error)
+    def prepare(self, *kind, error=None):
+        output = self.invoke("prepare", "--project", self.project, "--feature-branch", self.branch,
+                             *(kind or self.kind), error=error)
         return next((Path(line.removeprefix("Attempt: ")) for line in output.splitlines()
                      if line.startswith("Attempt: ")), None)
 

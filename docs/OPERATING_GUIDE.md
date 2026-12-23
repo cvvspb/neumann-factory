@@ -471,41 +471,29 @@ Record the chosen path once and use it through drafting and delivery.
 ## Merge accepted specs on request
 
 The Designer lands specs on the shared target branch only at the user's
-explicit request. For Neumann Factory the target is `main`. Record the current
-`EXPECTED_TIP` as in step 1 of the
-[feature landing recipe](#land-and-clean-up-your-feature). Use the accepted
-revision as `FEATURE_COMMIT` and the recorded design base as `BASE_COMMIT`.
+explicit request. For Neumann Factory's `main`, follow
+[the landing procedure](#land-and-clean-up-your-feature) with this preparation:
 
-If the agreed spec paths already match the accepted revision on the target,
-use `EXPECTED_TIP` in a detached worktree as the candidate and report that the
-specs were already present. Otherwise, inspect the commits in
-`EXPECTED_TIP..FEATURE_COMMIT`.
-Use the detached rebase recipe when that range contains only linear commits
-whose changes are limited to the agreed spec paths. If it contains other work
-or a merge commit, prepare a separate commit in a detached worktree at
-`EXPECTED_TIP`. Generate a binary diff from the recorded design base to the
-accepted revision, limited to agreed paths that still differ from the accepted
-versions. Apply it with `git apply --index --3way` and commit the staged changes.
-Resolve overlaps only when both the target's work and the accepted spec
-versions can be preserved. Keep the original feature branch and acceptance
-commit available.
+```sh
+python3 tools/land.py prepare --project "$PROJECT" --feature-branch "$FEATURE_BRANCH" \
+  --specs "$CHANGE"
+```
 
-Before validation, inspect the candidate diff against `EXPECTED_TIP`, for
-example with `git diff --name-status --no-renames "$EXPECTED_TIP" "$CANDIDATE"`.
-Confirm that the changed paths and newly introduced history are limited to the
-agreed specs, and compare the selected files to the accepted revision. Run the
-project's required checks on the clean, committed candidate and retain their
-results. For Neumann Factory,
-follow the [contributor validation commands](OPENSPEC.md).
+The candidate is one commit on the tip of `main`. It changes only
+`openspec/changes/$CHANGE/`, which gets exactly what the tip of the feature branch
+has there, without files that the branch deleted. The branch can hold other work,
+merge commits and an active run. Other agreed files land with the delivery.
 
-Use steps 2 and 3 of the feature landing recipe for validation and the same
-per-branch lock, linear-history check, tip check and fast-forward update. Use
-the change ID as `UPDATE_ID` when there is no run ID. If the target tip moves,
-rebuild and recheck the spec-only candidate on the new tip before retrying. If you cannot confirm scope, validation or a safe update, report the
-blocker and retain the accepted commit and feature worktree. On success, report
-the target landing revision and include it in the handoff. Remove the detached
-candidate after preserving its evidence when it is no longer needed. In both
-cases the feature branch and worktree stay available for the Coordinator.
+Before you name the candidate, compare that folder with the accepted revision and
+confirm that it holds only the agreed specs. This must print nothing:
+
+```sh
+git diff "$ACCEPTED_COMMIT" "$CANDIDATE" -- "openspec/changes/$CHANGE"
+```
+
+Report the landed commit and include it in the handoff, or report what stopped the
+landing. If `main` already has that exact folder, the script says so and lands
+nothing. In every case the feature branch and worktree stay for the Coordinator.
 
 ## Run independent changes in parallel
 
@@ -532,345 +520,132 @@ target tip to check the setup once.
   `.worktrees/` directory, or choose an external worktree path.
 - [ ] **Checks.** Set up dependencies from scratch and run the exact required
   checks for a combined candidate.
-- [ ] **Landing and cleanup.** Have both Coordinators acquire and release the
-  same repository-local target lock in turn. Copy a sample run record to the
-  evidence archive, compare it with the original, then remove the disposable
-  worktree with plain `git worktree remove`.
+- [ ] **Landing and cleanup.** Confirm that the project's own way to land has what
+  [a safe update](#update-a-shared-branch-in-another-project) needs when two
+  Coordinators land at once. Copy a sample run record to the evidence archive,
+  compare it with the original, then remove the disposable worktree with plain
+  `git worktree remove`.
 
 ### Land and clean up your feature
 
-Each feature Coordinator lands its own verified change and handles its own
-cleanup. Use `tools/land.py` for a completed Neumann Factory delivery to local
-`main`, or follow the manual recipe below. Completing an intermediate run
-leaves its feature branch and worktree available for the remaining delivery.
-Consumer projects use their own conventions. Designers, Coordinators and
-manual updaters of Neumann Factory's `main` share the same branch lock and
-checked fast-forward.
+Each feature Coordinator lands its own verified change and cleans up after it.
+Completing an intermediate run leaves its feature branch and worktree for the
+remaining delivery. Every landing on Neumann Factory's `main` uses `tools/land.py`:
 
-#### Automated delivery
+| What lands | Option for `prepare` | Checks | After landing |
+| --- | --- | --- | --- |
+| A completed run | `--run "$RUN"` | All configured checks | The runs are archived. The worktree and branch go. |
+| The specs of one change | [`--specs "$CHANGE"`](#merge-accepted-specs-on-request) | All configured checks | The worktree and branch stay. |
+| Edits to only the root `README.md` | `--readme` | Its diff and local links | The worktree and branch go. |
 
-Start in the primary checkout with the [contributor dependencies](OPENSPEC.md)
-installed. The script uses its OpenSpec tools in the detached checkout without
-installing packages. Keep unrelated files and dependency output out of the
-feature checkout. For Python checks, set `PYTHONDONTWRITEBYTECODE=1` before
-integration to avoid leaving ignored caches.
+Any other change needs a run.
 
-After the full change passes verification and all workers stop, supply the
-dedicated worktree, branch and completed run. The script finds the base commit
-and every other run in the feature checkout, and refuses if one is still active.
-It reads the verified commit from the run and the OpenSpec changes to archive
-from the agreement, which cites them by project-relative proposal path. It
-checks that each replayed change matches the verified feature before archiving.
-A delivery without an OpenSpec change lands without that step.
-It judges the saved evidence with the same rules as `complete`. The run can come
-from a different Factory version that saves
-[the same record format](#continue-a-run-with-a-newer-factory). Later steps compare
-the recorded hashes.
+**1. Prepare.** Start in the primary checkout, clean and on `main`, with the
+[contributor dependencies](OPENSPEC.md) installed. `--readme` needs none. Commit the
+work in a dedicated worktree and keep unrelated files and dependency output out of
+it. For Python checks, set `PYTHONDONTWRITEBYTECODE=1` before integration to avoid
+leaving ignored caches.
 
 ```sh
 python3 tools/land.py prepare --project "$PROJECT" --feature-branch "$FEATURE_BRANCH" \
   --run "$RUN"
 ```
 
-Preparation records the target tip, rebases in a detached worktree and commits
-the OpenSpec sync and archive there. It lists the commits on local `main` that
-the Verifier did not see. Keep the printed `attempt.json` path as `ATTEMPT` and
-the full candidate commit as `CANDIDATE`. If the rebase conflicts, inspect the
-capture. The Coordinator can finish the rebase in the detached worktree when
-[keeping both sides unchanged](../roles/coordinator.md#leave-project-changes-to-the-builder)
-resolves it. Resume from the clean result with
-`python3 tools/land.py finish-prepare "$ATTEMPT"`. Any other conflict goes to a
-Builder in another run.
+The script records the tip of `main`, makes the candidate on it in a detached
+worktree and leaves the feature branch alone. Keep the printed `attempt.json` path as
+`ATTEMPT` and the full candidate commit as `CANDIDATE`.
 
-Check the exact candidate even after a clean rebase. Compare the verified
-feature diff, the listed changes on `main` and the combined diff. Look for
-interactions and lost behaviour, and test plausible failures where useful.
-Hand in-scope issues to a Builder in another run and ask the user to decide if
-accepted behaviours conflict. If a resolution changes the verified result,
-capture fresh feature checks and a fresh verdict in another run before landing.
-A moved target alone needs no extra Verifier. Then name the commit you checked:
+- **A run.** Wait until the full change passes verification and all workers stop. The
+  script judges the saved evidence with the same rules as `complete`, also from another
+  Factory version that saves [the same record format](#continue-a-run-with-a-newer-factory).
+  Every other run in the checkout must have ended. It archives the OpenSpec changes
+  whose proposals the agreement cites by project-relative path, and lists the commits
+  on `main` that the Verifier did not see.
+- **README edits.** Every commit must edit only the existing root README, so a second
+  file that was changed and restored is refused too. So is a checkout that holds runs.
+  The link check compares links, images and reference definitions with tracked files and
+  Markdown headings. It ignores code examples and uses no network.
+
+**2. Check the candidate**, also after a clean rebase. For a run, compare the verified
+feature diff, the listed changes on `main` and the combined diff. Look for interactions
+and lost behaviour, and test plausible failures where useful. Hand in-scope issues to a
+Builder in another run and ask the user to decide if accepted behaviours conflict. If a
+resolution changes the verified result, get fresh feature checks and a fresh verdict in
+another run before landing. A moved target alone needs no extra Verifier. For specs or
+the README, read the diff from `main`.
+
+**3. Land** the commit you checked. The script refuses any other:
 
 ```sh
 python3 tools/land.py land "$ATTEMPT" --candidate "$CANDIDATE"
 ```
 
-The script refuses any other commit. It saves the request, commands, output,
-results and checkout identities in the run's artifacts. It runs all required
-checks outside the lock, then fast-forwards local `main` under the shared lock.
-If the target moved, prepare again, check the new candidate and rerun the
-checks. Preserve failed attempts. Use the manual procedure below if an unusual
-integration needs a separate resolved candidate.
-
-After landing, the script bundles original commits missing from the landed
-history, confirms the external archive of every run in the feature checkout, then
-removes clean worktrees and the unused feature branch. A cleanup blocker
-leaves the landing in place. Inspect ignored files, locked or changed
-worktrees and archive differences. After resolving the blocker, retry with
-`python3 tools/land.py cleanup "$ATTEMPT"`. If the feature worktree is gone,
-use the copy of `attempt.json` under
-`~/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN/artifacts/`.
+It runs the checks, then fast-forwards `main` under the shared branch lock if the tip has
+not moved. It then bundles original commits that the landed history lacks, confirms the
+archive and removes the clean worktrees and the unused branch. The commands, output and
+results are beside `attempt.json`, and after cleanup under
+`~/.local/share/neumann-factory/archive/$PROJECT_ID/`. That is
+`.agent/runs/$RUN/artifacts/` for a run and `landings/` for the others.
 
 With [the Observer](#review-finished-runs-with-the-observer) on, `land` then
 waits up to five minutes for a review of each run that landed, and prints it. A
 review that fails changes nothing about the landing or its cleanup.
 
-#### Manual and spec-only landing
+#### When a landing stops
 
-Set `TARGET_REF=refs/heads/main` for Neumann Factory. Spec-only landings use
-the same validation and update steps and retain the feature branch and
-worktree for delivery.
+Keep the records of every attempt, the feature branch and its worktree. Never force the
+removal of the feature worktree. Until the script prints `Landed`, `main` is normally
+unchanged. If the script was killed, look at `main`.
 
-1. For delivery, finish verification on the feature branch. Set
-   `FEATURE_COMMIT` to the exact verified feature commit and `BASE_COMMIT` to
-   the recorded feature worktree base. For a Designer landing, follow the
-   [spec-only candidate preparation](#merge-accepted-specs-on-request).
-   Record the current target tip before inspecting or preparing the candidate.
+- **The rebase conflicts.** Inspect the saved output. The Coordinator can finish the
+  rebase in the detached worktree when
+  [keeping both sides unchanged](../roles/coordinator.md#leave-project-changes-to-the-builder)
+  resolves it. Then run `python3 tools/land.py finish-prepare "$ATTEMPT"`. Any other
+  conflict goes to a Builder in another run. The same command continues after a failed
+  OpenSpec archive.
+- **A merge commit is refused.** Replaying its commits can lose what the merge changed.
+  Make a linear branch with the same files in another worktree, such as one commit on
+  the tip of `main`, and deliver it in a new run. README edits need no run.
+- **`main` changed the folder of specs.** Bring that edit into the feature branch, have
+  the user accept the result and prepare again. Rebase the branch instead of merging,
+  because the later delivery refuses a merge commit.
+- **The target moved.** Prepare again, check the new candidate and name it to `land`.
+- **A check failed.** Fix the cause on the feature branch, for a run through a Builder in
+  another run. If only the environment was at fault, repeat `land`.
+- **Another command, Builder or landing is running.** Wait for it. A check or worker can
+  outlive a killed script. The lock file holds its process group: `.builder.lock` in
+  `.agent/runs/`, or `openspec/changes/$CHANGE.lock` under `neumann-factory/` in the Git
+  common directory.
+- **The target lock is held.** Its folder is
+  `neumann-factory/refs/heads/main.lock` in the Git common directory. Read its `owner`
+  file and wait for that landing. A killed script leaves the folder behind. Confirm that
+  its process and any Git command it started have stopped, and that `main` and the primary
+  checkout hold no half-finished update. Then remove the `owner` file and the empty folder
+  with `rmdir`.
+- **Preparation was interrupted.** Prepare again. Cleanup may later name the abandoned
+  detached worktree. Look at it, then remove it with `git worktree remove`, with `--force`
+  if it holds only what the script made. Delete a leftover empty folder by hand.
+- **Evidence, a run or the feature checkout changed.** Restore the files, or find out who
+  added the work. Added work needs its own verification in a run before you prepare again.
+  New README edits only need the new preparation.
+- **`land` was interrupted.** If `main` contains the candidate, run `cleanup`. If not,
+  repeat `land`.
+- **Cleanup is incomplete.** The landing stands, so report it separately. Look at what the
+  message names: ignored files, a locked or changed worktree, a branch that moved or is
+  checked out elsewhere, or a different copy in the archive. Move your own files away, then
+  retry with `python3 tools/land.py cleanup "$ATTEMPT"`. If the feature worktree is gone,
+  use the archived `attempt.json`. If only the branch is left, report it with the reason.
+- **Another version of the script prepared the attempt.** Before the landing, prepare again.
+  After it, run `cleanup` from a Factory checkout at the version that prepared it.
 
-   ```sh
-   EXPECTED_TIP=$(git -C "$PRIMARY" rev-parse --verify "$TARGET_REF^{commit}")
-   ```
+#### Update a shared branch in another project
 
-   Rebase the feature in a detached worktree so the original branch stays at
-   the verified commit. If the base cannot be confirmed or the incoming range
-   includes a merge commit, retain the feature worktree and report the blocker.
-   Changes made during a merge can be lost when its commits are replayed.
-
-   ```sh
-   (
-     set -eu
-     git -C "$PRIMARY" merge-base --is-ancestor "$BASE_COMMIT" "$FEATURE_COMMIT"
-     git -C "$PRIMARY" merge-base --is-ancestor "$BASE_COMMIT" "$EXPECTED_TIP"
-     incoming_merge=$(git -C "$PRIMARY" rev-list --max-count=1 --merges \
-       "$EXPECTED_TIP..$FEATURE_COMMIT")
-     if [ -n "$incoming_merge" ]; then
-       printf 'Feature introduces merge commit %s. Review before rebasing.\n' \
-         "$incoming_merge" >&2
-       exit 1
-     fi
-     candidate_worktree=$(mktemp -d "${TMPDIR:-/tmp}/neumann-candidate.XXXXXX")
-     printf 'Candidate worktree: %s\nExpected tip: %s\n' \
-       "$candidate_worktree" "$EXPECTED_TIP"
-     git -C "$PRIMARY" worktree add --detach "$candidate_worktree" "$FEATURE_COMMIT"
-     git -C "$candidate_worktree" -c rebase.updateRefs=false rebase \
-       --no-fork-point --no-rebase-merges "$EXPECTED_TIP"
-     git -C "$candidate_worktree" rev-parse --verify HEAD
-   )
-   ```
-
-   The Coordinator gets delivery conflicts resolved within both accepted
-   scopes, by a Builder in another run unless the
-   [rebase exception](../roles/coordinator.md#leave-project-changes-to-the-builder)
-   applies. Finish the rebase in the detached worktree. If resolution would
-   change either feature's accepted behaviour, leave the target untouched,
-   retain the worktree and ask the user to decide. If a resolution changes the verified feature result within
-   scope, capture new feature checks and a fresh verdict before landing. Use
-   a linked bounded run if the original run is already complete and retain
-   both records. The Designer reports a conflict that would change the
-   accepted spec versions as a blocker. After a successful rebase, record the worktree path,
-   `BASE_COMMIT`, `FEATURE_COMMIT`, `EXPECTED_TIP`, the full `CANDIDATE`
-   commit ID and the required project checks.
-
-   Select the checks before setting up dependencies. For an edit to Neumann
-   Factory's root README, use the [README-only landing checks](#readme-only-landing-checks)
-   in step 2. All other changes require the full configured checks.
-
-2. Inspect the candidate against `EXPECTED_TIP` to confirm the proposed changes
-   are within scope and the verified feature or accepted spec versions are
-   present, including any changes already on the target. For delivery, check
-   this exact commit as in automated delivery. Run
-   every required project check on the clean, committed candidate.
-   Candidate preparation and checks can run in parallel across features.
-   Capture commands, outcomes, output, commit and clean status before and
-   after the checks. For delivery, keep the
-   integration record, original feature verification and each combined
-   attempt's evidence under `.agent/runs/<run-id>/artifacts/` in the feature
-   worktree. For a pre-run spec merge, the Designer retains the results for the
-   user and handoff. Stop on a failing check and keep the feature worktree.
-
-3. After the checks pass, set `CANDIDATE` and `EXPECTED_TIP` to the recorded
-   full commit IDs and `UPDATE_ID` to the run ID or change ID. Keep
-   the primary checkout clean and on the target branch. The subshell uses atomic
-   `mkdir` to claim a per-branch lock under the Git common directory. For
-   `refs/heads/main` the lock is `neumann-factory/refs/heads/main.lock` under
-   that directory.
-
-   ```sh
-   sh -s -- "$PRIMARY" "$TARGET_REF" "$EXPECTED_TIP" "$CANDIDATE" "$UPDATE_ID" <<'SH'
-     set -eu
-     cd "$1"
-     target_ref=$2
-     expected_tip=$3
-     candidate=$4
-     update_id=$5
-     git check-ref-format "$target_ref"
-     common_dir=$(git rev-parse --git-common-dir)
-     lock="$common_dir/neumann-factory/$target_ref.lock"
-     mkdir -p "${lock%/*}"
-     checked_commit=$(git rev-parse --verify "$candidate^{commit}")
-     test "$checked_commit" = "$candidate"
-     git merge-base --is-ancestor "$expected_tip" "$candidate"
-
-     if ! mkdir "$lock"; then
-       printf 'Could not acquire %s. Inspect the lock before retrying.\n' "$lock" >&2
-       exit 1
-     fi
-     release_lock() {
-       rm -f "$lock/owner"
-       rmdir "$lock"
-     }
-     trap release_lock 0
-     trap 'exit 129' HUP
-     trap 'exit 130' INT
-     trap 'exit 143' TERM
-     printf 'update=%s\npid=%s\n' "$update_id" "$$" > "$lock/owner"
-
-     test "$(git symbolic-ref --quiet HEAD)" = "$target_ref"
-     actual_tip=$(git rev-parse --verify "$target_ref^{commit}")
-     if [ "$actual_tip" != "$expected_tip" ]; then
-       printf 'Target moved to %s. Rebuild and recheck.\n' "$actual_tip" >&2
-       exit 1
-     fi
-     status=$(git status --porcelain=v1 --untracked-files=all)
-     test -z "$status"
-     incoming_merge=$(git rev-list --max-count=1 --merges "$expected_tip..$candidate")
-     if [ -n "$incoming_merge" ]; then
-       printf 'Candidate introduces merge commit %s. Rebuild and recheck.\n' \
-         "$incoming_merge" >&2
-       exit 1
-     fi
-     git merge --ff-only --no-overwrite-ignore --no-autostash "$candidate"
-   SH
-   ```
-
-   The first updater to claim the lock with a passing candidate on the
-   current tip can advance the branch. Hold the lock only for the landing
-   checks and update. The merge check covers the commits added by this update.
-   When the tip has moved, the recipe releases the lock without updating the
-   target. Build from the new tip and rerun every required check outside the
-   lock before retrying. If the lock is held, inspect its
-   owner and retry after release. A crash or hard kill can leave the lock in
-   place. Inspect the owner record and confirm with the participating
-   Designers and Coordinators that the updater and any Git subprocess have
-   stopped. Check the target and checkout for a partially completed update
-   before recovering the stale lock. Once confirmed, remove its `owner` file if
-   present and remove the empty lock directory with `rmdir`.
-
-4. Clean up only after the full delivery lands. Confirm the run is complete,
-   workers and checks have stopped, and the clean feature worktree and branch
-   belong exclusively to this delivery. Record the verified source, checked
-   candidate, integrated commit, check results and verifier verdict in the run
-   artifacts. Confirm that the target contains that landing. After a rebase,
-   check the recorded correspondence between the verified source and the
-   landed changes. If you cannot establish it, keep the worktree and branch.
-
-5. From the primary checkout, set `FEATURE_BRANCH` to the local name recorded
-   at setup (e.g. `codex/export-filter`), `PROJECT_ID` from the attachment and
-   `RUN` to the verified run ID. Keep `FEATURE_COMMIT` at the original verified
-   commit. Set `INTEGRATED_COMMIT` to the recorded landing, which on Factory
-   `main` must equal the checked `CANDIDATE`. Set `FACTORY` to a Factory
-   checkout that can read the run. Preserve any other runs in it first.
-   The recipe bundles original commits absent from the landing, verifies the
-   external archive and removes the worktree before deleting the local branch.
-
-   ```sh
-   (
-     set -eu
-     cd "$PRIMARY"
-     feature_ref="refs/heads/$FEATURE_BRANCH"
-     git check-ref-format "$feature_ref"
-     test "$feature_ref" != "$TARGET_REF"
-     test "$(git symbolic-ref HEAD)" = "$TARGET_REF"
-     test "$(git -C "$PROJECT" symbolic-ref HEAD)" = "$feature_ref"
-     test "$(git -C "$PROJECT" rev-parse --verify HEAD)" = "$FEATURE_COMMIT"
-     changes=$(git -C "$PROJECT" status --porcelain=v1 --untracked-files=all)
-     test -z "$changes"
-     test "$INTEGRATED_COMMIT" = "$CANDIDATE"
-     git merge-base --is-ancestor "$INTEGRATED_COMMIT" "$TARGET_REF"
-
-     source="$PROJECT/.agent/runs/$RUN"
-     archive="$HOME/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN"
-     python3 -I -B - "$FACTORY" "$PROJECT" "$RUN" "$FEATURE_COMMIT" <<'PY'
-   from pathlib import Path
-   import sys
-
-   factory, project, run_id, commit = sys.argv[1:]
-   sys.path.insert(0, factory)
-   import neumann_factory
-   sys.path.remove(factory)
-   from neumann_factory.run import Run
-
-   progress = Run.read(Path(project).resolve(), run_id).progress
-   if progress.phase != "complete" or progress.candidate["commit"] != commit:
-       sys.exit("The completed run must cover the recorded feature tip")
-   PY
-     missing=$(git rev-list -1 "$INTEGRATED_COMMIT..$FEATURE_COMMIT")
-     if [ -n "$missing" ]; then
-       bundle="$source/artifacts/feature.bundle"
-       if [ ! -e "$bundle" ]; then
-         git bundle create "$bundle" "$feature_ref" "^$INTEGRATED_COMMIT"
-       fi
-       git bundle verify "$bundle"
-       saved=$(git bundle list-heads "$bundle" "$feature_ref")
-       test "$saved" = "$FEATURE_COMMIT $feature_ref"
-     fi
-     mkdir -p "${archive%/*}"
-     if [ ! -e "$archive" ] && [ ! -L "$archive" ]; then
-       cp -Rp "$source" "$archive"
-     fi
-     test -d "$archive" && test ! -L "$archive" || exit 1
-     diff -qr "$source" "$archive"
-     test "$(git -C "$PROJECT" symbolic-ref HEAD)" = "$feature_ref"
-     test "$(git -C "$PROJECT" rev-parse --verify HEAD)" = "$FEATURE_COMMIT"
-     ignored=$(git -C "$PROJECT" ls-files --others --ignored --exclude-standard \
-       -- . ':(exclude).agent/runs/**')
-     test -z "$ignored"
-     git worktree remove "$PROJECT"
-
-     git merge-base --is-ancestor "$INTEGRATED_COMMIT" "$TARGET_REF"
-     busy=$(git for-each-ref --format='%(worktreepath)%(symref)' "$feature_ref")
-     test -z "$busy"
-     git update-ref --no-deref -d "$feature_ref" "$FEATURE_COMMIT"
-   )
-   ```
-
-   A rebased branch can still appear unmerged. The final command deletes the
-   exact local ref only if its tip still matches the verified commit. Check
-   for other worktrees first because `update-ref` does not protect checkouts.
-   Never force removal, sweep other branches or delete a remote branch.
-
-   Stop at the first failure. Keep the branch and any remaining worktree.
-   If only branch deletion failed, report the successful landing, archive
-   path and remaining branch with the reason. Keep logs from each attempt.
-   Remove the detached candidate with plain `git worktree remove` once its
-   evidence is saved and it is no longer needed.
-
-#### README-only landing checks
-
-For a manual edit to Neumann Factory's root `README.md`, follow steps 1–3
-above. In step 2, run this from the clean detached candidate's root with
-the recorded full commit IDs. Keep the output with the landing evidence.
-
-```sh
-python3 "$PRIMARY/tools/check_readme.py" "$EXPECTED_TIP" "$CANDIDATE"
-```
-
-| Exit | Action |
-| --- | --- |
-| 0 | The diff and local link checks passed. Go straight to step 3. Skip the Python suite, OpenSpec and dependency installation. |
-| 3 | The range does not qualify. Run the full configured project checks before step 3. |
-| Other | Stop. Resolve the failure and check the new candidate. |
-
-The tool inspects every incoming commit and the net change from local
-`main`. Only edits to the existing root README qualify. A second file,
-even one changed and then restored, requires full checks. A failed link or
-whitespace check blocks landing. If the tip moves, prepare a new candidate
-and repeat selection and checks.
-
-The link check resolves Markdown links, images and reference definitions
-against tracked paths and checks fragments against Markdown headings.
-It ignores code examples and makes no network requests. This exception
-applies only to landing. Existing runs still need all their configured
-evidence and review.
+Other projects use their own way to land. A safe update checks the exact commit that will
+land, on top of a recorded target tip. It takes a lock that all updaters share, confirms
+that the target is still at that tip and advances it without force. If the target moved,
+rebuild and check again. Before you remove a worktree or branch, confirm that the target
+contains the landing, copy the run records and any original commits that the landed history
+lacks, and compare the copy.
 
 ## Run a bounded change
 
@@ -1294,7 +1069,7 @@ Repeat it from the saved brief. The new review replaces the earlier one:
 python3 "$FACTORY/neumann-factory" --project "$PROJECT" observer review "$RUN"
 ```
 
-A manual landing gets no review.
+A landing of specs or README edits has no run, so it gets no review.
 
 Read the open issues, or one with every run and decision:
 

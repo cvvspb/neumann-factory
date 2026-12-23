@@ -55,7 +55,10 @@ class CheckoutBusy(Refused):
 
 @contextmanager
 def lock_checkout(root):
-    """Serialise selection and run-state writes within one checkout."""
+    """Serialise selection and run-state writes within one checkout.
+
+    A process that inherits the lock keeps it held if this one dies.
+    """
     verify_run_storage(root)
     directory = local(root, ".agent/runs")
     directory.mkdir(parents=True, exist_ok=True)
@@ -68,7 +71,7 @@ def lock_checkout(root):
             raise CheckoutBusy("Another command is running in this checkout.",
                                "Wait for it. Meanwhile, resume shows the last saved state.")
         try:
-            yield
+            yield lock.fileno()
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 

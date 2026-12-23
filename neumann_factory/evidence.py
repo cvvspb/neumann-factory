@@ -122,7 +122,7 @@ class Evidence:
         with hold_lock(lock_path, "The check is already running.") as lock:
             self._checks.append(record)
             save("check-running", identity + ": " + check_id)
-            _run_command(root, run, record, definition, lock)
+            run_command(root, run, record, definition, (lock,))
             _record_result(root, run, record, definition, verify_checkout)
             save("check-finished", identity + ": " + record["outcome"])
         eligible = self._result_problem(record) is None
@@ -276,14 +276,19 @@ def _lock_path(identity):
     return f"checks/{identity}/running.lock"
 
 
-def _run_command(root, run, record, definition, lock):
+def run_command(root, directory, record, definition, locks, env=None):
+    """Run a check's command in the checkout and put its outcome in the record, also if it cannot start or is stopped.
+
+    Its output goes to the record's `output_paths` in the directory. It inherits and signs the `locks`,
+    which stay held if it outlives this process.
+    """
     process = None
     try:
-        outpath, errpath = [local(run, p) for p in record["output_paths"]]
+        outpath, errpath = [local(directory, p) for p in record["output_paths"]]
         with outpath.open("xb") as out, errpath.open("xb") as err:
             process = subprocess.Popen(definition["argv"], cwd=require_check_directory(root, definition),
-                                       stdout=out, stderr=err, start_new_session=True, pass_fds=(lock,),
-                                       preexec_fn=sign_locks((lock,)))
+                                       stdout=out, stderr=err, start_new_session=True, pass_fds=locks, env=env,
+                                       preexec_fn=sign_locks(locks))
             try:
                 code = process.wait(timeout=definition["timeout_seconds"])
                 record.update(outcome="passed" if code == 0 else "failed", exit_status=code)

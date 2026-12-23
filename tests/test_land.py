@@ -1,15 +1,19 @@
 """Preparing, landing and cleaning up a delivery with tools/land.py."""
 import fcntl
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
+import sys
 import unittest
 
 from commands import script_of, write_command
-from factory_case import plant_other_package, plant_stray_modules
+from factory_case import name_factory_folder, plant_other_package, plant_stray_modules
 from landing_case import BRANCH, RETIRED_SPEC, SOURCE, LandingFixture
 from run_records import REVIEW, seal
+from stand_in_agents import StandInAgents
 
 
 class LandingTests(LandingFixture):
@@ -22,14 +26,20 @@ class LandingTests(LandingFixture):
         self.assert_prepared_archive(self.prepare(), "implementation", self.base)
 
     def test_stray_files_beside_the_script_never_replace_a_module(self):
-        factory = self.area / "factory"
-        for folder in ("tools", "neumann_factory"):
-            shutil.copytree(SOURCE / folder, factory / folder)
+        factory = self.copy_factory(self.area)
         plant_stray_modules(factory, factory / "tools")
-        self.script = factory / "tools/land.py"
         self.assertTrue(self.prepare().is_file())
         self.env.update(PYTHONSAFEPATH="1", PYTHONPATH=plant_other_package(self.area))
         self.assertTrue(self.prepare().is_file())
+
+    def test_a_search_path_to_the_script_or_its_factory_loads_nothing_else_from_them(self):
+        factory = self.copy_factory(self.area)
+        for folder in (factory, factory / "tools"):
+            for extra, cwd in name_factory_folder(folder, self.area):
+                with self.subTest(extra=extra, cwd=cwd):
+                    result = subprocess.run([sys.executable, self.script, "cleanup", "missing"], cwd=cwd,
+                                            env={**self.env, **extra}, capture_output=True, text=True, timeout=30)
+                    self.assertIn("Local delivery stopped", result.stderr)
 
     def test_prepare_refuses_to_archive_target_edits_to_the_verified_change(self):
         self.git(self.primary, "merge", "--ff-only", self.feature)
@@ -92,15 +102,35 @@ class LandingTests(LandingFixture):
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
 
     def test_landing_that_changes_the_factory_sources_can_finish(self):
-        script = self.area / "factory/tools/land.py"
-        for name in ("tools", "neumann_factory"):
-            shutil.copytree(SOURCE / name, script.parents[1] / name, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copy(SOURCE / "neumann-factory", script.parents[1])
-        self.script = script
+        # The script runs from the primary checkout, whose files the fast-forward replaces while it runs.
+        factory = self.copy_factory(self.primary)
+        self.base = self.commit(self.primary)
+        self.git(self.project, "rebase", "-q", self.base)
+        sources = [path.relative_to(self.primary) for path in (*factory.glob("neumann_factory/*.py"),
+                                                               *factory.glob("tools/*.py"))]
+        for path in sources:
+            (self.project / path).write_text("raise RuntimeError('newer Factory sources')\n")
+        self.feature = self.commit(self.project)
+        self.make_run("run", "complete", self.feature)
+        self.git(self.primary, "config", "neumannFactory.observerFeedback", "true")
+        agents = StandInAgents(self.area / "agents")
+        agents.answer("usage limit reached", status=1)
+        self.env["PATH"] = str(agents.folder) + os.pathsep + self.env["PATH"]
+        kept = self.write(self.project, "notes.ignored", "keep")
         attempt = self.prepare()
-        for path in (script.parents[1] / "neumann_factory").glob("*.py"):
-            path.write_text("raise RuntimeError('newer Factory sources')\n")
-        self.land(attempt)
+        result = subprocess.run([sys.executable, self.script, "land", attempt, "--candidate",
+                                 self.prepared(attempt)["candidate"]["head"]], cwd=self.area, env=self.env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertIn("newer Factory sources", (self.primary / sources[0]).read_text())
+        self.assertIn("Cleanup incomplete", result.stderr)
+        self.assertIn("No Observer review of run run: The agent ended with exit status 1. usage limit reached", result.stderr)
+        kept.unlink()
+        # A later version of the script finishes the cleanup from the recorded hashes.
+        for path in sources:
+            newer = (SOURCE / path.relative_to("factory")).read_text() + "# A newer version.\n"
+            (self.primary / path).write_text(newer)
+        self.commit(self.primary)
+        self.invoke("cleanup", attempt)
         self.assertFalse(self.project.exists())
 
     def test_a_delivery_can_have_no_openspec_change_or_several(self):
@@ -153,7 +183,7 @@ class LandingTests(LandingFixture):
     def test_prepare_refuses_work_that_main_already_contains(self):
         self.make_run("run", "complete", self.feature, agreement="Fix the export.\n")
         self.git(self.primary, "merge", "--ff-only", self.feature)
-        self.prepare(error="Local main already contains the verified feature")
+        self.prepare(error="Local main already contains this work")
 
     def test_landing_shows_commits_that_the_verifier_did_not_see(self):
         attempt = self.prepare()
@@ -263,11 +293,12 @@ fi
         builder_lock = record.parent.parent / ".builder.lock"
         self.make_run("run", "verifying", self.feature)
         self.prepare(error="must be complete or cancelled")
-        self.assertFalse(builder_lock.exists())
         self.make_run("run", "complete", self.feature)
-        with builder_lock.open("x") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            self.prepare(error=f"Checkout is busy: {builder_lock}")
+        for held, problem in ((builder_lock, "Another Builder is active in this checkout"),
+                              (builder_lock.with_name(".coordinator.lock"), "Another command is running in this checkout")):
+            with held.open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.prepare(error=problem)
         dirty = self.write(self.project, "untracked", "keep")
         self.prepare(error="dirty or has drifted")
         dirty.unlink()
@@ -285,7 +316,7 @@ fi
         self.git(candidate, "commit", "--allow-empty", "-qm", "other candidate")
         self.land(attempt, error="dirty or has changed")
         record.write_text(record.read_text() + "\n")
-        self.land(attempt, error="Run records changed")
+        self.land(attempt, error=f"Run evidence missing or changed: {record}")
         attempt = self.prepare()
         self.lock.mkdir(parents=True)
         self.write(self.lock, "owner", "another Coordinator")
@@ -329,7 +360,7 @@ if [ "$1" = prepared ]; then
 fi
 exit 0
 """)
-        self.invoke("cleanup", self.archived(attempt), error="Git update-ref")
+        self.invoke("cleanup", self.archived(attempt), error="aborted by hook")
         self.assertFalse(self.project.exists())
         self.assertEqual(self.git(self.primary, "rev-parse", BRANCH), self.feature)
         hook.unlink()
@@ -345,6 +376,32 @@ exit 0
         output.write_bytes(original)
         self.invoke("cleanup", self.archived(attempt))
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
+
+
+    def test_cleanup_keeps_work_and_checkouts_added_after_the_landing(self):
+        self.make_run("run", "complete", self.base)
+        self.prepare(error="dirty or has drifted")  # The run covers an earlier commit.
+        self.make_run("run", "complete", self.feature)
+        attempt = self.prepare()
+        ignored = self.write(self.project, "notes.ignored", "keep")
+        landed = self.land(attempt, error="Ignored files prevent removal")
+        ignored.unlink()
+        self.git(self.primary, "worktree", "lock", self.project)
+        self.invoke("cleanup", attempt, error="missing, locked or unsafe")
+        self.git(self.primary, "worktree", "unlock", self.project)
+        second = self.area / "second"
+        self.git(self.primary, "worktree", "add", "-q", "--force", second, BRANCH)
+        self.invoke("cleanup", attempt, error="checked out in multiple worktrees")
+        self.git(self.primary, "worktree", "remove", second)
+        added = self.write(self.project, "added", "new work")
+        self.invoke("cleanup", attempt, error="dirty or has drifted")
+        later = self.commit(self.project)
+        self.invoke("cleanup", attempt, error="dirty or has drifted")
+        self.assertTrue(added.is_file())
+        self.assertEqual(self.git(self.primary, "rev-parse", BRANCH), later)
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
+        self.branch = "main"
+        self.prepare(error="Use a dedicated local feature branch")
 
 
 class DatedLandingTests(LandingFixture):
