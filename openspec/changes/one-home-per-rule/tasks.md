@@ -1,0 +1,4 @@
+- [ ] 1 List every rule of the three files and the roles with its new home in `rules.md`.
+- [ ] 2 Rewrite the Coordinator role, the workflow and the guide to match the list.
+- [ ] 3 Bring the other roles, `AGENTS.md`, `docs/OPENSPEC.md` and the README in line.
+- [ ] 4 Test local links and headings in these files.
