@@ -28,6 +28,9 @@ class Refused(Exception):
         self.remedy = remedy
 
 
+PROBLEMS = (OSError, ValueError, KeyError, TypeError, AttributeError, Refused)  # What reading a damaged file can raise.
+
+
 def require(condition, problem, remedy=None):
     if not condition:
         raise Refused(problem, remedy)
@@ -56,11 +59,16 @@ class Progress:
     """Where a run stands now. Run builds a fresh view for each question."""
     phase: str
     candidate: dict | None
-    integration: int | None         # the number of the pinned integration, or None without a pin
+    last_integration: int           # its number, or 0 before the first
     assignment: dict
     config: dict                    # the project configuration in use
     configuration_changes: tuple    # what integration adopted after the start
     agreement: tuple                # the original assignment, then each amendment
+
+    @property
+    def integration(self):
+        """Return the number of the pinned integration, or None without a pin."""
+        return self.last_integration if self.candidate else None
 
     @property
     def required_check_ids(self):

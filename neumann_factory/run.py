@@ -11,8 +11,8 @@ import uuid
 
 from . import role
 from .agents import RUNTIMES
-from .common import (TERMINAL, Progress, Refused, RunFacts, atomic, digest, encoded, hold_lock, intact, local, now,
-                     read_intact, read_json, require, require_record, slug)
+from .common import (PROBLEMS, TERMINAL, Progress, Refused, RunFacts, atomic, digest, encoded, hold_lock, intact, local,
+                     now, read_intact, read_json, require, require_record, slug)
 from .evidence import Evidence
 from .project import (
     check_directory_problems, describe_configuration_changes, fingerprint_inputs,
@@ -20,7 +20,7 @@ from .project import (
     require_committed_input_changes, running_revision,
     save_snapshot, select_framework_revision, validate_config, verify_run_storage,
 )
-from .session import Sessions
+from .session import Observation, Sessions
 
 PHASES = {"building", "verifying", *TERMINAL}
 REPAIR_ALLOWANCE = 10       # repairs per run, and per approval once they are used
@@ -35,6 +35,8 @@ CONFIGURATION = "configuration-changed"
 UNREPORTED = "unreported-changes"
 FACTORY_VERSION = "factory-version"
 BUILDER_ACTIVE = "Another Builder is active in this checkout."
+# What the status shows of a turn that is not settled.
+UNRESOLVED = ("invocation_id", "role", "requested", "outcome", "exit_status", "capture_problem")
 
 
 @dataclass(frozen=True)
@@ -227,65 +229,41 @@ def lookup_role_settings(args, root, framework):
 
 
 def dispatch_session(project, args):
-    """Run one worker turn."""
+    """Reserve a worker turn, run it and settle its return. Print the outcome and return the exit code.
+
+    The worker locks are held from the first step to the last. The checkout lock is free while the worker runs.
+    """
     choices = {field: getattr(args, field) for field in role.ROLE_FIELDS if getattr(args, field) is not None}
     brief = _read_assignment(args.brief_path) if args.brief_path is not None else None
-    with ExitStack() as leases:
+    with ExitStack() as held:
         with lock_checkout(project):
-            instance = Run.open(project)
-            run = instance.directory
-            worker, selection, checkout, inputs = instance.prepare_dispatch(args.role, choices)
-            problems = inputs.drift
-            assignment = _read_saved_assignment(run, instance.progress.assignment)
-            instructions = role.read_instructions(run, instance.inputs, worker)
-            worker_fds = leases.enter_context(lock_builder(project)) if worker == "builder" else ()
-            dispatch = instance.reserve(worker, checkout, problems, requested=selection, fresh=args.role is not None)
-            worker_fds += (leases.enter_context(dispatch.lease()),)
-            instance._save(f"{worker}-dispatch", " ".join([f"Reserved {worker} invocation {dispatch.id}.", *problems]))
-        directory = dispatch.directory
-
-        def observe(current):
-            observed = read_candidate(project)
-            checked = current.read_worker_inputs(worker, observed)      # names any problem it refuses
-            return observed == checkout and checked.fingerprint == inputs.fingerprint
-
-        @contextmanager
-        def startup():
-            with lock_checkout(project):
-                current = Run.open(project)
-                current.sessions.require_current_coordinator()
-                require(current.directory == run, "Active run changed before worker startup.")
-                require(observe(current), "Checkout or accepted inputs changed before worker startup.")
-                current.require_current_invocation(dispatch.id, checkout)
-                report = directory / "report.json"
-                require(not report.exists() and not report.is_symlink(),
-                        "The assigned report path already exists before worker startup.")
-                yield
-
-        def revalidate_return():
-            require(observe(instance), "Checkout or review inputs changed while the worker was running.")
-
-        record = dispatch.launch(instructions, assignment, brief, startup=startup,
-                                 revalidate_return=revalidate_return, worker_fds=worker_fds)
-        summary = {"capture_directory": str(directory), "known_problems": problems, "recorded": True, **record}
+            run = Run.open(project)
+            turn, locks, problems = run.reserve(args.role, choices, brief, held)
+        record = turn.run(locks)
+        summary = {"capture_directory": str(turn.directory), "known_problems": problems, "recorded": True, **record}
         try:
             with lock_checkout(project):
                 current = Run.open(project)
-                require(current.directory == run, "The originating run is no longer active.")
-                summary.update(current.settle(dispatch.id))
+                require(current.directory == run.directory, "The originating run is no longer active.")
+                summary.update(current.settle(turn.id))
                 summary["run"] = current.refresh_handoff()
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
             summary.update(return_problem=str(error), recorded=False)
-        print(json.dumps(summary, indent=2))
-        if summary.get("return_problem"):
-            print(f"{worker} {RUNTIMES[selection['runtime']]} with model {selection['model']} and effort {selection['effort']}: "
-                  f"{summary['return_problem']} See {directory}.", file=sys.stderr)
-        if record.get("interrupted"):
-            return 130
-        status = record["exit_status"]
-        if status is None or summary.get("return_problem"):
-            return status if type(status) is int and status > 0 else 2
-        return status if status >= 0 else 128 - status
+    return _report_turn(summary)
+
+
+def _report_turn(summary):
+    """Print what a dispatch did. Return its exit code, which follows the worker's own if that shows a failure."""
+    print(json.dumps(summary, indent=2))
+    problem, status, requested = summary.get("return_problem"), summary["exit_status"], summary["requested"]
+    if problem:
+        print(f"{summary['worker_role']} {RUNTIMES[requested['runtime']]} with model {requested['model']} and effort "
+              f"{requested['effort']}: {problem} See {summary['capture_directory']}.", file=sys.stderr)
+    if summary.get("interrupted"):
+        return 130
+    if status is None or problem:
+        return status if type(status) is int and status > 0 else 2
+    return status if status >= 0 else 128 - status
 
 
 def _read_assignment(source):
@@ -391,8 +369,7 @@ class Run:
     def progress(self):
         state = self._state
         return Progress(phase=state["phase"], candidate=state["candidate"],
-                        integration=state["integration"]["number"] if state["candidate"] else None,
-                        assignment=dict(state["assignments"][-1]),
+                        last_integration=state["integration"]["number"], assignment=dict(state["assignments"][-1]),
                         config=state["config"], configuration_changes=tuple(self._reported(CONFIGURATION)),
                         agreement=_agreement(state))
 
@@ -465,63 +442,58 @@ class Run:
         self._running_revision()
         self._interrupt_stopped_checks()
         for item in self.sessions.summary().unsettled:
-            if item["outcome"] == "finished":
+            if item["outcome"] != "running":
                 self.settle(item["invocation_id"], recovery=True)
-            elif item["outcome"] == "stopped":
-                self.sessions.settle_lost(item["invocation_id"])
-                self._save("dispatch-lost", f"The {item['role']} of invocation {item['invocation_id']} stopped "
-                                            "without a usable result.")
 
     def _interrupt_stopped_checks(self):
         stopped = self.evidence.interrupt_stopped()
         if stopped:
             self._save("checks-interrupted", "Recorded interrupted checks: " + ", ".join(stopped) + ".")
 
-    def prepare_dispatch(self, requested_role, choices):
-        """Select the worker and its settings and observe the checkout and the inputs it will use."""
-        worker, selection = role.select_worker(self.progress.phase, self.facts.role_settings, requested_role, choices)
+    def reserve(self, requested_role, choices, brief, held):
+        """Save that a worker starts, with its opening in the turn's folder. From then on, no earlier review counts.
+
+        Return the turn, the worker locks and the known problems. `held` keeps the locks. Only a Builder
+        can work in a drifted checkout.
+        """
+        worker, requested = role.select_worker(self.progress.phase, self.facts.role_settings, requested_role, choices)
         self._begin()
-        progress = self.progress
         checkout = read_candidate(self.root)
-        inputs = self.read_worker_inputs(worker, checkout)
-        if worker == "verifier":
-            require(progress.phase == "verifying" and progress.candidate is not None,
-                    "Integrate the candidate before dispatching a delivery Verifier.")
-        return worker, selection, checkout, inputs
-
-    def read_worker_inputs(self, worker, checkout):
-        """Read a worker's inputs. Only a Builder can work in a drifted checkout."""
-        return self._read_protected_inputs(checkout) if worker == "builder" else self._read_checked_inputs(checkout)
-
-    def reserve(self, worker, checkout, problems, *, requested, fresh):
-        """Reserve the worker's slot. From then on, no earlier review counts."""
-        return self.sessions.begin_dispatch(worker, self.progress, self.captured, checkout,
-                                            integration=self._state["integration"]["number"], requested=requested,
-                                            fresh=fresh, problems=problems)
-
-    def require_current_invocation(self, invocation_id, checkout):
-        self.sessions.require_current(invocation_id, self.progress, self.captured, checkout)
+        inputs = self._read_protected_inputs(checkout) if worker == "builder" else self._read_checked_inputs(checkout)
+        require(worker == "builder" or self._state["phase"] == "verifying",
+                "Integrate the candidate before dispatching a delivery Verifier.")
+        instructions = role.read_instructions(self.directory, self.inputs, worker)
+        locks = held.enter_context(lock_builder(self.root)) if worker == "builder" else ()
+        turn = self.sessions.reserve(worker, Observation(self.progress, self.captured, checkout, tuple(inputs.drift)),
+                                     requested, instructions, brief, fresh=requested_role is not None)
+        locks += (held.enter_context(turn.hold()),)
+        self._save(f"{worker}-dispatch", " ".join([f"Reserved {worker} invocation {turn.id}.", *inputs.drift]))
+        return turn, locks, inputs.drift
 
     def settle(self, invocation_id, *, recovery=False):
-        """Settle a finished invocation once without changing a newer decision."""
+        """Settle a turn that ended, once. A later command does it with `recovery` if the launcher could not."""
         self._running_revision()
-        invocation = next((item for item in self.sessions.summary().invocations
-                           if item["invocation_id"] == invocation_id), None)
-        require(invocation, f"Invocation {invocation_id} does not belong to the active run.")
-        if invocation["settled"]:
-            return {"run_id": self.facts.run_id, **self.sessions.status(invocation_id)}
+        worker = next((item["role"] for item in self.sessions.summary().unsettled
+                       if item["invocation_id"] == invocation_id), None)
+        settled = self.sessions.settle(invocation_id, self._observe_return(worker), recovery=recovery)
+        if worker and settled["outcome"] == "lost":
+            self._save("dispatch-lost", f"The {worker} of invocation {invocation_id} stopped without a usable result.")
+        elif worker:
+            self._save("dispatch-recovered" if recovery else "dispatch-return",
+                       f"Settled {worker} invocation {invocation_id} as {settled['outcome']}."
+                       + (f" {settled['return_problem']}" if "return_problem" in settled else ""))
+        return {"run_id": self.facts.run_id, **settled}
 
-        def revalidate():
+    def _observe_return(self, worker):
+        """Look at the checkout and a review's inputs again. Name a problem with them instead of refusing."""
+        checkout, problems = None, ()
+        try:
             checkout = read_candidate(self.root)
-            self.require_current_invocation(invocation_id, checkout)
-            if invocation["role"] != "builder":
+            if worker == "verifier":
                 self._read_checked_inputs(checkout)
-
-        problem = self.sessions.settle(invocation_id, revalidate, recovery=recovery)
-        self._save("dispatch-recovered" if recovery else "dispatch-return",
-                   f"Settled {invocation['role']} invocation {invocation_id} as "
-                   + (f"failed. {problem}" if problem else "registered."))
-        return {"run_id": self.facts.run_id, **self.sessions.status(invocation_id)}
+        except PROBLEMS as error:
+            problems = (str(error) or repr(error),)
+        return Observation(self.progress, self.captured, checkout, problems)
 
     def integrate(self):
         """Persist the clean pin, then capture outstanding checks under the checkout lock."""
@@ -648,9 +620,8 @@ class Run:
 
     def takeover(self):
         """Record the new Coordinator without transferring or repeating work."""
-        self.sessions.refuse_workers()
-        self._running_revision()
         self.sessions.take_over(self.progress)
+        self._running_revision()
         return self._save("takeover", "Recorded explicit Coordinator takeover.")
 
     def _advance_assignment(self, brief):
@@ -705,14 +676,14 @@ class Run:
 
     def _answer(self, status, *notes):
         """Add what depends on who asks and when, which stays out of the shared handoff."""
-        problem = None if status["phase"] in TERMINAL else self.sessions.coordinator_problem()
+        problem = None if status["phase"] in TERMINAL else self.sessions.summary().coordinator_problem
         return {**status, "constraints": [*status["constraints"], *([problem] if problem else []), *notes]}
 
     def _status(self, candidate, problems):
         """Use the same observations in the handoff and the command response."""
         run, state, captured = self.directory, self._state, self.captured
         return {"run_id": state["run_id"], "phase": state["phase"], "original_assignment": state["assignments"][0]["path"],
-                "unresolved_invocations": [self.sessions.status(item["invocation_id"])
+                "unresolved_invocations": [{key: item[key] for key in UNRESOLVED if key in item}
                                            for item in self.sessions.summary().unsettled],
                 "starting_commit": state["starting_commit"], "checkout": candidate,
                 "candidate": state["candidate"], "mismatches": problems,

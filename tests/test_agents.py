@@ -1,5 +1,4 @@
 """The agents module, exercised through its interface with stand-in CLIs on PATH."""
-from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
@@ -78,23 +77,12 @@ class TurnTests(AgentCase):
                 self.assertEqual((env["ADDED"], env["TRACE_TO_LANGSMITH"]), ("on", upload))
 
     def test_a_turn_that_cannot_start_says_so(self):
-        started = []
-
-        @contextmanager
-        def refuse():
-            started.append(True)
-            raise agents.Refused("The checkout changed.")
-            yield
-
-        with self.assertRaisesRegex(agents.NotStarted, "The checkout changed"):
-            agents.Turn(CODEX, self.project).run(b"", starting=refuse)
         for account in (None, [], {"loggedIn": False}, SIGNED_IN | {"authMethod": "api_key"},
                         SIGNED_IN | {"apiProvider": "bedrock"}):
             with self.subTest(account=account):
                 self.cli.sign_in(account)
                 with self.assertRaisesRegex(agents.NotStarted, "not signed in to a Claude subscription"):
-                    agents.Turn(CLAUDE, self.project).run(b"", starting=refuse)
-        self.assertEqual(len(started), 1)
+                    agents.Turn(CLAUDE, self.project).run(b"")
         with patch.dict(os.environ, PATH=str(self.root)):
             for selection in (CODEX, CLAUDE):
                 with self.subTest(missing=selection["runtime"]), self.assertRaises(agents.NotStarted):

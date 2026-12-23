@@ -147,7 +147,7 @@ class DispatchTests(FactoryCase):
         self.fixture_executable("codex")
         self.dispatch(env=self.worker_env(FACTORY_HOLD_LOCK="1"), expected=2)
         self.release_checkout_lock()
-        with patch("neumann_factory.session.read_turn", side_effect=AssertionError("Interpreted again.")):
+        with patch("neumann_factory.capture.read_turn", side_effect=AssertionError("Interpreted again.")):
             self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "finished")
             self.assertEqual(self.call("integrate")["unresolved_invocations"], [])
         self.assertEqual(len(registered_reports(self.state())), 1)
@@ -162,7 +162,7 @@ class DispatchTests(FactoryCase):
                 late.write('{"type": "turn.failed"}\n')
             return read_turn(*args)
 
-        with patch("neumann_factory.session.read_turn", read_then_grow):
+        with patch("neumann_factory.capture.read_turn", read_then_grow):
             result = json.loads(self.dispatch(env=self.worker_env(), expected=2).stdout)
         self.assertIn("no trustworthy outcome. Capture output altered", result["return_problem"])
         self.assertEqual(self.call("resume")["unresolved_invocations"][0]["outcome"], "stopped")
@@ -191,11 +191,11 @@ class DispatchTests(FactoryCase):
                       if None in changes.values() else [])]
 
         def refuse():
-            sessions = Run.read(self.root.resolve(), self.run_id).sessions
-            self.assertEqual(sessions.status(invocation)["outcome"], "stopped")
+            run = Run.read(self.root.resolve(), self.run_id)
+            self.assertEqual(run.sessions.summary().latest("builder")["outcome"], "stopped")
             with self.assertRaisesRegex(Refused, "has no trustworthy outcome"):
-                sessions.settle(invocation, lambda: None)
-            self.assertIsInstance(sessions.read_capture(invocation)["observed"], dict)
+                run.settle(invocation)
+            self.assertIsInstance(run.sessions.read_capture(invocation)["observed"], dict)
 
         for changes in (*damages, {"duration_ms": -1}, {"exit_status": 3}, {"capture_outputs": None}):
             for damaged in damage(changes):
@@ -380,31 +380,60 @@ class DispatchTests(FactoryCase):
         self.assertFalse(list(self.directory.glob("artifacts/*-*/invocation.json")))
 
     def test_dispatch_return_stays_on_original_run_after_replacement(self):
-        self.start()
-        old = self.directory
+        """Replace the run before the worker starts, during the sign-in check, and while it runs."""
         cancel = (sys.executable, str(self.framework / "neumann-factory"), "cancel")
         start = (sys.executable, str(self.framework / "neumann-factory"), *self.start_args())
-        self.fixture_executable("claude", before=f"""
-            import os
-            import subprocess
-            import sys
-            if sys.argv[1] == '-p':
-                os.environ["NEUMANN_FACTORY_WORKER_RUN"] = ""  # The Coordinator runs these commands.
-                subprocess.run({cancel!r}, check=True, capture_output=True)
-                subprocess.run({start!r}, check=True, capture_output=True)
-            """)
-        result = json.loads(self.dispatch(env=self.worker_env(), expected=2).stdout)
-        self.assertIn("no longer active", result["return_problem"])
-        original = read_run(old)
-        self.assertEqual(original["phase"], "cancelled")
-        self.assertEqual(registered_reports(original), [])
-        self.assertEqual(original["invocations"][-1]["id"], result["dispatch_id"])
-        self.assertNotIn("settlement", original["invocations"][-1])
-        self.assertTrue((Path(result["capture_directory"]) / "report.json").is_file())
-        active = self.call("resume")
-        replacement = read_run(self.runs / active["run_id"])
-        self.assertEqual(replacement["invocations"], [])
-        self.assertEqual(len(replacement["coordinators"]), 1)
+        for moment in ("auth", "-p"):
+            with self.subTest(moment=moment):
+                self.start()
+                old = self.directory
+                self.fixture_executable("claude", before=f"""
+                    import os
+                    import subprocess
+                    import sys
+                    if sys.argv[1] == {moment!r}:
+                        os.environ["NEUMANN_FACTORY_WORKER_RUN"] = ""  # The Coordinator runs these commands.
+                        subprocess.run({cancel!r}, check=True, capture_output=True)
+                        subprocess.run({start!r}, check=True, capture_output=True)
+                    """)
+                result = json.loads(self.dispatch(env=self.worker_env(), expected=2).stdout)
+                self.assertIn("no longer active", result["return_problem"])
+                original = read_run(old)
+                self.assertEqual(original["phase"], "cancelled")
+                self.assertEqual(registered_reports(original), [])
+                self.assertEqual(original["invocations"][-1]["id"], result["dispatch_id"])
+                self.assertNotIn("settlement", original["invocations"][-1])
+                self.assertTrue((Path(result["capture_directory"]) / "report.json").is_file())
+                active = self.call("resume")
+                replacement = read_run(self.runs / active["run_id"])
+                self.assertEqual(replacement["invocations"], [])
+                self.assertEqual(len(replacement["coordinators"]), 1)
+                self.call("cancel")
+
+    def test_a_turn_without_a_saved_opening_or_reservation_starts_nothing_and_disturbs_nothing(self):
+        self.create_run()
+        self.fixture_executable("codex", before=f"from pathlib import Path; Path({str(self.area / 'called')!r}).touch()")
+        before = (self.directory / "run.json").read_bytes()
+        save = Run._save
+
+        def stop_before_saving(run, event, reason):
+            if event == "builder-dispatch":
+                raise OSError("Fixture disk is full.")
+            return save(run, event, reason)
+
+        for broken in (patch("neumann_factory.capture.atomic", side_effect=OSError("Fixture disk is full.")),
+                       patch.object(Run, "_save", stop_before_saving)):
+            with self.subTest(broken=broken.attribute), broken:
+                self.assertIn("Fixture disk is full", self.dispatch(env=self.worker_env(), expected=2).stderr)
+            self.assertEqual((self.directory / "run.json").read_bytes(), before)
+        self.assertFalse((self.area / "called").exists())
+        self.assertEqual(len(list(self.directory.glob("artifacts/*"))), 2)
+        self.assertEqual(self.call("resume")["unresolved_invocations"], [])
+        self.assertFalse(json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)["resumed"])
+        self.call("integrate")
+        self.report()
+        self.assertEqual(self.call("complete")["phase"], "complete")
+        self.assertEqual(len(self.state()["invocations"]), 2)
 
     def test_dispatch_requires_intact_agreement_snapshots_and_allows_recovery(self):
         self.create_run()

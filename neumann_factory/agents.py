@@ -3,7 +3,6 @@
 Every detail specific to one CLI lives here: arguments, sign-in, environment,
 output formats and the identity of the chat that runs a command.
 """
-from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -78,19 +77,17 @@ class Turn:
             # Keep a LangSmith plugin that is installed for other work from uploading this turn.
             self.env["TRACE_TO_LANGSMITH"] = "false"
 
-    def run(self, prompt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, *, starting=nullcontext, pass_fds=()):
+    def run(self, prompt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, *, pass_fds=()):
         """Send the prompt, wait for the turn and return its exit status.
 
-        `starting` is held only while the process starts. Raises NotStarted if the
-        process did not start. An OSError means that it started and the exchange
-        with it broke.
+        Raises NotStarted if the process did not start. An OSError means that it
+        started and the exchange with it broke.
         """
         try:
             env = _subscription_environment(self._cwd, self.env, time.monotonic() + 15) if self._claude else self.env
-            with starting():
-                process = subprocess.Popen(self._command(), cwd=self._cwd, env=env, stdin=subprocess.PIPE,
-                                           stdout=stdout, stderr=stderr, pass_fds=pass_fds,
-                                           preexec_fn=sign_locks(pass_fds))
+            process = subprocess.Popen(self._command(), cwd=self._cwd, env=env, stdin=subprocess.PIPE,
+                                       stdout=stdout, stderr=stderr, pass_fds=pass_fds,
+                                       preexec_fn=sign_locks(pass_fds))
         except (OSError, ValueError, Refused, subprocess.SubprocessError) as error:
             raise NotStarted(str(error), getattr(error, "remedy", None)) from error
         with process:

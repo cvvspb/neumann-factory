@@ -17,7 +17,8 @@ VERSION_POLICY_KEY = "neumannFactory.versionPolicy"
 CHECK_DIRECTORY_PROBLEM = "Unavailable check working directory for "
 PACKAGE_SOURCES = tuple(
     f"neumann_factory/{module}.py"
-    for module in ("__init__", "common", "project", "role", "run", "session", "evidence", "tracing", "agents", "observer")
+    for module in ("__init__", "common", "project", "role", "run", "session", "capture", "evidence", "tracing", "agents",
+                   "observer")
 )
 HELPER_SOURCES = ("neumann-factory", *PACKAGE_SOURCES)
 REGULAR_FILE = (b"100644 blob ", b"100755 blob ")  # How a Git tree lists one. A symlink is a blob too.

@@ -6,12 +6,11 @@ import re
 import subprocess
 import uuid
 
-from .common import (Refused, digest, hold_lock, intact, is_held, local, now, read_intact, read_signer, require,
-                     require_record, sign_locks, stop_group)
+from .common import (PROBLEMS, Refused, digest, hold_lock, intact, is_held, local, now, read_intact, read_signer,
+                     require, require_record, sign_locks, stop_group)
 from .project import effective_check, read_candidate, require_check_directory
 
 OUTPUT_NAMES = ("stdout", "stderr")
-PROBLEMS = (OSError, ValueError, KeyError, TypeError, AttributeError, Refused)
 
 
 @dataclass(frozen=True)

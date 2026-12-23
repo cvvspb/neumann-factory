@@ -39,34 +39,54 @@ class ReviewTests(FactoryCase):
         self.assertIn("Pinned candidate HEAD or working-tree contents changed.", refused.stderr)
         self.assertEqual(self.state(), pinned)
 
-    def test_review_dispatch_revalidates_after_subscription_preflight(self):
+    def test_a_review_does_not_count_if_the_checkout_or_its_inputs_changed_since_the_reservation(self):
+        """Change them before the worker starts, during the sign-in check, and while it runs."""
         self.start()
-        original = (self.root / "code.py").read_bytes()
-        for action, message in (
-            ("Path('code.py').write_text('changed during preflight')", "Pinned candidate"),
-            ("subprocess.run(['git', 'commit', '--allow-empty', '-qm', 'moved'], check=True)", "Pinned candidate"),
+        candidate, guide = git(self.root, "rev-parse", "HEAD"), self.root / "requirements.md"
+        output = self.directory / self.state()["checks"][0]["outputs"][0]["path"]
+        captured = output.read_bytes()
+        edit, move = "Path('code.py').write_text('changed')", "subprocess.run(['git', 'commit', '--allow-empty', '-qm', 'x'])"
+        for moment, settled_by, action, problem in (
+            ("auth", "launcher", edit, "Pinned candidate"), ("auth", "launcher", move, "Pinned candidate"),
+            ("-p", "launcher", edit, "Pinned candidate"), ("-p", "launcher", move, "Pinned candidate"),
+            ("-p", "launcher", f"Path({str(guide)!r}).unlink()", "Pinned candidate"),
+            ("-p", "launcher", f"Path({str(output)!r}).write_text('changed')", "Check output altered"),
+            ("auth", "dispatch", edit, "Pinned candidate"), ("-p", "dispatch", move, "Pinned candidate"),
         ):
-            with self.subTest(action=action):
+            with self.subTest(moment=moment, settled_by=settled_by, action=action):
                 self.fixture_executable("claude", before=f"""
                     from pathlib import Path
                     import subprocess
                     import sys
-                    if sys.argv[1:3] == ['auth', 'status']:
+                    if sys.argv[1] == {moment!r}:
                         {action}
                     """)
                 before = self.state()
-                self.assertIn(message, self.dispatch(env=self.worker_env(), expected=2).stderr)
+                late = {"FACTORY_HOLD_LOCK": "1"} if settled_by == "dispatch" else {}
+                returned = json.loads(self.dispatch(env=self.worker_env(**late), expected=2).stdout)
+                self.assertEqual((returned["recorded"], returned["exit_status"]), (not late, 0))
+                if late:
+                    self.release_checkout_lock()
+                    # The checkout is still changed, so this command settles the return and then refuses a review.
+                    self.assertIn(problem, self.dispatch(env=self.worker_env(), expected=2).stderr)
                 after = self.state()
                 self.assertEqual(after["checks"], before["checks"])
-                self.assertEqual(registered_reports(after), [])
-                settlement = after["invocations"][-1]["settlement"]
-                self.assertEqual(settlement["outcome"], "failed")
-                self.assertIn(message, settlement["return_problem"])
-                invocation = json.loads((self.directory / settlement["capture"]["path"]).read_bytes())
-                self.assertIsNone(invocation["exit_status"])
-                self.assertIn(message, invocation["launch_error"])
-                self.assertIsNotNone(invocation["finished_at"])
-                (self.root / "code.py").write_bytes(original)
+                self.assertEqual(registered_reports(after), registered_reports(before))
+                invocation = after["invocations"][-1]
+                self.assertEqual((invocation["id"], invocation["recovered"]), (returned["dispatch_id"], bool(late)))
+                self.assertEqual(invocation["settlement"]["outcome"], "failed")
+                self.assertIn(problem, invocation["settlement"]["return_problem"])
+                self.assertEqual(invocation["settlement"]["report"], returned["report"])
+                capture = Path(returned["capture_directory"])
+                self.assertTrue((capture / "report.json").is_file() and (capture / "stdout.jsonl").stat().st_size)
+                output.write_bytes(captured)
+                git(self.root, "reset", "-q", "--hard", candidate)
+                self.assertIsNone(self.counting_review())
+                self.fixture_executable("claude")
+                fresh = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+                self.assertFalse(fresh["resumed"])      # The earlier conversation saw another checkout.
+                self.assertEqual(self.counting_review(), fresh["report_id"])
+                self.assertTrue(json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)["resumed"])
 
     def test_review_diff_includes_work_committed_before_the_run(self):
         base = git(self.root, "rev-parse", "HEAD")
@@ -84,27 +104,6 @@ class ReviewTests(FactoryCase):
         self.assertIn(f"Committed changes from {base} to pinned candidate {head}", diff)
         self.assertIn("+print('before the run')", diff)
         self.assertIn("+print('during the run')", diff)
-
-    def test_review_dispatch_preserves_drift_detected_on_worker_return(self):
-        self.start()
-        self.fixture_executable("claude", before="""
-            from pathlib import Path
-            import sys
-            if sys.argv[1] == '-p':
-                Path('code.py').write_text('dirty on return')
-            """)
-        source = self.root / "code.py"
-        original = source.read_bytes()
-        refused = self.dispatch(env=self.worker_env(), expected=2)
-        source.write_bytes(original)
-        result = json.loads(refused.stdout)
-        self.assertIn("Pinned candidate", result["review_problem"])
-        self.assertEqual(result["exit_status"], 0)
-        capture = Path(result["capture_directory"])
-        outcome = json.loads((capture / "events.jsonl").read_text().splitlines()[-1])
-        self.assertIn("Pinned candidate", outcome["review_problem"])
-        self.assertIn("Pinned candidate", result["return_problem"])
-        self.assertIsNone(self.counting_review())
 
     def test_claude_verifier_continues_after_repair_and_revised_assignment(self):
         self.start()
