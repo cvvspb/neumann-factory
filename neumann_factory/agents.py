@@ -3,6 +3,7 @@
 Every detail specific to one CLI lives here: arguments, sign-in, environment,
 output formats and the identity of the chat that runs a command.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -65,31 +66,40 @@ class Turn:
     """One background turn in a new session, or in the session named by `resume`.
 
     `session_id` is known before the launch except for a new Codex session.
-    The caller can add to `env` before the run.
+    The caller can add to `env`, then signs in and runs the turn.
     """
 
     def __init__(self, selection, cwd, resume=None):
         self._selection, self._cwd, self._resume = selection, cwd, resume
         self._claude = selection["runtime"] == "claude-code"
+        self._signed_in = False
         self.session_id = resume or (str(uuid.uuid4()) if self._claude else None)
         self.env = _agent_environment(selection)
         if self._claude:
             # Keep a LangSmith plugin that is installed for other work from uploading this turn.
             self.env["TRACE_TO_LANGSMITH"] = "false"
 
+    def sign_in(self):
+        """Make sure that a Claude Code turn uses a subscription. This can take seconds, so it is a step of its own.
+
+        Raises NotStarted if there is no such sign-in.
+        """
+        with _before_start():
+            if self._claude:
+                self.env = _subscription_environment(self._cwd, self.env, time.monotonic() + 15)
+        self._signed_in = True
+
     def run(self, prompt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, *, pass_fds=()):
-        """Send the prompt, wait for the turn and return its exit status.
+        """Start the process at once, send the prompt, wait for the turn and return its exit status.
 
         Raises NotStarted if the process did not start. An OSError means that it
         started and the exchange with it broke.
         """
-        try:
-            env = _subscription_environment(self._cwd, self.env, time.monotonic() + 15) if self._claude else self.env
-            process = subprocess.Popen(self._command(), cwd=self._cwd, env=env, stdin=subprocess.PIPE,
+        with _before_start():
+            require(self._signed_in, "The turn was not signed in.")
+            process = subprocess.Popen(self._command(), cwd=self._cwd, env=self.env, stdin=subprocess.PIPE,
                                        stdout=stdout, stderr=stderr, pass_fds=pass_fds,
                                        preexec_fn=sign_locks(pass_fds))
-        except (OSError, ValueError, Refused, subprocess.SubprocessError) as error:
-            raise NotStarted(str(error), getattr(error, "remedy", None)) from error
         with process:
             try:
                 process.communicate(prompt)
@@ -106,6 +116,15 @@ class Turn:
             return ["claude", "-p", "--verbose", "--output-format", "stream-json", *session,
                     "--permission-prompts", "none", *settings]
         return ["codex", "exec", *(["resume", self._resume] if self._resume else []), "--json", *settings, "-"]
+
+
+@contextmanager
+def _before_start():
+    """Raise any problem as NotStarted."""
+    try:
+        yield
+    except (OSError, ValueError, Refused, subprocess.SubprocessError) as error:
+        raise NotStarted(str(error), getattr(error, "remedy", None)) from error
 
 
 def read_turn(selection, session_id, exit_status, stdout):

@@ -115,7 +115,7 @@ class Sessions:
         if role == "verifier":
             commit = present.progress.candidate["commit"]
             review_diff = _review_diff(project, review_base(project, self._facts.starting_commit, commit), commit)
-        turn.write_opening(opening, review_diff)
+        invocation["opening"] = turn.write_opening(opening, review_diff)
         self._invocations.append(invocation)
         return turn
 
@@ -138,19 +138,22 @@ class Sessions:
                 "outcome": "lost",
                 "return_problem": "The worker stopped without a usable result. Its edits can remain in the checkout."}
             return self._status(invocation)
+        differences = [*present.problems]
+        if self._context(role, present) != invocation["context"]:
+            differences.append("Invocation is stale for the current assignment or verification context.")
+        if changed := turn.find_opening_problem(record):
+            differences.append(changed)
         try:
-            for found in (find_turn_problem(record), *present.problems):
+            for found in (find_turn_problem(record), *differences):
                 require(not found, found)
-            require(self._context(role, present) == invocation["context"],
-                    "Invocation is stale for the current assignment or verification context.")
             self._require_own_session(role, record["session_id"])
             turn.require_report(record)
         except PROBLEMS as error:
             problem = str(error) or repr(error)
-        # A Verifier that saw another checkout or other inputs does not continue its conversation.
-        drifted = role == "verifier" and bool(present.problems or present.checkout != invocation["context"]["checkout"])
+        # A Verifier whose return differs from its reservation does not continue its conversation.
+        stale = role == "verifier" and bool(differences)
         invocation.update(
-            observed=record["observed"], mismatches=record["mismatches"], recovered=recovery, drifted=drifted,
+            observed=record["observed"], mismatches=record["mismatches"], recovered=recovery, stale=stale,
             settlement={"outcome": "failed" if problem else "registered", "capture": artifact,
                         "report": record.get("report"), "exit_status": record["exit_status"],
                         "session_id": record["session_id"], **({"return_problem": problem} if problem else {})})
@@ -253,7 +256,7 @@ class Sessions:
         """Return the session of an intact, successful latest turn that can continue with the same settings."""
         latest = next((item for item in reversed(self._invocations) if item["role"] == role), None)
         if (latest and latest["settlement"]["outcome"] != "lost" and latest["requested"] == requested
-                and not latest.get("drifted")):
+                and not latest.get("stale")):
             try:
                 record, artifact = Capture(self._directory, latest).read_outcome()
             except PROBLEMS:

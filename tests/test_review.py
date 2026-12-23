@@ -1,11 +1,14 @@
 """Verifier dispatch, conversation reuse and report acceptance."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import sys
 from unittest.mock import patch
 
 from commands import write_command
 from factory_case import commit, FactoryCase, git, registered_reports
+from neumann_factory.run import Run
 
 
 class ReviewTests(FactoryCase):
@@ -87,6 +90,76 @@ class ReviewTests(FactoryCase):
                 self.assertFalse(fresh["resumed"])      # The earlier conversation saw another checkout.
                 self.assertEqual(self.counting_review(), fresh["report_id"])
                 self.assertTrue(json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)["resumed"])
+
+    def review_while(self, action, *, moment, late, **env):
+        """Dispatch a review that does not count. Return its settled invocation and what the launcher printed.
+
+        `action` can use the turn's `folder`. It runs when the sign-in check ("auth") or the worker ("-p") ends.
+        If `late`, the launcher cannot settle the return and the next command does.
+        """
+        self.fixture_executable("claude", before=f"""
+            import atexit
+            import os
+            from pathlib import Path
+            import subprocess
+            import sys
+            folder, = (record.parent for record in Path({str(self.directory)!r}).glob("artifacts/*/invocation.json")
+                       if '"finished_at": null' in record.read_text())
+            if sys.argv[1] == {moment!r}:
+                atexit.register(lambda: {action})
+            """)
+        with patch.object(Run, "settle", side_effect=OSError("Fixture launcher stopped.")) if late else nullcontext():
+            returned = json.loads(self.dispatch(env=self.worker_env(**env), expected=2).stdout)
+        self.assertEqual(returned["recorded"], not late)
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+        invocation = self.state()["invocations"][-1]
+        self.assertEqual((invocation["id"], invocation["recovered"]), (returned["dispatch_id"], late))
+        self.assertEqual(invocation["settlement"]["outcome"], "failed")
+        return invocation, returned
+
+    def assert_the_next_review_is_fresh_and_counts(self):
+        self.fixture_executable("claude")
+        fresh = json.loads(self.dispatch(env=self.worker_env(), expected=0).stdout)
+        self.assertFalse(fresh["resumed"])
+        self.assertEqual(self.counting_review(), fresh["report_id"])
+
+    def test_a_report_that_appears_during_the_sign_in_check_does_not_count(self):
+        self.start()
+        write = """(folder / "report.json").write_text('{"verdict": "pass", "omissions": []}')"""
+        for late in (False, True):
+            with self.subTest(late=late):
+                invocation, returned = self.review_while(write, moment="auth", late=late, FACTORY_FIXTURE_MISSING="1")
+                self.assertIsNone(returned["exit_status"])      # The worker did not start.
+                self.assertIn("report path already exists", invocation["settlement"]["return_problem"])
+                self.assert_the_next_review_is_fresh_and_counts()
+
+    def test_a_review_counts_only_with_the_opening_that_was_reserved(self):
+        for name in ("prompt.md", "review.diff"):
+            for moment, status in (("auth", None), ("-p", 0)):
+                for late in (False, True):
+                    with self.subTest(name=name, moment=moment, late=late):
+                        self.run_here(("--project", str(self.root), "cancel"))      # Ends the previous case's run, if any.
+                        self.start()
+                        change = f"(folder / {name!r}).open('a').write('Changed.')"
+                        invocation, returned = self.review_while(change, moment=moment, late=late)
+                        self.assertEqual(returned["exit_status"], status)   # It starts only with the reserved opening.
+                        self.assertEqual(invocation["settlement"]["return_problem"],
+                                         f"The worker's opening changed after it was reserved: {name}.")
+                        self.assert_the_next_review_is_fresh_and_counts()
+
+    def test_a_review_does_not_continue_its_conversation_if_check_results_were_replaced_during_it(self):
+        self.start()
+        integrate = [sys.executable, str(self.framework / "neumann-factory"), "integrate"]
+        for late in (False, True):
+            with self.subTest(late=late):
+                output = self.directory / self.state()["checks"][-1]["outputs"][0]["path"]
+                replace = (f"(Path({str(output)!r}).write_text('changed'), subprocess.run({integrate!r}, check=True, "
+                           "capture_output=True, env={**os.environ, 'NEUMANN_FACTORY_WORKER_RUN': ''}))")
+                invocation, returned = self.review_while(replace, moment="-p", late=late)
+                self.assertEqual(returned["exit_status"], 0)
+                self.assertIn("Invocation is stale", invocation["settlement"]["return_problem"])
+                self.assertEqual(self.call("resume")["mismatches"], [])
+                self.assert_the_next_review_is_fresh_and_counts()
 
     def test_review_diff_includes_work_committed_before_the_run(self):
         base = git(self.root, "rev-parse", "HEAD")
@@ -210,5 +283,6 @@ class ReviewTests(FactoryCase):
                 self.assertIn(problem, self.dispatch(env=env, expected=2).stderr)
                 self.assertEqual(registered_reports(self.state()), [])
         env = self.worker_env(FACTORY_FIXTURE_RESULT=json.dumps({"verdict": "pass", "omissions": []}))
-        self.dispatch(env=env, expected=0)
+        corrected = json.loads(self.dispatch(env=env, expected=0).stdout)
+        self.assertTrue(corrected["resumed"])       # A malformed report does not end the conversation.
         self.call("complete")

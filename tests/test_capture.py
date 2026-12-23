@@ -36,7 +36,7 @@ class CaptureTests(unittest.TestCase):
         self.cli.answer(OUTPUT)
         reservation = self.reserve(2)
         turn = Capture(self.run_folder, reservation)
-        turn.write_opening(b"Review it.", b"The diff.")
+        reservation["opening"] = turn.write_opening(b"Review it.", b"The diff.")
         with turn.hold() as lock:
             self.assertTrue(turn.still_runs())
             record = turn.run((lock,))
@@ -50,6 +50,7 @@ class CaptureTests(unittest.TestCase):
         saved, artifact = later.read_outcome()
         self.assertEqual((saved, artifact["path"]), (record, turn.record_path))
         self.assertIsNone(find_turn_problem(saved))
+        self.assertIsNone(later.find_opening_problem(saved))
         self.assertEqual((later.describe(artifact)["stdout"], saved["session_id"]), (OUTPUT.encode(), SESSION))
         with self.assertRaisesRegex(Refused, "did not write its assigned report"):
             later.require_report(saved)
@@ -57,8 +58,9 @@ class CaptureTests(unittest.TestCase):
             Capture(self.run_folder, reservation | {"resume_session": SESSION}).read_outcome()
 
     def test_a_report_that_was_there_before_the_worker_is_not_its_report(self):
-        turn = Capture(self.run_folder, self.reserve(3))
-        turn.write_opening(b"Review it.", b"The diff.")
+        reservation = self.reserve(3)
+        turn = Capture(self.run_folder, reservation)
+        reservation["opening"] = turn.write_opening(b"Review it.", b"The diff.")
         (turn.directory / "report.json").write_text("{}")
         with turn.hold() as lock:
             record = turn.run((lock,))

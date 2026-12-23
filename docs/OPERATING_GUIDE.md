@@ -1113,24 +1113,27 @@ A worker turn has three steps:
 
 1. **Reserve.** `dispatch` takes the checkout lock, checks the checkout and the
    worker's inputs, writes the whole opening into the turn's folder and saves that
-   this worker starts. If the opening cannot be written, no turn is reserved.
-2. **Run.** It starts the CLI with that opening and saves its output and outcome in
-   the folder. This step neither reads nor changes the run, and other commands can
-   use the checkout meanwhile.
+   this worker starts, with the hash of each file of the opening. If the opening
+   cannot be written, no turn is reserved.
+2. **Run.** It checks the Claude Code sign-in if needed. Then it starts the CLI with
+   that opening and saves its output and outcome in the folder. The worker does not
+   start if the opening changed or a report is already there. This step neither reads
+   nor changes the run, and other commands can use the checkout meanwhile.
 3. **Settle.** It takes the checkout lock again, checks the saved files and accepts the
    report or records why it does not count. If it could not, for example because another
    command held the lock, the next delivery command does this in the same way.
 
 A review does not count if the checkout or its inputs differ from the reservation when
-it is settled, and the next Verifier starts a fresh conversation. The Factory does not
-look at them in between. A Verifier still runs after a change made just before it
-starts, and that turn is wasted. A change that was undone before the review is settled
-goes unnoticed. If the run was cancelled or replaced meanwhile, no run accepts the report.
+it is settled, and the next Verifier starts a fresh conversation. A review's inputs
+include its opening, the assignment and attempt, and the check results. Except for the
+opening, the Factory does not look at them in between. A Verifier still runs after such
+a change made just before it starts, and that turn is wasted. A change that was undone
+before the review is settled goes unnoticed. If the run was cancelled or replaced meanwhile, no run accepts the report.
 
 A Builder changes the checkout itself, so its return is not compared with the checkout or
 its inputs, and `integrate` checks the agreement and the inputs before anything counts. A
-successful Builder turn is still not accepted if the run was cancelled or replaced, or if
-a repair or an amendment was recorded since the reservation.
+successful Builder turn is still not accepted if the run was cancelled or replaced, if
+a repair or an amendment was recorded since the reservation, or if its opening changed.
 
 Runtime permissions govern tool and file access, including the report path.
 For Claude Code, confirm that the user's consent covers the actual batch,

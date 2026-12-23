@@ -9,12 +9,12 @@ import os
 from pathlib import Path
 import time
 
-from .agents import NotStarted, Turn, current_chat, read_turn
+from .agents import Turn, current_chat, read_turn
 from .common import (PROBLEMS, WORKER_RUN_ENV, Refused, atomic, digest, hold_lock, is_held, local, now, read_intact,
                      require)
 from .role import ROLE_FIELDS, find_setting_mismatches
 
-REVIEW_DIFF = "review.diff"
+PROMPT, REVIEW_DIFF = "prompt.md", "review.diff"     # The opening. Only a Verifier gets a diff.
 # What the last event repeats from the record.
 OUTCOME_FIELDS = ("exit_status", "duration_ms", "launch_error", "interrupted")
 
@@ -28,7 +28,7 @@ class Capture:
         self._folder = f"artifacts/{reservation['role']}-{self.id}"
         self.record_path = self._folder + "/invocation.json"
         self.report_path = self._folder + "/report.json"
-        self._outputs = ["prompt.md", "events.jsonl", "stdout.jsonl", "stderr.log"]
+        self._outputs = [PROMPT, "events.jsonl", "stdout.jsonl", "stderr.log"]
         if reservation["role"] == "verifier":
             self._outputs.append(REVIEW_DIFF)
 
@@ -41,14 +41,19 @@ class Capture:
         return local(self._run, self._folder + "/worker.lock")
 
     def write_opening(self, prompt, review_diff=None):
-        """Create the folder with everything the worker gets."""
-        directory = self.directory
+        """Create the folder with everything the worker gets. Return each file's path and hash.
+
+        The reservation keeps them as its `opening`.
+        """
+        directory, files = self.directory, {PROMPT: prompt}
+        if review_diff is not None:
+            files[REVIEW_DIFF] = review_diff
         directory.parent.mkdir(exist_ok=True)
         directory.mkdir()
         self._lock.touch(exist_ok=False)
-        if review_diff is not None:
-            atomic(directory / REVIEW_DIFF, review_diff)
-        atomic(directory / "prompt.md", prompt)
+        for name, data in files.items():
+            atomic(directory / name, data)
+        return [{"path": f"{self._folder}/{name}", "sha256": digest(data)} for name, data in files.items()]
 
     def hold(self):
         """Hold the turn's lock. A worker that inherits the descriptor keeps it held."""
@@ -58,7 +63,7 @@ class Capture:
         return is_held(self._lock)
 
     def run(self, locks):
-        """Start the CLI with the saved opening, wait for it and save its output and outcome. Return the record.
+        """Start the CLI with the reserved opening, wait for it and save its output and outcome. Return the record.
 
         The worker inherits the `locks`, which stay held if it outlives this process.
         """
@@ -71,7 +76,7 @@ class Capture:
         if requested["runtime"] == "claude-code":
             identity["claude_session_id"] = turn.session_id     # Known before the launch, unlike a Codex session.
         record = {**identity, **reserved, "started_at": now(), "finished_at": None, "exit_status": None,
-                  "stdout": "stdout.jsonl", "stderr": "stderr.log", "prompt": "prompt.md", "events": "events.jsonl"}
+                  "stdout": "stdout.jsonl", "stderr": "stderr.log", "prompt": PROMPT, "events": "events.jsonl"}
         self._save(record)
 
         started, report = time.monotonic(), directory / "report.json"
@@ -79,10 +84,12 @@ class Capture:
             _write_event(events, identity, "worker_dispatched", record["started_at"], launcher_cwd=str(Path.cwd()))
             with (directory / "stdout.jsonl").open("xb") as out, (directory / "stderr.log").open("xb") as err:
                 try:
-                    if os.path.lexists(report):
-                        raise NotStarted("The assigned report path already exists before worker startup.")
-                    record["exit_status"] = turn.run((directory / "prompt.md").read_bytes(), out, err, pass_fds=locks)
-                except (NotStarted, OSError) as error:
+                    turn.sign_in()
+                    # The sign-in takes time, so look at the folder after it, right before the process starts.
+                    prompt = self._read_prompt()
+                    require(not os.path.lexists(report), "The assigned report path already exists before worker startup.")
+                    record["exit_status"] = turn.run(prompt, out, err, pass_fds=locks)
+                except (Refused, OSError) as error:
                     record["launch_error"] = str(error)
                 except KeyboardInterrupt:
                     record["interrupted"] = True
@@ -137,6 +144,11 @@ class Capture:
                 "Capture lifecycle disagrees with its terminal record.")
         return record, {"path": self.record_path, "sha256": digest(raw)}
 
+    def find_opening_problem(self, record):
+        """Say if the opening was not the reserved one when the turn ended, or return None."""
+        return _describe_changed_opening([item for item in self._reservation["opening"]
+                                          if item not in record["capture_outputs"]])
+
     def require_report(self, record):
         """Refuse a report that is missing, altered since the turn or, from a Verifier, unusable.
 
@@ -172,6 +184,13 @@ class Capture:
                 **{key: record.get(key) for key in ("started_at", "finished_at", "duration_ms")},
                 "observed": observed if isinstance(observed, dict) else {}, "stdout": stdout,
                 "session_id": record.get("claude_session_id") or resumed}
+
+    def _read_prompt(self):
+        """Return the reserved prompt. Refuse if any file of the opening differs from the reservation."""
+        opening = [(item, read_intact(self._run, item)) for item in self._reservation["opening"]]
+        problem = _describe_changed_opening([item for item, data in opening if data is None])
+        require(not problem, problem)
+        return next(data for item, data in opening if item["path"] == f"{self._folder}/{PROMPT}")
 
     def _identity(self):
         """Return what the record and both events repeat from the reservation."""
@@ -217,6 +236,11 @@ def find_turn_problem(record):
     if not record["runtime_success"]:
         return "Expected one successful terminal turn from the addressed worker."
     return record.get("report_problem")
+
+
+def _describe_changed_opening(changed):
+    names = ", ".join(Path(item["path"]).name for item in changed)
+    return f"The worker's opening changed after it was reserved: {names}." if changed else None
 
 
 def _validate_verifier_report(data):

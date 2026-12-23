@@ -57,6 +57,7 @@ class TurnTests(AgentCase):
             with self.subTest(runtime=selection["runtime"], resume=resume):
                 self.cli.answer("output\n", status=3)
                 turn = agents.Turn(selection, self.project, resume)
+                turn.sign_in()
                 captured = self.root / "captured"
                 with captured.open("wb") as stdout:
                     self.assertEqual(turn.run(b"Do the work", stdout), 3)
@@ -72,6 +73,7 @@ class TurnTests(AgentCase):
             with self.subTest(runtime=selection["runtime"]), patch.dict(os.environ, TRACE_TO_LANGSMITH="true"):
                 turn = agents.Turn(selection, self.project)
                 turn.env["ADDED"] = "on"
+                turn.sign_in()
                 turn.run(b"")
                 env = self.cli.call()["env"]
                 self.assertEqual((env["ADDED"], env["TRACE_TO_LANGSMITH"]), ("on", upload))
@@ -82,11 +84,15 @@ class TurnTests(AgentCase):
             with self.subTest(account=account):
                 self.cli.sign_in(account)
                 with self.assertRaisesRegex(agents.NotStarted, "not signed in to a Claude subscription"):
-                    agents.Turn(CLAUDE, self.project).run(b"")
+                    agents.Turn(CLAUDE, self.project).sign_in()
+        with self.assertRaisesRegex(agents.NotStarted, "was not signed in"):
+            agents.Turn(CLAUDE, self.project).run(b"")
         with patch.dict(os.environ, PATH=str(self.root)):
             for selection in (CODEX, CLAUDE):
                 with self.subTest(missing=selection["runtime"]), self.assertRaises(agents.NotStarted):
-                    agents.Turn(selection, self.project).run(b"")
+                    turn = agents.Turn(selection, self.project)
+                    turn.sign_in()
+                    turn.run(b"")
         self.assertIsNone(self.cli.call())
 
 
@@ -430,7 +436,9 @@ class AskTests(AgentCase):
 
 class ClaudeSubscriptionTests(AgentCase):
     def worker_turn(self):
-        self.assertEqual(agents.Turn(CLAUDE, self.project).run(b"Do the work"), 0)
+        turn = agents.Turn(CLAUDE, self.project)
+        turn.sign_in()
+        self.assertEqual(turn.run(b"Do the work"), 0)
 
     def question(self):
         self.assertEqual(agents.ask(CLAUDE, "What happened?", timeout=30), "final")
