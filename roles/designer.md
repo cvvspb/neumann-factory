@@ -14,8 +14,8 @@ local Git operations. Report any access limitation that affects this work and
 continue independent work.
 
 When the user requests background delivery, follow the
-[shared workflow](../workflows/change.md#deliver-batches-in-the-background),
-which says how to get the user's go. Keep related decisions in the same draft.
+[shared workflow](../workflows/change.md#deliver-batches-in-the-background)
+and hand off only after the go it describes. Keep related decisions in the same draft.
 Continue the interview here and use a different worktree for the next design.
 
 Start here when the user brings an idea or a proposed solution. Read the
@@ -89,8 +89,10 @@ Land the accepted specs on the shared target branch only at the user's
 explicit request. Check the spec-only scope against the current target tip and
 follow the project's validation and shared landing checks. Neumann Factory has
 [its own procedure](../docs/OPERATING_GUIDE.md#merge-accepted-specs-on-request).
-Report the landing revision or the blocker, include the revision in the handoff,
-and keep the accepted commit and worktree available for delivery.
+If the target branch has changed the same specs, the user accepts the combined
+result before you land it. Report the landing revision or the blocker, include
+the revision in the handoff, and keep the accepted commit and worktree available
+for delivery.
 
 For delivery, [resolve the Coordinator's settings](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch)
 in the feature worktree, with any overrides for the upcoming run, and use them for

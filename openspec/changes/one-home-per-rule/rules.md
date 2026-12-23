@@ -48,6 +48,11 @@ none of them, so each keeps the home shown here.
 - **Links to the guide do not resolve from a run's pinned copies**, because a run saves
   `AGENTS.md`, the workflow and the role files, but no `docs/`. The start of the workflow
   therefore says that links lead to the Factory checkout (SK9).
+- **Prohibitions and decisions of the user stand in a role or the workflow.** The guide
+  keeps conditions that belong to one setup or recovery procedure and are useless without
+  its steps: when to remove a held lock or an abandoned detached worktree (LA23), added work
+  that needs its own run (LA24), the comparison of the specs folder (SL5), `repair` before
+  `amend` (AM7), and what to resolve before `init` (PR10).
 
 ## Skills
 
@@ -81,7 +86,7 @@ none of them, so each keeps the home shown here.
 | AU3 | Keep specs, decisions and lessons in the project's own documents. | C:58, G:3-4, G:658-659 | C Own | G intro |
 | AU4 | Only the Coordinator changes run state, and only with the helper. | C:75-76, W:80-81, W:179, G:1028, AG:36-37 | C Own | – |
 | AU5 | Other agents leave run state alone. | B:14, V:101-102, D:52-53, A:37-38, E:24 | B, V, D, A, E | – |
-| AU6 | The one exception to AU4: a damaged unfinished run that cannot be restored. Set its `phase` to `cancelled` in `run.json`, start again, and move its folder out of `.agent/runs/` before a landing. | G:712-715 | G Run | C Own |
+| AU6 | The one exception to AU4 and PR13: a damaged unfinished run that cannot be restored. Set its `phase` to `cancelled` in `run.json`, start again, and move its folder out of `.agent/runs/` before a landing. | G:712-715 | G Run | C Own |
 | AU7 | Own one bounded run and one Builder at a time. | C:75, G:1035-1036 | C Own | – |
 | AU8 | The Factory reports facts, and the Coordinator decides what to do next. | C:77-79, W:155-157 | C Own | – |
 | AU9 | Honour binding decisions and make delegated choices within acceptance. | C:173 | C Agreement | – |
@@ -130,7 +135,7 @@ none of them, so each keeps the home shown here.
 | PR10 | If Git hides the configuration or already tracks run files, resolve that before you retry `init`. | G:416-417 | G Attach | – |
 | PR11 | Commit the attachment on its own, separate from other work. | W:52-53, G:417-418 | G Attach | W1 |
 | PR12 | Use a clean fixture when unrelated work prevents an honest committed candidate. *Candidate* RM2 | W:53-54 | W1 | – |
-| PR13 | Keep the records of earlier runs intact. | G:418 | G Attach | – |
+| PR13 | Keep the records of earlier runs intact, also when you inspect them. | G:418, G:781 | C Own | G Resume |
 
 ## Assignment and start
 
@@ -148,7 +153,7 @@ none of them, so each keeps the home shown here.
 | ST8 | A run starts in building with a starting commit and no pinned candidate. Delivery commands use the checkout's sole active run. | C:52, W:74-76, G:679-681, R:78 | G Run | – |
 | ST9 | The list of commands. | G:678-680 | G Run | – |
 | ST10 | The handoff holds the saved agreement and dispatch instructions. Read it and dispatch the Builder directly. | C:53, W:75-76, G:683-684 | W3 | – |
-| ST11 | When you switch checkouts, start a new run. A run that replaces an earlier one names the earlier run ID and the reason in its assignment. | W:132-133, G:1042-1043 | W2 | – |
+| ST11 | When you switch checkouts, start a new run. Its assignment, and that of any run that replaces an earlier one, names the earlier run ID and the reason. | W:132-133, G:1042-1043 | W2 | – |
 
 ## Role settings and launch
 
@@ -161,18 +166,18 @@ none of them, so each keeps the home shown here.
 | RS5 | The former Git setting is ignored. Move its file here. *Candidate* RM4 | G:200-202 | G Settings | – |
 | RS6 | `roles` in `.agent/project.json` has the same format. Project and user entries name a runtime. A caller's file can set only a model or effort. | G:214-217, G:241, G:398-399 | G Settings | G Attach |
 | RS7 | Order: caller, project, user, shipped. Fields inherit only within the chosen runtime. A caller who switches runtime gives a model and any effort that cannot be inherited. | G:219-224 | G Settings | – |
-| RS8 | `roles [ROLE] [--overrides FILE]` always resolves fresh choices. `resume` returns the saved ones. | C:63-65, G:219-221, G:767 | G Settings | – |
-| RS9 | Resolve a Designer or Coordinator from the project worktree before the chat opens. | C:60-61, W:65-66, G:226-233, D:12-13, D:101-102, W:177-178, R:124-125 | G Settings | D and W Background for the Coordinator they open |
-| RS10 | Put runtime, model and effort in the opening and apply them with the host's controls. For a Codex peer chat, pass `model` and `thinking`. If a person selects them, give them the settings before the chat starts. | D:13-16, D:125-128, G:235-239 | G Settings | D |
+| RS8 | `roles [ROLE] [--overrides FILE]` always resolves fresh choices, for a new chat or a new run. `resume` returns the saved ones of an existing run. | C:63-65, G:219-221, G:767 | G Settings | W Return |
+| RS9 | Before the chat opens, resolve a Designer, or a Coordinator for a new run, with `roles` from the project worktree. Before a new Coordinator chat for an existing run opens, take the saved `role_settings` and `framework_revision` from `resume`. | C:60-65, W:65-66, G:226-233, D:12-13, D:101-102, W:177-178, R:124-125 | G Settings for how, W Return for an existing run | D and W Background for the Coordinator they open, G Automated |
+| RS10 | Put runtime, model and effort, fresh or saved as RS9 says, in the opening and apply them with the host's controls. For a Codex peer chat, pass `model` and `thinking`. If a person selects them, give them the settings before the chat starts. | D:13-16, D:125-128, G:235-239 | G Settings | D |
 | RS11 | Pass the caller's original overrides file to `start --overrides`, not the output of the lookup. Keep it available until then and give its absolute path. | C:61-62, C:68-69, W:66-67, G:172-173, G:239-242, G:276-277, G:324-325, D:102-104, D:117 | G Settings | W2, D |
 | RS12 | `start` resolves the current defaults and Factory revision itself and saves them with their sources. They can differ from the earlier lookup. | C:62-63, W:67-68, G:278-282 | G Settings | – |
 | RS13 | `neumannFactory.versionPolicy latest` uses the local `main` of this Factory for fresh lookups and new runs, in every project and with local Git objects only. The project's pin stays for rollback. How to set and unset it. | G:42-43, G:75-77, G:246-265 | G Latest | G Explore, G Modules |
 | RS14 | If the project pins an older helper after that, use a worktree at its `framework_ref`. | G:257-258, G:267-270 | G Latest | – |
 | RS15 | An automated caller owns runtime launch and permissions, puts the role and task in the opening, and attaches a new project before delivery. The example command. | G:272-310 | G Automated | – |
 | RS16 | The evaluation driver passes the same overrides, and its sandbox needs Codex for the delivery roles. | G:312-314 | G Automated | – |
-| RS17 | An already open chat starts or resumes without a confirmation of its settings. Unknown or different settings do not stop it. | C:67-69, W:68-71, G:318-319, G:324-325 | W2 | G Open chat |
+| RS17 | An already open chat starts or resumes without a confirmation of its settings. Unknown or different settings do not stop it. | C:67-69, W:68-71, G:318-319, G:324-325 | W2 | G Open chat, W Return |
 | RS18 | `start` records the chat's native identity from the runtime's variables. What is missing or ambiguous stays unknown. | C:69-70, W:69-70, G:319-323 | G Open chat | – |
-| RS19 | The saved launch choices stay as they are. | C:72, G:323 | G Open chat | – |
+| RS19 | The saved launch choices stay as they are. | C:72, G:323 | W2 | G Open chat |
 | RS20 | An evaluation that compares models still needs its own observation of model and effort. | G:329-330 | G Open chat | – |
 
 ## Dispatch and workers
@@ -218,7 +223,7 @@ none of them, so each keeps the home shown here.
 | ID | Rule | Now | Home | Mention |
 | --- | --- | --- | --- | --- |
 | CO1 | The line for a batch names the reviewer from `roles verifier`, with the overrides planned for the run. For Claude Code it also names the recipient, the material and the rechecks. | W:173-175, W:186-189, A:17-18, D:105, G:113, G:118-126, R:141-143 | W Background | A, D, G Keep, R |
-| CO2 | Before any dispatch, compare the recipient, batch and material with the run's saved Verifier and the proposed review. Before sending material to Claude Code, confirm that the user's consent covers the actual recipient, batch and material. | C:34-35, C:92-93, G:917-918 | C Send | W5, G Workers |
+| CO2 | Before any dispatch, compare the recipient, batch and material with the run's saved Verifier and the proposed review. Before sending material to Claude Code, confirm that the user's consent covers the actual recipient, batch, material and rechecks. | C:34-35, C:92-93, G:917-918 | C Send | W5, G Workers |
 | CO3 | Ask in the original conversation before sending if consent is missing, the recipient changed or more material is needed. | C:37-38, W:175-176 | C Send | – |
 | CO4 | The approval in the original assignment covers necessary rechecks and repairs of that batch, also after a resume. | C:35-37, C:38-39, R:142-143 | C Send | – |
 | CO5 | A role default or the approval of another batch is no consent. | C:40 | C Send | – |
@@ -240,7 +245,7 @@ none of them, so each keeps the home shown here.
 | IN8 | It adopts committed changes to guides and configuration, runs the checks as now defined and shows each configuration change. | C:118, W:94-95, G:688-690 | G Run | – |
 | IN9 | Work with a failed Builder handoff can be integrated. The failure stays visible. | C:120, W:95-96, G:691 | W4 | – |
 | IN10 | If no Builder report came since the last integration or the start, the change is listed under `unreported_changes`. It is not refused. What the note cannot tell. | C:234-235, W:96, G:693-697 | G Run | C Report |
-| IN11 | Inspect a failed or interrupted check, then repeat `integrate` on the same clean pin. | C:120-121, W:97-98, G:719-720 | W4 | – |
+| IN11 | Inspect a failed or interrupted check, including its side effects. The Coordinator may then repeat `integrate` on the same clean pin if that is safe. Repair, a review and cancelling are the other choices. | C:120-121, W:97-98, G:719-720, G:795 | W4 | – |
 | IN12 | The repeat keeps the number, runs only checks that are failed, missing or altered, and keeps valid passes. | C:121-123, W:98, G:720 | G Run | – |
 | IN13 | After any check runs again, a new review is needed. | C:123-124, G:729-730, V:93-95 | W5 | V |
 | IN14 | What counts: the integration number, the latest execution, a sound capture and intact output. While building, nothing counts. | G:699-707 | G Run | – |
@@ -259,11 +264,11 @@ none of them, so each keeps the home shown here.
 | RV2 | A focused first brief cites the state before the change, the accepted requirements, the pinned candidate and the captures. | C:129-131 | C Brief | – |
 | RV3 | Give each review the agreement, the requirements and references to the current candidate and evidence. *Candidate* RM8 | C:125-126, W:103-104 | C Brief | – |
 | RV4 | You may request a review while a check fails. Completion needs every check to pass. | C:95-96, W:64, G:732-733, V:108-109 | W5 | V |
-| RV5 | Continue the Verifier after a repair or revised assignment. Request a fresh one if its context is unavailable, exhausted or unreliable. | C:136-139, W:102, R:93-94 | C Brief | – |
+| RV5 | Continue the Verifier after a repair or revised assignment if its previous turn can be continued. Request a fresh one if its context is unavailable, exhausted or unreliable. | C:136-139, W:102, R:93-94 | C Brief | – |
 | RV6 | A fresh Verifier follows the initial procedure and a continued one the recheck procedure. | C:133-134, C:137-139, W:100-103, G:874-875, G:886-888 | V. The Factory's opening says which applies. | – |
 | RV7 | Check each blocker against the accepted requirements and the evidence. If you disagree, give the Verifier the contrary evidence and ask it to reassess. Never override a verdict. | C:141-143 | C Judge | – |
 | RV8 | Assign only necessary repairs. Report the other findings at handoff. | C:143-144 | C Judge | – |
-| RV9 | For a blocked diagnostic, arrange the access or get the project decision within the workflow. Then request a new review on the current candidate, with the diagnostic in the brief. The Verifier owns the verdict. | C:146-152, W:105-108, G:1030-1032 | C Judge | – |
+| RV9 | For a blocked diagnostic, arrange the access or get the project decision within the workflow. Once that is available, request a new review on the current candidate, with the diagnostic in the brief, so that the Verifier can resume or recheck it. The Verifier owns the verdict. | C:146-152, W:105-108, G:1030-1032 | C Judge | – |
 
 ## Repairs
 
@@ -272,7 +277,7 @@ none of them, so each keeps the home shown here.
 | ID | Rule | Now | Home | Mention |
 | --- | --- | --- | --- | --- |
 | RP1 | `repair` releases the pin and starts another attempt of the same assignment. Earlier verification stops counting, and the history stays. | C:155, W:110-111, G:823-824, G:826-827 | W6 | G Repair |
-| RP2 | `repair FILE` starts a revised brief within the agreement, at attempt one. | C:155-156, W:113-115, G:824-825 | G Repair | W6 |
+| RP2 | `repair FILE` starts a revised brief within the agreement, at attempt one. | C:155-156, W:113-115, G:824-825 | W6 for the limit to the agreement, G Repair for the rest | – |
 | RP3 | A run has ten repairs across all its assignments, and each successful `repair` uses one. | C:157, W:115-116, G:826, R:98 | C Agreement | W6, R |
 | RP4 | Retrying a check, inspecting, taking over or a refused request uses none. | G:827-828 | G Repair | – |
 | RP5 | Stop earlier when progress stalls. | C:157-158, W:116, G:846, R:98 | C Agreement | R |
@@ -283,12 +288,12 @@ none of them, so each keeps the home shown here.
 | RP10 | The attempt started by the last repair can still be integrated, verified and completed. | W:124-125, G:838-839 | G Repair | – |
 | RP11 | A moved candidate, a missing guide or a missing check directory stops integration, a review and completion. Altered check output stops a review. `repair` and a Builder dispatch go ahead and list these as `known_problems`. | C:164-168, W:111-112, G:829-833 | G Repair | W6 |
 | RP12 | After drift, restore the pinned state, or return to building with `repair`. | C:165-166, W:110-111, G:719, G:822-824 | W6 | – |
-| RP13 | Have the Builder restore missing guides and check directories before you integrate again. | C:167-168, W:112-113, G:834-835 | W6 | – |
-| RP14 | An altered agreement or a changed project identity stops both. Restore it. | W:89, G:833-834 | G Repair | – |
+| RP13 | Have the known problems resolved before you integrate again. The Builder restores missing guides and check directories. | C:167-168, W:112-113, G:834-835 | W6 | – |
+| RP14 | An altered agreement or a changed project identity stops both. Restore it. | W:89, G:833-834 | W6 for restoring, G Repair for the effect | – |
 | RP15 | A missing or unsafe directory never sends a check to the project root. | G:835-836 | G Repair | – |
 | RP16 | Give the Builder the current assignment and the findings with the original agreement. | W:119-120, C:222-223, R:89-91 | C Brief | – |
-| RP17 | Continue the Builder by default. You may choose a fresh one. | W:118, W:122-123, G:871-872, R:89-90 | C Brief | – |
-| RP18 | Confirm that its previous turn has ended. *Candidate* RM3 | W:118-119 | C Brief | – |
+| RP17 | Continue the Builder's conversation by default if it is available. You may choose a fresh one. | W:118, W:122-123, G:871-872, R:89-90 | C Brief | – |
+| RP18 | Before that, confirm that its previous turn has ended. *Candidate* RM3 | W:118-119 | C Brief | – |
 | RP19 | Integrate the reviewed repair and obtain a new verdict. | W:124-125, R:91-92 | W6 | R |
 
 ## Amending and cancelling
@@ -314,12 +319,12 @@ none of them, so each keeps the home shown here.
 
 | ID | Rule | Now | Home | Mention |
 | --- | --- | --- | --- | --- |
-| RE1 | After an interruption, run `resume` in the worktree and consider any mismatch before you dispatch. | C:70-71, C:79-81, W:81-82, W:153-157, G:327 | W Return | – |
+| RE1 | When you return to a run, also in the same chat or after an interruption, run `resume` in the worktree and consider any mismatch before you dispatch. | C:70-71, C:79-81, W:81-82, W:153-157, G:327 | W Return | – |
 | RE2 | Read the pinned role, the handoff, the applicable instructions and the project's documents. | W:153-155 | W Return | – |
 | RE3 | Look at what interrupted work left behind before you continue or replace a worker. | C:83-84, W:123, W:157-158, G:795 | W Return | – |
 | RE4 | Use `resume --takeover` before other delivery commands when you replace a Coordinator, or return after being replaced. | C:71-72, W:70, W:155, G:327-329, G:784-785 | W Return | – |
 | RE5 | A takeover records the new identity. The pin, settings, evidence and pending invocations stay. | C:71-72, C:108, G:328, G:784-786 | G Resume | – |
-| RE6 | `resume` rewrites the handoff and leaves `run.json` alone. It returns the saved `framework_revision` and `role_settings`. | C:63-64, G:766-767 | G Resume | – |
+| RE6 | `resume` rewrites the handoff and leaves `run.json` alone. It returns the saved `framework_revision` and `role_settings`, which a new chat for the run uses (RS9). | C:63-64, G:766-767 | G Resume | – |
 | RE7 | `run.json` is authoritative, and `handoff.md` is a generated view. | W:158-159 | G Resume | – |
 | RE8 | Without an active run it says so. With several, inspect each named record and account for its workers. It never picks by date. | G:680-681, G:768-770 | G Resume | – |
 | RE9 | While another command holds the checkout, `resume` shows the last saved state and writes nothing. Other commands refuse. | G:772-775 | G Resume | – |
@@ -367,14 +372,14 @@ none of them, so each keeps the home shown here.
 | LA15 | For specs or README edits, read the diff from `main`. | G:576-577 | G Land | – |
 | LA16 | The `land` command. It refuses another commit, runs the checks and fast-forwards under the lock if the tip has not moved, with no new merge commit. | AG:16-17, C:196, G:579-586, OS:54 | G Land | – |
 | LA17 | It then saves missing original commits, confirms the archive and removes the clean worktrees and the unused branch. Where the records are. | G:586-590 | G Land | – |
-| LA18 | Before cleanup, confirm the archive of every run and of original commits that the landed history lacks. Remove only your own clean worktrees. Delete the branch only at the verified tip and when unused. | C:209-212, W:146-147, G:650-652 | C Landing | – |
+| LA18 | Clean up only after the full change has landed. First confirm the archive of every run and of original commits that the landed history lacks. Remove only your own clean worktrees. Delete the branch only at the verified tip and when unused. | C:209-212, W:146-147, G:650-652 | C Landing | – |
 | LA19 | Report incomplete cleanup separately from the landing. | C:212-213, W:147-148, G:636 | C Landing | – |
 | LA20 | Keep the records of every attempt, the branch and its worktree when a landing stops. Never force the removal of the feature worktree. | G:598-599 | C Landing | G Stops |
 | LA21 | Until the script prints `Landed`, `main` is normally unchanged. If it was killed, look at `main`. | G:599-600 | G Stops | – |
-| LA22 | What to do in each case. A rebase or OpenSpec archive conflict (`finish-prepare`), a refused merge commit, a changed folder of specs, a moved target, a failed check. | G:602-617 | G Stops | – |
+| LA22 | What to do in each case. A rebase or OpenSpec archive conflict (`finish-prepare`), a refused merge commit, a changed folder of specs, a moved target, a failed check. If the target changed the same specs, the user accepts the result before it lands. | G:602-617 | G Stops. D for the user's acceptance. | – |
 | LA23 | Another command is running, the target lock is held, or preparation was interrupted, with the only allowed use of `--force`. | G:618-630 | G Stops | – |
 | LA24 | Evidence changed, `land` was interrupted, cleanup is incomplete, or another version prepared the attempt. | G:631-642 | G Stops | – |
-| LA25 | Another project lands its own way. A safe update checks the exact commit on a recorded tip, takes a shared lock, confirms the tip and never forces. Confirm the landing and the copied records before cleanup. | G:646-652, AG:9 | G Other project | W8, G Preflight |
+| LA25 | Another project lands its own way. Update a shared branch only under a lock that all its updaters share, only while it is still at the tip on which the candidate was checked, and never with force. If it moved, leave that update and check a new candidate. How a safe update works, and what to confirm before cleanup. | G:646-652, AG:9 | W8 for the limits, G Other project for how it works | G Preflight |
 | LA26 | Stop after the applicable delivery steps. *Candidate* RM1 | W:151 | W8 | – |
 
 ## Landing only the specs
@@ -402,10 +407,10 @@ none of them, so each keeps the home shown here.
 | BG7 | If a launch is uncertain, find out what started before you try again. | W:180, G:137-138, R:147 | W Background | G Keep |
 | BG8 | Pass a hold or correction on at once. The Coordinator pauses, checks for holds right before landing and reports what stopped. Look at the target before you say that a landing stopped. Paused work waits for the user. | W:181-184, C:31-32, G:116 | W Background | C Own |
 | BG9 | The Designer hands over the accepted commit and worktree and stops editing there. | W:191-192, D:25, G:122-123 | W Background | D |
-| BG10 | Architect stays read-only. The Coordinator creates the worktree and records the agreement, accepted revision and exact binding paths before `start`. | W:192-193, C:25-27, A:18-20, G:128-130, G:136-137 | W Background | A |
+| BG10 | Architect stays read-only. Before `start`, the Coordinator creates the worktree and records the agreement in the project's usual place for requirements, with its accepted revision and exact binding paths. | W:192-193, C:25-27, A:18-20, G:128-130, G:136-137 | W Background | A |
 | BG11 | If the host cannot open a Coordinator, say so and give the user the same brief to open by hand. | W:193-194, G:133-136, R:145 | W Background | G Keep, R |
 | BG12 | Correct a landed change with a new change and a running one with an amendment. | W:194-196, G:116 | W Background | – |
-| BG13 | Return progress, decisions and outcomes to the original conversation. Keep them brief and respect the user's wish about interruptions. | C:28-31, G:104-105, G:140-141 | C Report | G Keep |
+| BG13 | Return progress, decisions and outcomes to the original conversation, attributable to their delivery. Keep them brief and respect the user's wish about interruptions. | C:28-31, G:104-105, G:140-141 | C Report | G Keep |
 | BG14 | Check the host's session lifetime and return channel. *Candidate* RM9 | C:55-56 | C Own | – |
 | BG15 | The host governs sessions, permissions, return messages and whether delivery outlives a closed chat. | G:132-133 | G Keep | – |
 | BG16 | The request that starts this route, the example exchange, and where the status of a batch comes from. | G:97-127, G:141-144, R:133-139 | G Keep | R |

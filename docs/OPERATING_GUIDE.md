@@ -177,12 +177,17 @@ All of them use this format. Name only the roles you want to change:
   runs as they are.
 - An earlier Git setting for a file of defaults is ignored. Move its contents here.
 
-Resolve a Designer or Coordinator from the project's worktree before the chat opens:
+Resolve a Designer, or a Coordinator for a new run, from the project's worktree before the
+chat opens:
 
 ```sh
 python3 "$FACTORY/neumann-factory" roles designer
 python3 "$FACTORY/neumann-factory" roles coordinator --overrides "$OVERRIDES" > "$SELECTION"
 ```
+
+Before you open a new Coordinator chat for an existing run, run [`resume`](#resume-a-run) in
+its worktree instead. Use the saved `role_settings.coordinator` and `framework_revision` that
+it returns, because `roles` resolves today's defaults. `resume` returns no `argv`.
 
 Put the runtime, model and effort in the role's opening and apply them with the host's
 controls. For a Codex peer chat, pass the model ID as `model` and the effort as
@@ -229,9 +234,11 @@ advance between lookup and `start`, so use a helper that matches the one selecte
 `start`. The run then keeps its settings and revision, even if you remove the file or
 change defaults.
 
-This example reads the runtime and `argv` from the lookup, sends the opening on standard
-input and keeps the runtime's native session stream. Tool access and permissions stay
-with [the runtime](#worker-sessions-in-the-installed-runtime).
+This example is for a new run. For an existing one, launch with
+[the settings from `resume`](#choose-role-settings-before-launch). The example reads the
+runtime and `argv` from the lookup, sends the opening on standard input and keeps the
+runtime's native session stream. Tool access and permissions stay with
+[the runtime](#worker-sessions-in-the-installed-runtime).
 
 ```sh
 python3 - "$SELECTION" "$PROJECT" "$OPENING" > "$LAUNCH_LOG" <<'PY'
@@ -335,7 +342,7 @@ advances.
 It also adds the exact `/.agent/runs/` rule to `.gitignore` once and keeps the other
 entries. If Git hides the configuration or already tracks run files, resolve that and run
 `init` again. Review the changes to `.gitignore` and `.agent/project.json` and commit them
-separately from other work. Keep the records of earlier runs intact.
+separately from other work.
 
 ## Create a feature worktree
 
@@ -493,10 +500,10 @@ script prints `Landed`, `main` is normally unchanged. If the script was killed, 
 - **A merge commit is refused.** Replaying its commits can lose what the merge changed.
   Make a linear branch with the same files in another worktree, such as one commit on
   the tip of `main`, and deliver it in a new run. README edits need no run.
-- **`main` changed the folder of specs.** Bring that edit into the feature branch, have
-  the user accept the result and prepare again. Rebase the branch instead of merging,
-  because the later delivery refuses a merge commit. An edit that `main` already undid
-  does not count.
+- **`main` changed the folder of specs.** Bring that edit into the feature branch and
+  prepare again after [the user's acceptance](../roles/designer.md). Rebase the branch
+  instead of merging, because the later delivery refuses a merge commit. An edit that
+  `main` already undid does not count.
 - **The target moved.** Prepare again, check the new candidate and name it to `land`.
 - **A check failed.** Fix the cause on the feature branch, for a run through a Builder in
   another run. If only the environment was at fault, repeat `land`.
@@ -528,10 +535,11 @@ script prints `Landed`, `main` is normally unchanged. If the script was killed, 
 
 #### Update a shared branch in another project
 
-Other projects use their own way to land. A safe update checks the exact commit that will
-land, on top of a recorded target tip. It takes a lock that all updaters share, confirms
-that the target is still at that tip and advances it without force. If the target moved,
-rebuild and check again. Before you remove a worktree or branch, confirm that the target
+Other projects use their own way to land, within
+[the limits in the workflow](../workflows/change.md#deliver-an-accepted-change). A safe
+update checks the exact commit that will land, on top of a recorded target tip. It takes a
+lock that all updaters share, confirms that the target is still at that tip and advances it
+without force. If the target moved, rebuild and check again. Before you remove a worktree or branch, confirm that the target
 contains the landing, copy the run records and any original commits that the landed history
 lacks, and compare the copy.
 
@@ -653,8 +661,8 @@ whether a review counts.
   invocation, and its report can still count.
 - **A finished run.** Open `handoff.md`, `run.json` and `artifacts/` under `.agent/runs/$RUN/`.
   After cleanup, they are in the archive at
-  `~/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN/`. Leave those files as
-  they are.
+  `~/.local/share/neumann-factory/archive/$PROJECT_ID/.agent/runs/$RUN/`. Those files
+  [stay as they are](../roles/coordinator.md#own-one-delivery).
 
 ### Amend the agreement
 
@@ -690,7 +698,8 @@ python3 "$FACTORY/neumann-factory" repair --approval "Yes, carry on with this ru
 review and completion. Altered check output stops a review until you restore it or `integrate`
 withdraws that result. After a withdrawal, completion needs a new pass of that check and a new
 review. `repair` and Builder dispatch go ahead and list all of these under `known_problems`. An
-altered agreement or a changed project identity stops both. Restore it. A missing or unsafe
+altered agreement or a changed project identity stops both until
+[it is restored](../workflows/change.md#deliver-an-accepted-change). A missing or unsafe
 directory never sends a check to the project root.
 
 **Cancel.** `cancel` ends the run. You can add one explanation, for example

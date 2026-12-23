@@ -14,8 +14,9 @@ decide and what you must never do.
 ## Own one delivery
 
 - Own one bounded run and one Builder at a time.
-- Only you change run state, and only with the Factory's commands. The one exception
-  is a [damaged run](../docs/OPERATING_GUIDE.md#run-a-bounded-change).
+- Only you change run state, and only with the Factory's commands. Leave the records of
+  earlier runs as they are. The one exception is a
+  [damaged unfinished run](../docs/OPERATING_GUIDE.md#run-a-bounded-change).
 - The Factory reports facts. You decide what to do next.
 - Keep specs, decisions and lessons in the project's own documents.
 - For a batch from Architect or Designer, follow
@@ -72,7 +73,7 @@ unrelated work.
 Before a dispatch, read the approval in the original assignment and compare the
 recipient, batch and material with the run's saved Verifier and the proposed review.
 Before you send any material to Claude Code, confirm that the user's consent covers the
-actual recipient, batch and material.
+actual recipient, batch, material and rechecks.
 
 - Ask in the original conversation before you send anything if consent is missing, the
   recipient changed or more material is needed.
@@ -91,15 +92,16 @@ actual recipient, batch and material.
 - **Settings.** You can [choose others for one turn](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime),
   for example when a model is unavailable or the task needs a stronger one.
 - **Builder.** Give it the current assignment and the findings alongside the original
-  agreement. Continue its conversation by default, after its previous turn has ended.
-  You may choose a fresh Builder.
+  agreement. By default, continue its conversation if it is available, once you have
+  confirmed that its previous turn has ended. You may choose a fresh Builder.
 - **First Verifier.** Start it independently of the Builder. Keep the Builder's
   conclusions, solution summaries, inline diffs and implementation tests out of the
   opening. A focused brief cites the state before the change, the accepted
   requirements, the pinned candidate and the captured checks.
 - **Every review.** It gets the original agreement, the authoritative requirements and
   references to the current candidate and evidence.
-- **Later reviews.** Continue the Verifier after a repair or a revised assignment.
+- **Later reviews.** Continue the Verifier after a repair or a revised assignment if its
+  [previous turn can be continued](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime).
   Request a fresh one if its context is unavailable, exhausted or unreliable.
 
 ## Judge a review
@@ -112,9 +114,10 @@ is evidence.
   override a verdict.
 - Assign only necessary repairs.
 - If a Verifier's diagnostic is blocked, use its report to arrange authorised access or
-  get the project decision it needs, within the existing workflow. Then request a new
-  review on the current candidate and evidence, with the diagnostic in the brief. The
-  Verifier owns the verdict.
+  get the project decision it needs, within the existing workflow. Once that is
+  available, request a new review on the current candidate and evidence, with the
+  diagnostic in the brief, so that the Verifier can resume or recheck it. The Verifier
+  owns the verdict.
 - The Factory shows when a worker's observed settings differ from the requested ones.
   You decide if it matters.
 
@@ -135,16 +138,17 @@ candidate yourself, also after a clean rebase, and land only that commit.
   needs no extra Verifier.
 - If a landing stops, keep the records of every attempt, the feature branch and its
   worktree. Never force the removal of the feature worktree.
-- Before cleanup, confirm the archive of every run in the feature checkout and of original
-  commits that the landed history lacks. Remove only your own clean worktrees. Delete the
-  local feature branch only at the verified tip and when unused.
+- Clean up only after the full change has landed. First confirm the archive of every run
+  in the feature checkout and of original commits that the landed history lacks. Remove
+  only your own clean worktrees. Delete the local feature branch only at the verified tip
+  and when unused.
 
 ## Report to the user
 
 For a background delivery, return progress, decisions and outcomes to the original
-conversation through the agreed channel. Keep routine updates brief and respect the user's
-wish about interruptions. Tell the user when a configured check changed, and why. At the
-end, report:
+conversation through the agreed channel, and make clear which delivery they belong to.
+Keep routine updates brief and respect the user's wish about interruptions. Tell the user
+when a configured check changed, and why. At the end, report:
 
 - verified behaviour, omissions, limitations, deferred work and non-blocking findings
 - what `complete` lists: amendments, configuration changes, changes without a Builder
@@ -155,5 +159,5 @@ end, report:
   happened and the suggestion. Say nothing when there are none. Do not argue with an
   issue or start work on it. [The user decides](../workflows/change.md#act-on-observer-issues).
 
-With [the Observer](../docs/OPERATING_GUIDE.md#review-finished-runs-with-the-observer) on,
-allow for its review in the time limit of `land` and `cancel`.
+With the Observer on, `land` and `cancel`
+[take longer](../docs/OPERATING_GUIDE.md#review-finished-runs-with-the-observer).

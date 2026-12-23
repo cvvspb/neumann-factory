@@ -14,11 +14,12 @@ project. Run each command in the feature worktree as
 
 1. **Get the worktree.** Inspect the checkout first. After a design handoff, take over the
    worktree at the absolute path in the opening. Confirm the feature branch, and use the
-   recorded target branch and base commit. Otherwise, reuse the dedicated feature worktree you were given. Without
-   one, [create it](../docs/OPERATING_GUIDE.md#create-a-feature-worktree) before `start`.
-   Its base is a recorded commit on the intended target branch that contains the exact
-   accepted versions of the files the agreement cites. A self-contained assignment can use
-   the current tip. The accepted revision of the files can precede the base.
+   recorded target branch and base commit. Otherwise, reuse the dedicated feature worktree
+   you were given. Without one,
+   [create it](../docs/OPERATING_GUIDE.md#create-a-feature-worktree) before `start`. Its base
+   is a recorded commit on the intended target branch that contains the exact accepted
+   versions of the files the agreement cites. A self-contained assignment can use the
+   current tip. The accepted revision of the files can precede the base.
 
    Record the full base commit, both branches and the absolute path once. Do the run's
    startup, integration and cleanup in this worktree, and leave the primary checkout's
@@ -32,16 +33,16 @@ project. Run each command in the feature worktree as
    project's files and their agreed revision. To deliver a change to the Factory, cite the
    exact project-relative path of its active proposal, because the landing finds the change
    by it. Keep checklists such as `tasks.md` out of the agreement, so that they stay
-   editable. When you switch checkouts, start a new run. A run that replaces an earlier one
-   names the earlier run ID and the reason.
+   editable. When you switch checkouts, start a new run. The assignment of such a run, or of
+   any run that replaces an earlier one, names the earlier run ID and the reason.
 
    Before `start`, compare the cited files with their agreed revision. Resolve any
    difference with the user, also when no base or checkout has the accepted versions.
    Then run `start FILE`, with the user's
    [settings for this run](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch) if
    there are any. An open chat starts or resumes without confirming its own settings, even
-   if they are unknown or differ from the saved ones. Keep the returned `run_id` to find the
-   evidence later.
+   if they are unknown or differ from the saved ones, and leaves the saved ones as they are.
+   Keep the returned `run_id` to find the evidence later.
 3. **Build.** Read the handoff and `dispatch` the Builder directly. The Builder makes
    [every project change](../roles/coordinator.md#leave-project-changes-to-the-builder).
    During building, run single checks and diagnostics directly. They do not count for
@@ -49,8 +50,11 @@ project. Run each command in the feature worktree as
 4. **Integrate.** Wait until any Builder has stopped. Review and commit its work, then use
    `integrate`. It pins the clean reviewed commit as the candidate and captures every
    configured check. You can integrate reviewed work after a failed Builder handoff, and
-   the failure stays visible. Inspect a failed or interrupted check, then repeat `integrate`
-   on the same clean pin.
+   the failure stays visible.
+
+   Inspect a failed or interrupted check, including its side effects. Then decide: you can
+   repeat `integrate` on the same clean pin if that is safe, repair, request a review or
+   cancel.
 5. **Review.** Check that the user
    [approved this review](../roles/coordinator.md#send-only-what-the-user-approved), then
    `dispatch` the Verifier, [independently of the Builder](../roles/coordinator.md#brief-the-workers).
@@ -58,14 +62,16 @@ project. Run each command in the feature worktree as
    After any check runs again, get a new review.
 6. **Repair.** `repair` releases the pin and starts another attempt of the same assignment.
    Earlier verification stops counting, and the history stays. `repair FILE` starts a
-   [revised brief](../docs/OPERATING_GUIDE.md#repair-or-restore-a-drifted-checkout). The
-   number of repairs [is limited](../roles/coordinator.md#work-within-the-agreement).
+   [revised brief](../docs/OPERATING_GUIDE.md#repair-or-restore-a-drifted-checkout) within the
+   agreement. The number of repairs
+   [is limited](../roles/coordinator.md#work-within-the-agreement).
 
    If [the checkout drifted](../docs/OPERATING_GUIDE.md#repair-or-restore-a-drifted-checkout),
-   restore the pinned state, or return to building with `repair`.
-   Have the Builder restore missing guides and check directories before you integrate again.
-   If configured checks must change, use `repair`, have the Builder change them, then commit
-   and integrate. Integrate each reviewed repair and get a new verdict.
+   restore the pinned state, or return to building with `repair`. Restore an altered
+   agreement or a changed project identity first. Have the known problems resolved before you
+   integrate again. The Builder restores missing guides and check directories. If configured
+   checks must change, use `repair`, have the Builder change them, then commit and integrate.
+   Integrate each reviewed repair and get a new verdict.
 7. **Complete or cancel.** Use `complete` once every check has passed and a review of those
    results is a pass. Then [report](../roles/coordinator.md#report-to-the-user). An OpenSpec
    change can span several runs. Keep it active meanwhile, verify against its active files,
@@ -79,15 +85,24 @@ project. Run each command in the feature worktree as
    [check the combined candidate](../roles/coordinator.md#check-what-you-land), land it and
    clean up. Neumann Factory uses
    [its landing script](../docs/OPERATING_GUIDE.md#land-and-clean-up-your-feature), and other
-   projects [their own safe update](../docs/OPERATING_GUIDE.md#update-a-shared-branch-in-another-project).
-   Stop after the applicable delivery steps.
+   projects [their own way](../docs/OPERATING_GUIDE.md#update-a-shared-branch-in-another-project).
+   Update a shared branch only while you hold a lock that all its updaters share, and only if
+   it is still at the tip on which you checked the candidate. Never force the update. If the
+   branch moved, leave that update in place and check a new candidate. Stop after the
+   applicable delivery steps.
 
 ## Return to a run
 
-After an interruption or in a fresh session, read the run's pinned Coordinator role and run
-`resume` in the worktree. Read the handoff, the applicable instructions and the project's
-canonical documents. Consider any mismatch before you dispatch. Look at what interrupted
-work left behind before you continue it or replace a worker. The Factory
+Whoever opens a new Coordinator chat for an existing run first takes the saved settings and
+Factory revision [from `resume`](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch).
+`roles coordinator` is for a new run. A chat that is already open continues without
+confirming its settings.
+
+When you return to a run, also after an interruption or in a fresh session, read its pinned
+Coordinator role and run `resume` in the worktree. Read the handoff, the applicable
+instructions and the project's canonical documents. Consider any mismatch before you
+dispatch. Look at what interrupted work left behind before you continue it or replace a
+worker. The Factory
 [records a worker that ended](../docs/OPERATING_GUIDE.md#after-an-interrupted-invocation)
 with one of your next commands.
 
@@ -111,7 +126,8 @@ else to put in the brief and when to report. These rules hold:
 - **One owner per delivery.** Open one fresh Coordinator for each batch with the settings
   from `roles coordinator`, a self-contained brief and the user's go. Only it changes the run
   and dispatches work in the worktree, through verification, landing and cleanup. If a launch
-  is uncertain, find out what started before you try again.
+  is uncertain, find out what started before you try again. A new chat for a run that has
+  already started [takes its settings from that run](#return-to-a-run).
 - **Stop on hold.** Pass a hold or a correction to the Coordinator at once. It pauses, checks
   for holds right before landing and reports what stopped. Look at the target before you say
   that a landing stopped. Paused work waits for the user.
@@ -122,11 +138,11 @@ else to put in the brief and when to report. These rules hold:
 > rechecks.
 
 Designer hands over the accepted commit and its worktree and stops editing there. Architect
-stays read-only, and the Coordinator creates a dedicated worktree and records the agreement,
-its accepted revision and the exact binding paths before `start`. If the host cannot open a
-background Coordinator, say so and give the user the same brief to open by hand. Correct a
-landed change through a new change, and a running one with an
-[amendment](../roles/coordinator.md#work-within-the-agreement).
+stays read-only. The Coordinator creates a dedicated worktree and, before `start`, records the
+agreement where the project keeps its requirements, with its accepted revision and the exact
+binding paths. If the host cannot open a background Coordinator, say so and give the user the
+same brief to open by hand. Correct a landed change through a new change, and a running one
+with an [amendment](../roles/coordinator.md#work-within-the-agreement).
 
 ### Act on Observer issues
 

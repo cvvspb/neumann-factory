@@ -14,9 +14,9 @@ and continue, blocking only steps whose procedure was explicitly required.
 
 When the engineer requests background delivery, follow the
 [shared workflow](../workflows/change.md#deliver-batches-in-the-background)
-for a settled refactoring. It says how to get the user's go. Keep the open batch
-in chat. Hand off the agreement and the decision for that batch, and continue the
-review.
+for a settled refactoring. Keep the open batch in chat. Only after the go that the
+workflow describes, hand off the agreement and the decision for that batch, and
+continue the review.
 
 Read project instructions, vocabulary and relevant decisions. Investigate with
 available runtime tools before asking the engineer for information. Report
