@@ -20,7 +20,7 @@ class EvidenceSummary:
     unfinished: tuple       # checks without a recorded end, and if they still run
     outstanding: tuple      # required check IDs that cannot support completion
     current_checks: dict    # current result of each required check, or that it is missing
-    executions: dict        # latest execution ID of each check under the pin, which a review covers
+    executions: dict        # latest execution of each check under the pin, and if it was withdrawn, which a review covers
     unsuccessful: tuple     # every check run that failed, did not finish or could not count, with its output files
     altered_outputs: tuple  # problems with the saved output of current results, passed or not
     altered_report: tuple   # the problem with the saved report of the current review, if any
@@ -142,22 +142,30 @@ class Evidence:
                 check.update(outcome="interrupted", finished_at=now(), exit_status=None, outputs=outputs)
         return stopped
 
+    def withdraw_altered(self, progress) -> list[str]:
+        """Record on each current result what is wrong with its output. It never counts again, even once restored."""
+        withdrawn = []
+        for check in self._current_checks(progress).values():
+            if problems := self._find_altered_output(check):
+                check["altered"] = problems
+                withdrawn.append(check["id"])
+        return withdrawn
+
     def summary(self, progress, review) -> EvidenceSummary:
         latest, required = self._current_checks(progress), progress.required_check_ids
         eligible = {check["id"] for check in latest.values() if self._result_problem(check) is None}
-        report_altered = _is_current(review, progress, latest) and not intact(self._directory, review["report"])
+        report_altered = self._is_current(review, progress) and not intact(self._directory, review["report"])
         return EvidenceSummary(
             unfinished=tuple({**{key: item.get(key) for key in ("id", "check_id", "started_at", "output_paths")},
                               "pid": self._process_group(item), "running": self._still_runs(item)} for item in self._checks if item["outcome"] == "running"),
             outstanding=tuple(name for name in required if name not in latest or latest[name]["id"] not in eligible),
             current_checks={name: _describe_result(latest.get(name), eligible) for name in required},
-            executions=_execution_ids(latest),
+            executions=self._name_executions(progress),
             unsuccessful=tuple(
                 {**{key: item.get(key) for key in ("id", "check_id", "outcome", "timeout_seconds")},
                  "output_paths": item.get("output_paths", []), "problem": item.get("error") or item.get("ineligible_reason")}
                 for item in self._checks if "ineligible_reason" in item or _find_capture_problems(item)),
-            altered_outputs=tuple("Check output altered or missing: " + output["path"] for check in latest.values()
-                                  for output in check["outputs"] if not intact(self._directory, output)),
+            altered_outputs=tuple(problem for check in latest.values() for problem in self._find_altered_output(check)),
             altered_report=(("Verifier report altered or missing: " + review["report"]["path"],) if report_altered else ()),
             lines=tuple(self._describe(required, latest, eligible)))
 
@@ -175,8 +183,26 @@ class Evidence:
         return read_signer(local(self._directory, _lock_path(check["id"])))
 
     def _current_checks(self, progress):
-        """Return the latest execution of each check for the pinned integration. Without a pin there is none."""
+        """Return the latest execution of each check under the pin, unless it was withdrawn."""
+        return {name: check for name, check in self._latest_executions(progress).items() if "altered" not in check}
+
+    def _latest_executions(self, progress):
+        """Return the latest execution of each check under the pin. Without a pin there is none."""
         return {check["check_id"]: check for check in self._checks if check["integration"] == progress.integration}
+
+    def _name_executions(self, progress):
+        """Name withdrawn executions too, so that a review from before a check ran again never matches later."""
+        return {name: check["id"] + (" withdrawn" if "altered" in check else "")
+                for name, check in self._latest_executions(progress).items()}
+
+    def _is_current(self, review, progress):
+        """Say if the review registered a report on the latest executions of the pinned integration."""
+        return bool(review and review["outcome"] == "registered" and review["integration"] == progress.integration
+                    and review["checks"] == self._name_executions(progress))
+
+    def _find_altered_output(self, check):
+        return ["Check output altered or missing: " + output["path"]
+                for output in check["outputs"] if not intact(self._directory, output)]
 
     def _result_problem(self, check):
         """Say why a current result cannot support completion, or return None."""
@@ -184,7 +210,7 @@ class Evidence:
             return "Required evidence is failed, unfinished or ineligible: " + check["id"]
         if problems := _find_capture_problems(check):
             return f"The record of check {check['id']} contradicts its pass. " + " ".join(problems)
-        if not all(intact(self._directory, item) for item in check["outputs"]):
+        if self._find_altered_output(check):
             return "Check output hash mismatch: " + check["id"]
         return None
 
@@ -193,7 +219,7 @@ class Evidence:
         if review and not review["settled"]:
             raise Refused(f"Verifier invocation {review['invocation_id']} is awaiting reconciliation.")
         latest = self._current_checks(progress)
-        require(_is_current(review, progress, latest), "Missing current Verifier report.")
+        require(self._is_current(review, progress), "Missing current Verifier report.")
         manifest = read_intact(self._directory, review["capture"])
         capture = json.loads(manifest).get("capture_outputs") if manifest else None
         require(capture and all(intact(self._directory, item) for item in capture),
@@ -240,16 +266,6 @@ def _describe_result(check, eligible):
     if "ineligible_reason" in check:
         described["ineligible_reason"] = check["ineligible_reason"]
     return described
-
-
-def _execution_ids(checks):
-    return {name: check["id"] for name, check in checks.items()}
-
-
-def _is_current(review, progress, latest):
-    """Say if the review registered a report on the latest results of the pinned integration."""
-    return bool(review and review["outcome"] == "registered" and review["integration"] == progress.integration
-                and review["checks"] == _execution_ids(latest))
 
 
 def _lock_path(identity):

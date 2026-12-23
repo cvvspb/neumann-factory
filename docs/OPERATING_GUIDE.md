@@ -922,10 +922,11 @@ Each `integrate` that pins a candidate gets the next number, and every check and
 worker invocation saves the number in force when it started. The Factory works
 out what counts from the numbers, the order of results and the saved files each
 time, and never saves the answer. A check counts if it belongs to the pinned
-integration, is the latest execution of that check, passed with a sound capture
-and has intact output. A review counts if it is the run's latest Verifier
-invocation, belongs to the pinned integration and covers the latest check
-executions. While the run is building, nothing counts.
+integration, is the latest execution of that check, passed with a sound capture,
+has intact output and was not withdrawn because its output was found altered. A
+review counts if it is the run's latest Verifier invocation, belongs to the pinned
+integration and covers the latest check executions. While the run is building,
+nothing counts.
 
 Each save writes a hash of the record's whole content into `run.json`, and
 commands refuse a record that was edited outside the Factory. As with every other
@@ -938,11 +939,16 @@ checkout, so move the folder of a run that you cancelled this way out of
 Each configured check writes under `checks/check-<execution-id>/`. Its record
 includes the integration number, command, before and after checkout, output paths
 and hashes. If a check fails, restore any drift and retry `integrate` on the
-same candidate. This keeps the number and runs only the checks that do not count,
-including one whose saved output was altered. If another current output is altered
-while a check runs, that check does not count, even after you restore the file.
-No further check starts while the damage is there. After any check runs again, you
-need a new review.
+same candidate. This keeps the number and runs only the checks that do not count.
+
+If `integrate` finds altered output of a current result on the pinned candidate, it
+records what it found with that execution before any check starts. The result and
+the review of it then stop counting for good, even if the retry stops early and you
+restore the file, and later changes to its files do not matter. `integrate` runs
+the check again. If another current output is altered while a check runs, the
+running check does not count, even after you restore the file. No further check
+starts until you restore the file or run `integrate` again. After any check runs
+again, you need a new review.
 
 Use `dispatch` for the Verifier. It can start while a check fails and sees the
 current results. Use `complete` once every check has passed and the review of
@@ -1042,8 +1048,9 @@ Each successful repair uses one of the run's ten repairs, preserves history
 and withdraws previous verification. Retrying a check, inspecting a run,
 taking over or submitting a refused request leaves the count unchanged.
 A moved candidate and a missing guide or check directory stop integration, a
-Verifier review and completion. Altered check output stops a Verifier review and
-completion until `integrate` runs that check again. `repair` and Builder dispatch
+Verifier review and completion. Altered check output stops a Verifier review until
+you restore it or `integrate` withdraws that result. After a withdrawal, completion
+needs a new pass of that check and a new review. `repair` and Builder dispatch
 go ahead and list all of these under `known_problems`. An altered agreement or
 a changed project identity stops both. Have the Builder restore unavailable guides
 and directories before reintegrating. A missing or unsafe directory cannot redirect

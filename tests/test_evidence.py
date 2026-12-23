@@ -53,7 +53,9 @@ class SavedEvidenceTests(unittest.TestCase):
         pending = {key: value for key, value in self.review.items() if key != "settlement"}
         newer = {"id": str(uuid.uuid4())}
         failed = self.check | {"id": "again", "outcome": "failed", "exit_status": 1}
+        withdrawn = self.check | {"altered": ["Check output altered or missing: checks/unit/stdout"]}
         covering_none = self.review | {"context": {"checks": {}}}
+        after_withdrawal = self.review | {"context": {"checks": {"unit": "unit withdrawn"}}}
         for label, records, problem in (
             ("no review", {"reviews": []}, "Missing current Verifier report."),
             ("review in progress", {"reviews": [pending]}, "awaiting reconciliation"),
@@ -63,6 +65,13 @@ class SavedEvidenceTests(unittest.TestCase):
             ("earlier integration", {"reviews": [self.review | {"integration": 0}]}, "Missing current Verifier report."),
             ("other checks", {"reviews": [covering_none]}, "Missing current Verifier report."),
             ("newer check", {"checks": [self.check, self.check | {"id": "again"}]}, "Missing current Verifier report."),
+            ("withdrawn check", {"checks": [withdrawn]}, "Missing current Verifier report."),
+            ("pass before a withdrawn check", {"checks": [self.check, withdrawn | {"id": "again"}]},
+             "Missing current Verifier report."),
+            ("review after a withdrawal", {"checks": [withdrawn], "reviews": [after_withdrawal]},
+             "Missing required checks: unit"),
+            ("review before another withdrawal", {"checks": [withdrawn, withdrawn | {"id": "again"}],
+                                                  "reviews": [after_withdrawal]}, "Missing current Verifier report."),
             ("missing check", {"checks": [], "reviews": [covering_none]}, "Missing required checks: unit"),
             ("check of an earlier integration", {"checks": [self.check | {"integration": 0}], "reviews": [covering_none]},
              "Missing required checks: unit"),
@@ -176,6 +185,13 @@ class SavedEvidenceTests(unittest.TestCase):
 
 
 class EvidenceTests(FactoryCase):
+    # Scripts for checks that act differently while a marker file exists in the run's folder.
+    FAIL_UNIT = ("from pathlib import Path; run, = Path('.agent/runs').glob('*/run.json'); "
+                 "raise SystemExit(7 if run.with_name('fail-unit').exists() else 0)")
+    LEAVE_FILE = [sys.executable, "-c", "from pathlib import Path\n"
+                  "run, = Path('.agent/runs').glob('*/run.json')\n"
+                  "if run.with_name('leave-file').exists(): Path('leftover').touch()"]
+
     def change_command(self, script, timeout=3):
         config = json.loads(self.config_path.read_text())
         config["checks"][0].update(argv=[sys.executable, "-B", "-c", script], timeout_seconds=timeout)
@@ -206,6 +222,11 @@ class EvidenceTests(FactoryCase):
         self.assertIn(problem, self.call("resume")["mismatches"])
         self.assertIn(problem, self.report(expected=2).stderr)
         self.assertEqual(self.state(), before)
+        leftover = self.root / "leftover"
+        leftover.touch()
+        self.assertIn("Pinned candidate", self.call("integrate", expected=2).stderr)
+        self.assertEqual(self.state(), before)
+        leftover.unlink()
         output.write_bytes(original_output)
         self.assertEqual(self.call("integrate")["checks"], [])
         self.assertEqual(self.state(), before)
@@ -223,9 +244,10 @@ class EvidenceTests(FactoryCase):
         self.assertEqual(rerun["check_id"], altered["check_id"])
         state = self.state()
         self.assertEqual(self.counting_checks(), [False, True, True])
-        self.assertIn("Check output altered", next(
+        self.assertIn("Withdrew results with altered or missing output: " + altered["id"], next(
             item["reason"] for item in state["history"] if item["event"] == "integrate-retry"))
-        self.assertEqual(state["checks"][:2], [altered, sibling])
+        problem = "Check output altered or missing: " + altered["outputs"][0]["path"]
+        self.assertEqual(state["checks"][:2], [altered | {"altered": [problem]}, sibling])
         self.assertIsNone(self.counting_review())
         self.assertEqual(state["integration"]["number"], 1)
         self.assertEqual(state["run_repairs"], 0)
@@ -234,20 +256,91 @@ class EvidenceTests(FactoryCase):
     def test_integrate_reruns_every_check_with_altered_output(self):
         self.add_check()
         self.start()
-        for check in self.state()["checks"]:
-            (self.directory / check["outputs"][0]["path"]).write_text("Altered evidence.")
+        self.alter_outputs()
         self.assertEqual({(item["check_id"], item["eligible"]) for item in self.call("integrate")["checks"]},
                          {("second", True), ("unit", True)})
         self.assertEqual(self.counting_checks(), [False, False, True, True])
 
-    def add_altering_check(self):
-        """Configure "first", then "second", which alters the output of "first" while the marker exists, then "unit"."""
+    def alter_outputs(self):
+        """Alter the standard output of every saved check. Return what restores each file."""
+        files = [self.directory / check["outputs"][0]["path"] for check in self.state()["checks"]]
+        saved = {file: file.read_bytes() for file in files}
+        for file in files:
+            file.write_text("Altered evidence.")
+        return saved
+
+    def test_a_withdrawn_result_never_returns_even_if_the_retry_stops_early(self):
+        # "second" runs first and leaves an untracked file, which stops the retry before "unit".
+        self.change_command(self.FAIL_UNIT)
+        self.add_check(argv=self.LEAVE_FILE)
+        self.start()
+        self.report()
+        saved = self.alter_outputs()
+        for marker in ("leave-file", "fail-unit"):
+            (self.directory / marker).touch()
+        stopped = json.loads(self.call("integrate", expected=1).stdout)
+        self.assertEqual([check["check_id"] for check in stopped["checks"]], ["second"])
+        for file, data in saved.items():
+            file.write_bytes(data)
+        (self.root / "leftover").unlink()
+        (self.directory / "leave-file").unlink()
+        resumed = self.call("resume")
+        self.assertEqual((resumed["mismatches"], resumed["outstanding_checks"]), ([], ["second", "unit"]))
+        self.assertEqual(resumed["required_checks"]["unit"]["outcome"], "missing")
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+        retried = json.loads(self.call("integrate", expected=1).stdout)
+        self.assertEqual([(check["check_id"], check["outcome"]) for check in retried["checks"]],
+                         [("second", "passed"), ("unit", "failed")])
+        self.report()
+        self.assertIn("failed, unfinished or ineligible", self.call("complete", expected=2).stderr)
+
+    def test_a_withdrawal_is_saved_before_the_first_check_starts(self):
+        from neumann_factory import run as delivery
+
+        self.start()
+        self.report()
+        saved = self.alter_outputs()
+        save = delivery.Run._save
+
+        def stop_after_save(instance, event, reason):
+            save(instance, event, reason)
+            raise KeyboardInterrupt
+
+        root = self.root.resolve()
+        with delivery.lock_checkout(root), patch.object(delivery.Run, "_save", stop_after_save):
+            with self.assertRaises(KeyboardInterrupt):
+                delivery.Run.open(root).integrate()
+        self.assertEqual(self.state()["history"][-1]["event"], "integrate-retry")
+        for file, data in saved.items():
+            file.write_bytes(data)
+        self.assertEqual(self.call("resume")["outstanding_checks"], ["unit"])
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+        self.assertEqual([check["check_id"] for check in self.call("integrate")["checks"]], ["unit"])
+        self.assertEqual(self.counting_checks(), [False, True])
+        self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+
+    def test_later_changes_to_a_withdrawn_result_do_not_matter(self):
+        self.add_altering_check(target="unit", output=1)
+        self.start()
+        self.alter_outputs()
+        (self.directory / "alter").touch()
+        error_output = self.directory / self.state()["checks"][2]["outputs"][1]["path"]
+        self.assertEqual([(check["check_id"], check["eligible"]) for check in self.call("integrate")["checks"]],
+                         [("first", True), ("second", True), ("unit", True)])
+        self.assertEqual(error_output.read_text(), "changed mid-check")
+        self.assertEqual(self.call("resume")["mismatches"], [])
+
+    def add_altering_check(self, target="first", output=0):
+        """Configure "first", "second" and "unit", which run in this order.
+
+        While the marker exists, "second" alters an output of the latest execution of `target`.
+        """
         self.add_check("first", [sys.executable, "-c", "print('first pass')"])
         self.add_check(argv=[sys.executable, "-c", "import json; from pathlib import Path\n"
                              "for marker in Path('.agent/runs').glob('*/alter'):\n"
                              "    checks = json.loads(marker.with_name('run.json').read_bytes())['evidence']['checks']\n"
-                             "    first = [item for item in checks if item['check_id'] == 'first'][-1]\n"
-                             "    (marker.parent / first['outputs'][0]['path']).write_text('changed mid-check')\n"])
+                             f"    target = [item for item in checks if item['check_id'] == {target!r}][-1]\n"
+                             f"    (marker.parent / target['outputs'][{output}]['path']).write_text('changed mid-check')\n"])
 
     def test_a_check_does_not_count_if_another_output_was_altered_while_it_ran(self):
         self.add_altering_check()
@@ -277,8 +370,7 @@ class EvidenceTests(FactoryCase):
     def test_a_retry_replaces_altered_output_but_stops_at_new_damage(self):
         self.add_altering_check()
         self.start()
-        for check in self.state()["checks"]:
-            (self.directory / check["outputs"][0]["path"]).write_text("Altered evidence.")
+        self.alter_outputs()
         marker = self.directory / "alter"
         marker.touch()
         stopped = json.loads(self.call("integrate", expected=1).stdout)
@@ -447,8 +539,7 @@ class EvidenceTests(FactoryCase):
             self.assertEqual(check["integration"], initial["integration"]["number"])
 
     def start_toggleable_evidence_check(self):
-        self.change_command("from pathlib import Path; run, = Path('.agent/runs').glob('*/run.json'); "
-                            "raise SystemExit(7 if run.with_name('fail-unit').exists() else 0)")
+        self.change_command(self.FAIL_UNIT)
         self.add_check()
         self.create_run()
         failure = self.directory / "fail-unit"
@@ -494,9 +585,7 @@ class EvidenceTests(FactoryCase):
 
     def test_a_check_missing_after_a_repair_is_not_shown_with_its_earlier_pass(self):
         # "second" sorts first and leaves an untracked file, so "unit" cannot run after the repair.
-        self.add_check(argv=[sys.executable, "-c", "from pathlib import Path\n"
-                             "run, = Path('.agent/runs').glob('*/run.json')\n"
-                             "if run.with_name('leave-file').exists(): Path('leftover').touch()"])
+        self.add_check(argv=self.LEAVE_FILE)
         self.start()
         self.call("repair")
         (self.directory / "leave-file").touch()

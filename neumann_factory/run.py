@@ -46,7 +46,6 @@ class _Inputs:
     fingerprint: str
     changed: list       # problems with what the run protects
     drift: list         # problems that new work can resolve
-    altered: list       # altered check outputs, which integration replaces by running the check again
 
 
 class CheckoutBusy(Refused):
@@ -244,7 +243,7 @@ def _dispatch_once(project, requested_role, choices, brief, *, fallback=None):
             instance = Run.open(project)
             run = instance.directory
             worker, selection, checkout, inputs = instance.prepare_dispatch(requested_role, choices)
-            problems = inputs.drift + inputs.altered
+            problems = inputs.drift
             assignment = _read_saved_assignment(run, instance.progress.assignment)
             instructions = role.read_instructions(run, instance.inputs, worker)
             worker_fds = leases.enter_context(lock_builder(project)) if worker == "builder" else ()
@@ -539,7 +538,8 @@ class Run:
         with lock_builder(self.root):
             pass
         candidate = read_candidate(self.root)
-        inputs = self._read_integration_inputs(candidate)
+        withdrawn = self.evidence.withdraw_altered(self.progress)
+        inputs = self._read_checked_inputs(candidate)
         require(not candidate["status"], "Integration needs a clean committed candidate:\n" + candidate["status"])
         activities = []
         initial = state["phase"] == "building"
@@ -555,26 +555,23 @@ class Run:
             state.update(candidate=candidate, phase="verifying", integration={
                 "number": state["integration"]["number"] + 1, "commit": candidate["commit"]})
             activities.insert(0, f"Integrated candidate {candidate['commit']} and entered verifying.")
+        if withdrawn:
+            activities.append("Withdrew results with altered or missing output: " + ", ".join(withdrawn) + ".")
         outstanding = self.captured.outstanding
         if outstanding and not initial:
-            activities += ["Retried outstanding checks on the pinned candidate.",
-                           *(problem + "." for problem in inputs.altered)]
+            activities.append("Retried outstanding checks on the pinned candidate.")
         if activities:
             self._save("integrate" if initial else "integrate-retry", " ".join(activities))
         checks = []
         problem = None
-
-        def verify_checkout(checkout):
-            self._read_checked_inputs(checkout, replaced=inputs.altered)
-
         for check_id in outstanding:
             try:
                 observed = read_candidate(self.root)
-                verify_checkout(observed)
+                self._read_checked_inputs(observed)
             except (OSError, ValueError, KeyError, TypeError, Refused) as error:
                 problem = str(error)
                 break
-            result = self.evidence.run_check(check_id, self.progress, observed, self._save, verify_checkout)
+            result = self.evidence.run_check(check_id, self.progress, observed, self._save, self._read_checked_inputs)
             checks.append(result)
             if result["outcome"] == "interrupted":
                 break
@@ -624,8 +621,7 @@ class Run:
                                  "path": path, "sha256": digest(data)})
         state.update(phase="building", candidate=None, accepted_input_fingerprint=_accepted_fingerprint(
             state, map(_input_identity, state["inputs"])))
-        return {**self._save("amend", f"Amended the agreement with {path}."),
-                "known_problems": inputs.drift + inputs.altered}
+        return {**self._save("amend", f"Amended the agreement with {path}."), "known_problems": inputs.drift}
 
     def repair(self, *, assignment=None, approval=None):
         """Start a new attempt or revised assignment, releasing the pin.
@@ -640,8 +636,7 @@ class Run:
             require(exhausted, "This run still has repairs left. Approval applies once they are used.")
         brief = _read_assignment(assignment) if assignment else None
         self._begin()
-        inputs = self._read_protected_inputs()
-        problems = inputs.drift + inputs.altered
+        problems = self._read_protected_inputs().drift
         if approval is not None:
             self._state["history"].append({"at": now(), "event": REPAIR_APPROVAL, "reason": approval.strip()})
         description = self._advance_assignment(brief)
@@ -746,17 +741,10 @@ class Run:
                                "text": data.decode() if data is not None else None})
         return amendments
 
-    def _read_integration_inputs(self, checkout):
-        """Read inputs to integrate with. Altered output is no obstacle, because integration replaces those results."""
+    def _read_checked_inputs(self, checkout):
+        """Read inputs that verification can rely on."""
         inputs = self._inspect_inputs(checkout)
         problems = inputs.changed + inputs.drift
-        require(not problems, "; ".join(problems))
-        return inputs
-
-    def _read_checked_inputs(self, checkout, *, replaced=()):
-        """Read inputs that verification can rely on. `replaced` is the altered output that integration found at its start."""
-        inputs = self._read_integration_inputs(checkout)
-        problems = [problem for problem in inputs.altered if problem not in replaced]
         require(not problems, "; ".join(problems))
         return inputs
 
@@ -784,9 +772,8 @@ class Run:
                 drift.append(CANDIDATE_DRIFT)
             if fingerprint != state["accepted_input_fingerprint"]:
                 drift.append(INPUT_DRIFT)
-        drift += guide_problems + check_directory_problems(self.root, config["checks"])
-        return _Inputs(config, entries, fingerprint, changed + self._find_artifact_problems(), drift,
-                       list(self.captured.altered_outputs))
+        drift += [*guide_problems, *check_directory_problems(self.root, config["checks"]), *self.captured.altered_outputs]
+        return _Inputs(config, entries, fingerprint, changed + self._find_artifact_problems(), drift)
 
     def _running_revision(self):
         return running_revision(self.facts.framework_revision, self._state["inputs"])
@@ -794,7 +781,7 @@ class Run:
     def _find_mismatches(self, checkout=None):
         try:
             inputs = self._inspect_inputs(checkout)
-            return [*inputs.changed, *inputs.drift, *inputs.altered, *self.captured.altered_report]
+            return [*inputs.changed, *inputs.drift, *self.captured.altered_report]
         except (OSError, ValueError, KeyError, TypeError, Refused) as error:
             if self._state["candidate"] is not None and checkout is not None and checkout != self._state["candidate"]:
                 return ["Cannot resolve current inputs: " + str(error), CANDIDATE_DRIFT]
