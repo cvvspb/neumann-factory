@@ -101,6 +101,24 @@ class LandingTests(LandingFixture):
         self.invoke("cleanup", attempt)
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
 
+    def test_a_record_changed_by_hand_authorizes_no_landing(self):
+        attempt = self.prepare()
+        elsewhere = self.area / "linked"
+        elsewhere.symlink_to(self.home)
+        for problem, changes in (
+                ("fits no kind of landing", {"runs": []}), ("fits no kind of landing", {"scope": "README.md"}),
+                ("No evidence is recorded for run run", {"evidence": []}),
+                ("Combined project identity changed", {"project_id": "another"}),
+                ("Unsafe evidence archive", {"archive": ""}), ("Unsafe evidence archive", {"archive": str(elsewhere)})):
+            with self.subTest(changes=changes), self.damage(attempt, **changes):
+                self.land(attempt, error=problem)
+        write_command(self.checker, "#!/bin/sh\nexit 42\n")
+        saved = [key for key in self.prepared(attempt) if key.endswith("checks")]
+        with self.damage(attempt, **{key: [] for key in saved}):
+            self.land(attempt, error="Required checks failed: first (failed")
+        self.assertEqual(len(list(attempt.parent.glob("checks-*/*/result.json"))), 2)
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), self.base)
+
     def test_landing_that_changes_the_factory_sources_can_finish(self):
         # The script runs from the primary checkout, whose files the fast-forward replaces while it runs.
         factory = self.copy_factory(self.primary)
@@ -324,6 +342,10 @@ fi
         # still prevents this attempt from advancing main.
         write_command(self.checker, "#!/bin/sh\nexit 0\n")
         self.land(attempt, error="Target lock is held")
+        # A changed source shows before the script asks for that lock.
+        output = record.parent / "checks/first/stdout"
+        write_command(self.checker, f"#!/bin/sh\necho altered > {shlex.quote(str(output))}\n")
+        self.land(attempt, error=f"Run evidence missing or changed: {output}")
         self.assertEqual((self.lock / "owner").read_text(), "another Coordinator")
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), self.base)
 

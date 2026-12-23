@@ -564,7 +564,8 @@ worktree and leaves the feature branch alone. Keep the printed `attempt.json` pa
 - **README edits.** Every commit must edit only the existing root README, so a second
   file that was changed and restored is refused too. So is a checkout that holds runs.
   The link check compares links, images and reference definitions with tracked files and
-  Markdown headings. It ignores code examples and uses no network.
+  Markdown headings. It ignores code examples and uses no network, and it does not recognise
+  HTML links or links in text that is indented by four spaces after a blank line.
 
 **2. Check the candidate**, also after a clean rebase. For a run, compare the verified
 feature diff, the listed changes on `main` and the combined diff. Look for interactions
@@ -608,7 +609,8 @@ unchanged. If the script was killed, look at `main`.
   the tip of `main`, and deliver it in a new run. README edits need no run.
 - **`main` changed the folder of specs.** Bring that edit into the feature branch, have
   the user accept the result and prepare again. Rebase the branch instead of merging,
-  because the later delivery refuses a merge commit.
+  because the later delivery refuses a merge commit. An edit that `main` already undid
+  does not count.
 - **The target moved.** Prepare again, check the new candidate and name it to `land`.
 - **A check failed.** Fix the cause on the feature branch, for a run through a Builder in
   another run. If only the environment was at fault, repeat `land`.
@@ -622,12 +624,12 @@ unchanged. If the script was killed, look at `main`.
   its process and any Git command it started have stopped, and that `main` and the primary
   checkout hold no half-finished update. Then remove the `owner` file and the empty folder
   with `rmdir`.
-- **Preparation was interrupted.** Prepare again. Cleanup may later name the abandoned
-  detached worktree. Look at it, then remove it with `git worktree remove`, with `--force`
-  if it holds only what the script made. Delete a leftover empty folder by hand.
-- **Evidence, a run or the feature checkout changed.** Restore the files, or find out who
-  added the work. Added work needs its own verification in a run before you prepare again.
-  New README edits only need the new preparation.
+- **Preparation was interrupted.** Prepare again. Cleanup may later name or leave the
+  abandoned detached worktree. Look at it, then remove it with `git worktree remove`, with
+  `--force` if it holds only what the script made. Delete a leftover empty folder by hand.
+- **Evidence, a run, the attempt record or the feature checkout changed.** Restore the
+  files, or find out who added the work. Added work needs its own verification in a run
+  before you prepare again. New README edits only need the new preparation.
 - **`land` was interrupted.** If `main` contains the candidate, run `cleanup`. If not,
   repeat `land`.
 - **Cleanup is incomplete.** The landing stands, so report it separately. Look at what the

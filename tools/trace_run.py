@@ -4,10 +4,12 @@ import os
 import sys
 
 if __name__ == "__main__":
-    # Python searches this folder first, and PYTHONPATH can name the one above. Drop both, so that a stray file
-    # cannot replace a standard-library module.
-    HERE = os.path.dirname(os.path.realpath(__file__))
-    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry) not in (HERE, os.path.dirname(HERE))]
+    FACTORY = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    # Python can search the Factory folder and tools/, by any spelling of their paths. Drop both, so that a stray file
+    # there cannot replace a standard-library module. neumann-factory and tools/land.py have the same lines.
+    OWN = [folder for folder in (FACTORY, os.path.join(FACTORY, "tools")) if os.path.isdir(folder)]
+    sys.path[:] = [entry for entry in sys.path if not os.path.isdir(entry or ".")
+                   or not any(os.path.samefile(entry or ".", folder) for folder in OWN)]
 
 import argparse
 import json
@@ -18,7 +20,6 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.pycache_prefix = os.devnull
     # Load the package beside this folder and nothing else from the checkout.
-    FACTORY = os.path.dirname(HERE)
     sys.path.insert(0, FACTORY)
     import neumann_factory
     sys.path.remove(FACTORY)

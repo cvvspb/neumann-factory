@@ -46,8 +46,9 @@ class ReadmeLandingTests(LandingFixture):
         tip = self.advance()
         attempt = self.prepare()
         prepared = self.prepared(attempt)
-        self.assertEqual([check["id"] for check in prepared["checks"]], ["diff", "links"])
         landed = self.land(attempt)
+        request, = attempt.parent.glob("checks-*/request.json")
+        self.assertEqual([check["id"] for check in json.loads(request.read_bytes())["checks"]], ["diff", "links"])
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD~2"), tip)
         self.assertIn("4 local links checked", self.outputs(attempt))
@@ -66,6 +67,16 @@ class ReadmeLandingTests(LandingFixture):
                 ("links", ("exists.ignored", "docs/readme.md", "#absent", "docs/README.md#hidden", "../image.png")),
             "New line  \n": ("diff", ("trailing whitespace",)),
             "[Guide][instructions]\n": ("links", ("missing reference [instructions]",)),
+            # Links that go on in the next line of their paragraph. Code stays out, and the two lone ` marks are in
+            # different blocks, so they are no code either.
+            "A [split](\nnext-line) link, a [split\ntext](text-line), `code\n[span](code-1)` and a ` mark\n"
+            "- An [item](\n    item-line)\n    ```\n    [fenced](code-2)\n    ```\n- Another ` mark\n\n"
+            "> A [quoted](\n> <quote-line> \"With\n> a title\")\n\n![image](\n  image-line)\n\n"
+            "[definition]:\n  definition-line\n\n    [indented](\n    code-3)\n\n[Use][the\nlabel]\n":
+                ("links", ("README.md:1: missing target next-line", "README.md:3: missing target text-line",
+                           "README.md:5: missing target item-line", "README.md:12: missing target quote-line",
+                           "README.md:16: missing target image-line", "README.md:19: missing target definition-line",
+                           "README.md:25: missing reference [the label]")),
         }
         for text, (check, problems) in cases.items():
             with self.subTest(text=text):
@@ -74,6 +85,7 @@ class ReadmeLandingTests(LandingFixture):
                 self.land(attempt, error=f"Required checks failed: {check} (failed")
                 for problem in problems:
                     self.assertIn(problem, self.outputs(attempt))
+                self.assertNotIn("code-", self.outputs(attempt))
                 self.restart()
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), self.base)
 
@@ -110,6 +122,9 @@ class ReadmeLandingTests(LandingFixture):
 
     def test_a_checkout_with_runs_or_other_work_is_refused(self):
         self.edit("Updated\n")
+        for empty in ("--run", "--specs"):
+            self.prepare(empty, "", error="letters, digits" if empty == "--run" else "invalid change name")
+        self.assertFalse(self.landings.exists())
         run = self.project / ".agent/runs/run/run.json"
         self.write(self.project, run.relative_to(self.project), "{}")
         self.prepare(error="This checkout holds runs")
@@ -147,6 +162,23 @@ class ReadmeLandingTests(LandingFixture):
         self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
         # The candidate of the first attempt went too.
         self.assertFalse(Path(self.prepared(first)["worktree"]).exists())
+
+    def test_a_record_changed_by_hand_lands_nothing_else(self):
+        self.edit("[Broken](missing)\n")
+        attempt = self.prepare()
+        saved = [key for key in self.prepared(attempt) if key.endswith("checks")]
+        with self.damage(attempt, **{key: [] for key in saved}):
+            self.land(attempt, error="Required checks failed: links (failed")
+        candidate = Path(self.prepared(attempt)["worktree"])
+        self.write(candidate, "README.md", "Fixed\n")
+        self.write(candidate, "docs/README.md", "Another change\n")
+        head = self.commit(candidate)
+        observed = {**self.prepared(attempt)["candidate"], "head": head}
+        with self.damage(attempt, candidate=observed):
+            self.land(attempt, error="Any other change needs a run")
+        with self.damage(attempt, candidate=observed, scope=None):
+            self.land(attempt, error="fits no kind of landing")
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), self.base)
 
     def test_an_interrupted_cleanup_continues_from_the_same_record(self):
         self.edit("Updated\n")

@@ -4,10 +4,12 @@ import os
 import sys
 
 if __name__ == "__main__":
-    # Python searches this folder first, and PYTHONPATH can name the one above. Drop both, so that a stray file
-    # cannot replace a standard-library module.
-    HERE = os.path.dirname(os.path.realpath(__file__))
-    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry) not in (HERE, os.path.dirname(HERE))]
+    FACTORY = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    # Python can search the Factory folder and tools/, by any spelling of their paths. Drop both, so that a stray file
+    # there cannot replace a standard-library module. neumann-factory and tools/trace_run.py have the same lines.
+    OWN = [folder for folder in (FACTORY, os.path.join(FACTORY, "tools")) if os.path.isdir(folder)]
+    sys.path[:] = [entry for entry in sys.path if not os.path.isdir(entry or ".")
+                   or not any(os.path.samefile(entry or ".", folder) for folder in OWN)]
 
 import argparse
 from contextlib import contextmanager
@@ -25,13 +27,13 @@ if __name__ == "__main__":
     sys.pycache_prefix = os.devnull
     # Load the package beside this folder and nothing else from the checkout. All of it loads now, because a landing
     # can replace these files while this script runs.
-    FACTORY = os.path.dirname(HERE)
     sys.path.insert(0, FACTORY)
     import neumann_factory
     sys.path.remove(FACTORY)
 
 from neumann_factory import common, observer
-from neumann_factory.common import Refused, atomic, digest, explain, hold_lock, intact, local, now, read_json, require
+from neumann_factory.common import (Refused, atomic, digest, explain, hold_lock, intact, local, now, read_json, require,
+                                    slug)
 from neumann_factory.evidence import OUTPUT_NAMES, run_command
 from neumann_factory.project import effective_check, read_project_configuration, resolve_commit
 from neumann_factory.run import Run, lock_builder, lock_checkout
@@ -151,7 +153,17 @@ def target(primary, tip=None):
     return observed
 
 
-# What lands. Each plan answers for one kind of landing, and the later steps follow the saved attempt.
+# What lands. Each plan answers for one kind of landing. The runs and the scope of the saved attempt say which it is.
+
+
+def kind_of(attempt):
+    """Return "run", "specs" or "readme". A record that fits none of them authorizes nothing."""
+    runs, scope = attempt["runs"], attempt["scope"]
+    if runs and scope is None:
+        return "run"
+    require(not runs and isinstance(scope, str) and re.fullmatch(rf"{re.escape(README)}|{CHANGES}/{CHANGE}", scope),
+            "This attempt record fits no kind of landing. It was changed after preparation.")
+    return "readme" if scope == README else "specs"
 
 
 def change_folder(name):
@@ -198,7 +210,7 @@ def plan_run(primary, project, tip, run_id):
     cited = sorted(set(PROPOSAL_REFERENCE.findall("\n".join(delivery.read_agreement()))) - {"archive"})
     pinned = {commit for run in runs for commit in
               (run.facts.starting_commit, (run.progress.candidate or {}).get("commit")) if commit}
-    return {"feature": feature, "project_id": project_id, "checks": checks, "runs": ids,
+    return {"feature": feature, "project_id": project_id, "source_checks": checks, "runs": ids,
             "evidence": records + [{"path": f"{run_id}/{item['path']}", "sha256": item["sha256"]}
                                    for item in completion.relied_on],
             "revisions": sorted(full_commit(primary, commit) for commit in pinned),
@@ -219,15 +231,12 @@ def plan_specs(primary, project, tip, folder):
 
 
 def plan_readme(primary, project, tip):
-    """Land the commits of the branch with two checks of their own instead of the configured ones."""
+    """Take the commits of the branch, if they edit nothing but the README."""
     require(not saved_runs(project), "This checkout holds runs. Land the completed one with --run.")
     feature = resolve_commit(project, "HEAD")
     require_no_merges(primary, tip, feature)
     require_readme_edits(primary, tip, feature)
-    links = [sys.executable, "-I", "-B", str(Path(__file__).resolve().with_name("readme_links.py"))]
-    return {"feature": feature, "project_id": project_settings(project)[0],
-            "checks": [effective_check({"id": "diff", "argv": ["git", "diff", "--check", tip, "HEAD", "--"]}),
-                       effective_check({"id": "links", "argv": links})]}
+    return {"feature": feature, "project_id": project_settings(project)[0]}
 
 
 def require_readme_edits(root, tip, commit):
@@ -238,17 +247,28 @@ def require_readme_edits(root, tip, commit):
 
 
 def require_scope(attempt, candidate):
-    """Refuse a candidate that changes more than the file or folder this landing is for. A run can change anything."""
-    tip, scope = attempt["tip"], attempt["scope"]
-    if scope == README:
-        require_readme_edits(candidate, tip, "HEAD")
-        require(listing(candidate, tip, README) != listing(candidate, "HEAD", README), "The README edits cancel out.")
-    elif scope:
-        changed = git(candidate, "diff", "--name-only", "--no-renames", "-z", tip, "HEAD", "--").split("\0")
-        require(git(candidate, "rev-list", f"{tip}..HEAD").count("\n") == 1
+    """Refuse a commit that changes more than the file or folder this landing is for. A run can change anything."""
+    primary, tip, scope, kind = Path(attempt["primary"]), attempt["tip"], attempt["scope"], kind_of(attempt)
+    if kind == "readme":
+        require_readme_edits(primary, tip, candidate)
+        require(listing(primary, tip, README) != listing(primary, candidate, README), "The README edits cancel out.")
+    elif kind == "specs":
+        changed = git(primary, "diff", "--name-only", "--no-renames", "-z", tip, candidate, "--").split("\0")
+        require(git(primary, "rev-list", f"{tip}..{candidate}").count("\n") == 1
                 and all(Path(name).is_relative_to(scope) for name in changed if name)
-                and listing(candidate, "HEAD", scope) == listing(candidate, attempt["feature"], scope),
+                and listing(primary, candidate, scope) == listing(primary, attempt["feature"], scope),
                 f"The candidate must be one commit with {scope} exactly as on the feature branch and nothing else.")
+
+
+def required_checks(attempt, candidate):
+    """Read the checks from the candidate each time. The saved record can only add some, so damage to it leaves none out."""
+    project_id, configured = project_settings(candidate)
+    require(project_id == attempt["project_id"], "Combined project identity changed.")
+    if kind_of(attempt) == "readme":
+        links = [sys.executable, "-I", "-B", str(Path(__file__).resolve().with_name("readme_links.py"))]
+        return [effective_check({"id": "diff", "argv": ["git", "diff", "--check", attempt["tip"], "HEAD", "--"]}),
+                effective_check({"id": "links", "argv": links})]
+    return attempt["source_checks"] + [check for check in configured if check not in attempt["source_checks"]]
 
 
 # The source checkout
@@ -260,7 +280,7 @@ def lock_source(attempt):
 
     A checkout that stays can have a running worker, so such a landing only excludes another one of the same specs.
     """
-    if attempt["keep_source"]:
+    if kind_of(attempt) == "specs":
         path = git_dir(Path(attempt["primary"]), "--git-common-dir") / f"neumann-factory/{attempt['scope']}.lock"
         path.parent.mkdir(parents=True, exist_ok=True)
         with hold_lock(path, f"Another landing of {attempt['scope']} is running.") as lock:
@@ -275,7 +295,7 @@ def verify_source(attempt):
     """Require the clean feature with the runs and evidence judged at preparation, or the folder of specs as committed."""
     primary, project, scope = Path(attempt["primary"]), Path(attempt["project"]), attempt["scope"]
     owned(primary, project, attempt["feature_ref"])
-    if attempt["keep_source"]:
+    if kind_of(attempt) == "specs":
         edits = git(project, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none",
                     "--", scope)
         require(not edits and not hides_edits(project, scope), f"Commit or undo the edits to {scope} first.")
@@ -292,13 +312,27 @@ def verify_source(attempt):
 
 def verify_evidence(runs, attempt):
     """Compare the run records and the files behind the completion decision, in the checkout or its archive."""
+    recorded = {item["path"] for item in attempt["evidence"]}
+    for run_id in attempt["runs"]:
+        require(f"{run_id}/run.json" in recorded, f"No evidence is recorded for run {run_id}.")
     for item in attempt["evidence"]:
         require(intact(runs, item), f"Run evidence missing or changed: {runs / item['path']}")
 
 
+def landing_home(attempt):
+    """Return the folder for the attempts at a landing: beside the delivery run's artifacts, or in the archive."""
+    if kind_of(attempt) == "run":
+        return local(Path(attempt["project"]), RUNS / attempt["runs"][0] / "artifacts")
+    return Path(attempt["archive"]) / "landings"
+
+
 def archived(attempt, path):
     """Return where a path has its copy after cleanup. The evidence of a landing without a run is there from the start."""
-    return Path(attempt["archive"]) / path.relative_to(attempt["project"]) if attempt["runs"] else path
+    if kind_of(attempt) != "run":
+        return path
+    archive = Path(attempt["archive"])
+    require(archive.is_absolute() and archive.resolve() == archive, f"Unsafe evidence archive: {archive}")
+    return local(archive, path.relative_to(attempt["project"]))
 
 
 # The candidate
@@ -319,10 +353,10 @@ def capture(root, folder, definition, locks, *, checkout=None):
         env = {**os.environ, "PATH": os.pathsep.join([str(binaries), os.environ["PATH"]])}
     run_command(root, folder, result, definition, locks, env)
     save(folder / "result.json", result)
-    if result["outcome"] == "interrupted":
-        raise KeyboardInterrupt
     result["after"] = observe(root)
     save(folder / "result.json", result)
+    if result["outcome"] == "interrupted":
+        raise KeyboardInterrupt
     return result
 
 
@@ -358,37 +392,38 @@ def prepare(args):
             "Use a dedicated local feature branch.")
     owned(primary, project, feature_ref)
     attempt = {"primary": str(primary), "project": str(project), "feature_ref": feature_ref,
-               "scope": README if args.readme else args.specs,      # All that the candidate can change, or None.
-               "keep_source": bool(args.specs),                     # Cleanup leaves the branch and its checkout.
-               "configured_checks": not args.readme,                # The candidate's own configuration adds its checks.
-               "checks": [], "runs": [], "evidence": [], "revisions": [], "changes": [], "archived": {}}
+               "scope": README if args.readme else args.specs,      # All that the candidate can change, or None for a run.
+               "runs": [] if args.run is None else [args.run],
+               "source_checks": [], "evidence": [], "revisions": [], "changes": [], "archived": {}}
+    kind = kind_of(attempt)
     with lock_source(attempt) as locks:
         tip = attempt["tip"] = target(primary)["head"]
-        if args.run:
+        if kind == "run":
             attempt.update(plan_run(primary, project, tip, args.run))
-        elif args.specs:
+        elif kind == "specs":
             attempt.update(plan_specs(primary, project, tip, args.specs))
         else:
             attempt.update(plan_readme(primary, project, tip))
         verify_source(attempt)
         feature, scope = attempt["feature"], attempt["scope"]
-        if attempt["keep_source"] and listing(primary, tip, scope) == listing(primary, feature, scope):
+        if kind == "specs" and listing(primary, tip, scope) == listing(primary, feature, scope):
             print(f"Local main already has {scope} exactly as on the feature branch. Nothing to land. Main: {tip}")
             return
         archive = (Path.home() / ".local/share/neumann-factory/archive" / attempt["project_id"]).resolve()
         require(not archive.is_relative_to(project) and not archive.is_relative_to(primary),
                 "The evidence archive must be outside the project worktrees.")
-        home = local(project, RUNS / args.run / "artifacts") if args.run else archive / "landings"
+        attempt["archive"] = str(archive)
+        home = landing_home(attempt)
         home.mkdir(parents=True, exist_ok=True)
         folder = Path(tempfile.mkdtemp(prefix="landing-", dir=home))
         candidate = Path(tempfile.mkdtemp(prefix="neumann-candidate-")).resolve()
         require(not candidate.is_relative_to(project) and not candidate.is_relative_to(primary),
                 "The candidate worktree must be outside the source and primary worktrees.")
-        attempt.update(archive=str(archive), home=str(home), worktree=str(candidate))
+        attempt["worktree"] = str(candidate)
         path = folder / "attempt.json"
         save(path, attempt)
         print(f"Attempt: {path}\nDetached candidate worktree: {candidate}", flush=True)
-        if attempt["keep_source"]:
+        if kind == "specs":
             start, steps = tip, {
                 "restore": ["git", "restore", "--source", feature, "--staged", "--worktree", "--", scope],
                 "commit": ["git", "commit", "-m", f"Propose OpenSpec change {Path(scope).name}"]}
@@ -422,11 +457,8 @@ def finish_prepare(path, attempt):
         require(clean(observed) and not observed["ref"], "Finish the detached rebase and commit any resolution.")
         require_linear(candidate, attempt["tip"], observed["head"])
         require(observed["head"] != attempt["tip"], "Local main already contains this work.")
-        require_scope(attempt, candidate)
-        project_id, checks = project_settings(candidate)
-        require(project_id == attempt["project_id"], "Combined project identity changed.")
-        if attempt["configured_checks"]:
-            attempt["checks"] += [check for check in checks if check not in attempt["checks"]]
+        require_scope(attempt, observed["head"])
+        checks = required_checks(attempt, candidate)
         attempt["candidate"] = observed
         attempt.setdefault("replayed", observed["head"])
         save(path, attempt)
@@ -434,7 +466,7 @@ def finish_prepare(path, attempt):
     if attempt["runs"]:
         print(f"{describe_unseen(attempt['unseen'])}\nOpenSpec changes archived: "
               f"{', '.join(attempt['changes']) or 'none, the agreement cites no active change'}")
-    print(f"Checks: {', '.join(check['id'] for check in attempt['checks'])}\n"
+    print(f"Checks: {', '.join(check['id'] for check in checks)}\n"
           f"Candidate: {observed['head']}\nReview checkout: {candidate}\nAttempt: {path}")
 
 
@@ -541,18 +573,21 @@ def land(path, attempt, named):
         checkout = candidate_owner(attempt)
         require(observe(checkout) == candidate, "Prepared candidate is dirty or has changed.")
         require_linear(primary, tip, candidate["head"])
+        require_scope(attempt, candidate["head"])
+        checks = required_checks(attempt, checkout)
         folder = Path(tempfile.mkdtemp(prefix="checks-", dir=path.parent))
         save(folder / "request.json", {"candidate": candidate["head"], "expected_tip": tip, "feature": attempt["feature"],
-                                       "unseen": attempt.get("unseen"), "checks": attempt["checks"]})
+                                       "unseen": attempt.get("unseen"), "checks": checks})
         print(f"Check evidence: {folder}", flush=True)
         failed = []
-        for number, check in enumerate(attempt["checks"], 1):
+        for number, check in enumerate(checks, 1):
             output = folder / f"{number:02d}-{check['id']}"
             result = capture(checkout, output, check, locks, checkout=candidate)
             require(result["after"] == candidate, "Candidate changed while running checks.")
             if result["outcome"] != "passed":
                 failed.append(f"{check['id']} ({result['outcome']}, see {output})")
         require(not failed, f"Required checks failed: {', '.join(failed)}")
+        verify_source(attempt)
         with branch_lock(primary, path):
             verify_source(attempt)
             require(observe(candidate_owner(attempt)) == candidate, "Checked candidate has drifted.")
@@ -662,15 +697,17 @@ def removable(primary, path, *, allowed=None):
 
 
 def remove_candidates(primary, attempt, landed):
-    """Remove the candidate and those of earlier attempts at the same landing."""
+    """Remove the candidate and those of other attempts at the same landing."""
     project = Path(attempt["project"])
-    homes = [local(project, RUNS / run_id / "artifacts") for run_id in attempt["runs"]] or [Path(attempt["home"])]
+    homes = [local(project, RUNS / run_id / "artifacts") for run_id in attempt["runs"]] or [landing_home(attempt)]
     for path in sorted(found for home in homes for found in home.glob("landing-*/attempt.json")):
         other = read_json(local(path.parents[1], path.relative_to(path.parents[1])))
         if any(other.get(key) != attempt[key] for key in ("primary", "project", "scope")):
             # Landings without a run share one folder. A run's own folder has no place for another delivery.
             require(not attempt["runs"], f"Candidate attempt belongs to another delivery: {path}")
             continue
+        if not attempt["runs"] and other != attempt and ancestor(primary, landed, other["tip"]):
+            continue  # It was prepared after this landing, for the next one.
         candidate = Path(other["worktree"])
         if not candidate.exists() and not candidate.is_symlink():
             require(candidate not in worktrees(primary), f"Missing registered worktree: {candidate}")
@@ -698,12 +735,13 @@ def cleanup(path, attempt):
     require(landed == receipt["landing"], "The landing record names another candidate.")
     require_landed(primary, landed)
     print(f"Landing confirmed at {landed}. Checking cleanup under {attempt['archive']}.", flush=True)
-    if attempt["keep_source"]:
+    if kind_of(attempt) == "specs":
         with lock_source(attempt):
             remove_candidates(primary, attempt, landed)
         print(f"Cleanup complete. The feature branch and its checkout stay. Archived attempt: {path}")
         return
-    source = Path(attempt["home"]) / path.parent.name
+    require_scope(attempt, landed)  # The source of a landing of specs has to stay, whatever the record says now.
+    source = landing_home(attempt) / path.parent.name
     saved = archived(attempt, source / path.name)
     if project.exists() or project.is_symlink():
         with lock_source(attempt):
@@ -745,7 +783,8 @@ def main():
     preparation.add_argument("--project", required=True, type=Path, help="checkout of the feature branch")
     preparation.add_argument("--feature-branch", required=True)
     kind = preparation.add_mutually_exclusive_group(required=True)
-    kind.add_argument("--run", help="land this completed run, with the OpenSpec changes that its agreement cites archived")
+    kind.add_argument("--run", type=slug,
+                      help="land this completed run, with the OpenSpec changes that its agreement cites archived")
     kind.add_argument("--specs", metavar="CHANGE", type=change_folder,
                       help=f"land only {CHANGES}/CHANGE as committed, and keep the feature branch and its checkout")
     kind.add_argument("--readme", action="store_true", help="land commits that edit only the root README.md")
@@ -765,8 +804,8 @@ def main():
         return prepare(args)
     path = args.attempt.resolve(strict=True)
     attempt = read_json(path)
-    require("home" in attempt, f"Another version of this script prepared {path}. Use that version.")
-    source = Path(attempt["home"]) / path.parent.name / "attempt.json"
+    require("scope" in attempt, f"Another version of this script prepared {path}. Use that version.")
+    source = landing_home(attempt) / path.parent.name / "attempt.json"
     copy = archived(attempt, source)
     require(path.parent.name.startswith("landing-") and (path == source or args.action == "cleanup" and path == copy),
             "Use the source attempt record, or the archived one for cleanup.")

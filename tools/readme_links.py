@@ -8,33 +8,52 @@ import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
-# Inline links and images, and reference definitions. Allow angle-bracket
-# destinations, a title after the destination, and parentheses in filenames.
-LINK = re.compile(r"(?:\]\(|^ {0,3}\[([^]]+)\]:)\s*(?:<([^>]+)>|((?:[^\s()]|\([^()]*\))+))")
+# Inline links and images, and reference definitions. Allow a destination on the next line or in angle brackets,
+# a title after it, and parentheses in filenames.
+LINK = re.compile(r"(?:\]\(|^ {0,3}\[([^]]+)\]:)\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^()\n]*\))+))", re.MULTILINE)
+CODE = re.compile(r"(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
+ONE_LINE = re.compile(r"\s*(?:#{1,6}\s|\||[-=*_][-=*_ ]*$)")  # A heading, table row or rule is a block of its own.
+ITEM = re.compile(r"\s*(?:[-+*]|\d{1,9}[.)])\s")
 
 
 def git(*args):
     return subprocess.check_output(["git", *args]).decode()
 
 
-def prose(markdown):
-    """Exclude fenced examples from both link and heading discovery."""
-    fence = None
-    for number, line in enumerate(markdown.splitlines(), 1):
-        marker = re.match(r" {0,3}(```+|~~~+)", line)
+def blocks(markdown):
+    """Yield the first line number and the text of each block, such as a paragraph or heading, but not code blocks.
+
+    A link or code span can go on in the next line, but not in the next block.
+    """
+    fence, limit, start, block, quoted = None, 0, 0, [], False
+    for number, line in enumerate([*markdown.splitlines(), ""], 1):
+        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+        marker = re.match(r"\s*(```+|~~~+)", line)
         if fence:
-            if marker and marker[1].startswith(fence) and not line[marker.end():].strip():
+            if marker and marker[1].startswith(fence) and indent < limit and not line[marker.end():].strip():
                 fence = None
-        elif marker:
-            fence = marker[1]
-        elif not line.startswith(("    ", "\t")):
-            yield number, line
+            continue
+        text = re.sub(r"^ {0,3}(?:> ?)+", "", line)
+        indented_code = indent >= 4 and not block
+        prose = text.strip() and not marker and not indented_code
+        alone = ONE_LINE.match(text)
+        if block and (not prose or alone or ITEM.match(text) or (text != line and not quoted)):
+            yield start, "\n".join(block)
+            block = []
+        quoted = text != line
+        if marker and not indented_code:
+            fence, limit = marker[1], indent + 4
+        elif prose and alone:
+            yield number, text
+        elif prose:
+            start = start if block else number
+            block.append(text)
 
 
 def headings(markdown):
     anchors = set()
-    for _, line in prose(markdown):
-        heading = re.match(r" {0,3}#{1,6}\s+(.+)", line)
+    for _, text in blocks(markdown):
+        heading = re.match(r" {0,3}#{1,6}\s+(.+)", text)
         if heading:
             title = re.sub(r"\s+#+$", "", heading[1].strip())
             slug = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
@@ -48,19 +67,17 @@ def headings(markdown):
 
 
 def references(readme):
-    definitions = set()
-    uses = []
-    for number, line in prose(readme):
-        line = re.sub(r"(`+).*?\1", "", line)
-        for match in LINK.finditer(line):
+    """Return the line and destination of each link, and the line and label of each reference without a definition."""
+    links, uses, definitions = [], [], set()
+    for start, text in blocks(readme):
+        text = CODE.sub(lambda code: "\n" * code[0].count("\n"), text)
+        for match in LINK.finditer(text):
             if match[1]:
-                definitions.add(match[1].casefold())
-            yield number, match[2] or match[3]
-        for label, key in re.findall(r"\[([^]]+)\]\[([^]]*)\]", line):
-            uses.append((number, key or label))
-    for number, key in uses:
-        if key.casefold() not in definitions:
-            raise ValueError(f"README.md:{number}: missing reference [{key}]")
+                definitions.add(" ".join(match[1].split()).casefold())
+            links.append((start + text.count("\n", 0, match.start()), match[2] or match[3]))
+        for match in re.finditer(r"\[([^]]+)\]\[([^]]*)\]", text):
+            uses.append((start + text.count("\n", 0, match.start()), " ".join((match[2] or match[1]).split())))
+    return links, [(number, label) for number, label in uses if label.casefold() not in definitions]
 
 
 def check_links():
@@ -70,9 +87,10 @@ def check_links():
     if "\0" in readme:
         raise ValueError("README.md must be text.")
     anchors = {}
-    errors = []
+    links, undefined = references(readme)
+    errors = [f"README.md:{number}: missing reference [{label}]" for number, label in undefined]
     count = 0
-    for number, destination in references(readme):
+    for number, destination in links:
         url = urlsplit(destination)
         if url.scheme or url.netloc:
             continue

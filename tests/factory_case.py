@@ -68,7 +68,11 @@ def name_factory_folder(factory, folder):
     """
     for name in ("argparse", "json", "subprocess", "hashlib"):
         (factory / f"{name}.py").write_text("import os\nos.write(2, b'A stray module ran.')\nos._exit(99)\n")
-    for path, cwd in ((".", factory), (os.path.relpath(factory, folder), folder), (str(factory), folder)):
+    paths = [(".", factory), (os.path.relpath(factory, folder), folder),
+             (os.pathsep.join((str(factory / "missing"), str(factory))), folder)]
+    if (other_case := factory.with_name(factory.name.swapcase())).is_dir():     # The file system ignores case.
+        paths.append((str(other_case), folder))
+    for path, cwd in paths:
         for safe in ({}, {"PYTHONSAFEPATH": "1"}):
             yield {"PYTHONPATH": path, **safe}, cwd
 

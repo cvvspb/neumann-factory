@@ -1,4 +1,5 @@
 """A completed feature checkout beside its primary one, ready to land. All commands use an isolated home."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -145,6 +146,16 @@ printf 'checked %s\n' "$1"
 
     def prepared(self, attempt):
         return json.loads(attempt.read_text())
+
+    @contextmanager
+    def damage(self, attempt, **changes):
+        """Change values of the attempt record by hand for a while."""
+        original = attempt.read_text()
+        attempt.write_text(json.dumps({**json.loads(original), **changes}))
+        try:
+            yield
+        finally:
+            attempt.write_text(original)
 
     def land(self, attempt, *, candidate=None, error=None):
         prepared = self.prepared(attempt)["candidate"]["head"]

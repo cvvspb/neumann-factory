@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -131,6 +132,27 @@ class SpecsLandingTests(LandingFixture):
         self.assertEqual(len(self.git(self.primary, "worktree", "list").splitlines()), 2)
         self.assertEqual((self.project / self.proposal).read_text(), "next draft")
 
+    def test_cleanup_of_an_earlier_landing_keeps_a_later_candidate(self):
+        superseded, first = self.prepare(), self.prepare()
+        ignored = self.write(Path(self.prepared(first)["worktree"]), "notes.ignored", "keep")
+        self.land(first, error="Cleanup incomplete")
+        ignored.unlink()
+        self.git(self.project, "stash")
+        shutil.rmtree(self.record.parent)
+        with self.damage(first, scope="README.md"):     # A README landing would take the branch along.
+            self.invoke("cleanup", first, error="Any other change needs a run")
+        self.assertEqual(self.git(self.project, "rev-parse", BRANCH), self.feature)
+        self.git(self.project, "merge", "-q", "--no-edit", "main")
+        self.write(self.project, self.proposal, "second version")
+        self.commit(self.project)
+        later = self.prepare()
+        self.invoke("cleanup", first)
+        for attempt in (superseded, first):
+            self.assertFalse(Path(self.prepared(attempt)["worktree"]).exists())
+        landed = self.land(later)
+        self.assertEqual(self.git(self.primary, "rev-parse", "HEAD"), landed)
+        self.assertFalse(Path(self.prepared(later)["worktree"]).exists())
+
     def test_an_interrupted_landing_can_be_repeated(self):
         attempt = self.prepare()
         passing = script_of(self.checker).read_text()
@@ -140,6 +162,9 @@ class SpecsLandingTests(LandingFixture):
             land.send_signal(stop)
             land.wait()
         self.assertEqual(sorted(self.results(attempt)), ["interrupted", "running"])
+        stopped, = (result for path in attempt.parent.glob("checks-*/*/result.json")
+                    if (result := json.loads(path.read_bytes()))["outcome"] == "interrupted")
+        self.assertEqual(stopped["after"], self.prepared(attempt)["candidate"])
         # The check of a killed script goes on and keeps the landing to itself.
         self.land(attempt, error=f"Another landing of {FOLDER} is running")
         lock = self.primary / f".git/neumann-factory/{FOLDER}.lock"
