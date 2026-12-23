@@ -564,8 +564,9 @@ worktree and leaves the feature branch alone. Keep the printed `attempt.json` pa
 - **README edits.** Every commit must edit only the existing root README, so a second
   file that was changed and restored is refused too. So is a checkout that holds runs.
   The link check compares links, images and reference definitions with tracked files and
-  Markdown headings. It ignores code examples and uses no network, and it does not recognise
-  HTML links or links in text that is indented by four spaces after a blank line.
+  Markdown headings. It ignores code examples, uses no network and does not recognise HTML
+  links. In an unclosed code fence or HTML it checks Markdown links, even in backticks, but
+  counts no heading or reference definition.
 
 **2. Check the candidate**, also after a clean rebase. For a run, compare the verified
 feature diff, the listed changes on `main` and the combined diff. Look for interactions

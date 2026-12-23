@@ -1,11 +1,69 @@
 """Landing edits to the root README with tools/land.py --readme, checked by their diff and links alone."""
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 import json
 from pathlib import Path
 import unittest
 
 from commands import write_command
 from factory_case import plant_stray_modules
-from landing_case import LandingFixture
+from landing_case import SOURCE, LandingFixture
+
+
+# Each text with the links to check and the headings that a link can lead to. Links named "code" stand in code.
+# Links named "unsure" and the headings beside them may be code, so the links are checked and the headings do not count.
+TEXTS = (
+    # Quotes
+    ("> ```md\n> # Demo\n> [x](code)\n> ```\n", "", ""),
+    ("> # Real\n> [x](target)\n", "target", "real"),
+    ("> > ~~~\n> > # Demo\n> > ~~~\n> > # Real\n", "", "real"),
+    ("> ```\n> # Demo\n> [x](unsure)\n\n# Real\n", "unsure", "real"),
+    ("> [x](\ntarget)\n", "target", ""),
+    # Lists
+    ("- Section\n\n    [x](target)\n", "target", ""),
+    ("- Section\n\n      [x](code)\n      # Demo\n", "", ""),
+    ("- Section\n\nText\n\n    [x](code)\n", "", ""),
+    ("10. Section\n\n    [x](target)\n\n        [y](code)\n", "target", ""),
+    ("1. a\n2. b\n\n   # Real\n", "", "real"),
+    ("Text\n14. no list\n\n    # Demo\n", "", ""),
+    ("-\n\n    # Demo\n", "", ""),
+    ("-\n  >\n\n    [x](target)\n", "target", ""),
+    ("- a\n  1. b\n\n      [x](target)\n\n         [y](code)\n", "target", ""),
+    ("- > # Real\n  > ```\n  > # Demo\n  > ```\n", "", "real"),
+    ("> - a\n>\n>     [x](target)\n>\n>       [y](code)\n", "target", ""),
+    # Fences and indented code
+    ("Text\n\n    [x](code)\n    # Demo\n", "", ""),
+    ("- a\n\n    ```\n    [x](code)\n    # Demo\n    ```\n\n  [y](target)\n  # Real\n", "target", "real"),
+    ("- ```\n  # Demo\n  [x](unsure)\n[y](target)\n", "unsure target", ""),
+    ("```\n# Demo\n[x](unsure)\n", "unsure", ""),
+    ("~~~ a`b\n```\n# Demo\n[x](code)\n~~~\n# Real\n", "", "real"),
+    ("````\n```\n# Demo\n````\n[x](target)\n", "target", ""),
+    ("``` [x](code) ```\n[y](target)\n", "target", ""),
+    # Tabs
+    ("-\ta\n\n\t[x](target)\n\n\t\t[y](code)\n", "target", ""),
+    (">\t# Real\n\n>\t\t[x](code)\n", "", "real"),
+    # HTML
+    ("<details>\n# Demo\n[x](unsure)\n\n# Real\n", "unsure", "real"),
+    ("<!--\n\n# Demo\n-->\n# Real\n", "", "real"),
+    ("<div>\n```\n\n[x](target)\n```\n\n# Unsure\n", "target", ""),
+    ("<div>\n- ```\n[x](unsure)\n- ```\n", "unsure", ""),
+    ("- <b>a</b>\n- b\n\n# Real\n", "", "real"),
+    # Code spans
+    ("a | b\n--- | ---\n` | [x](target)\n` | c\n", "target", ""),
+    ("\\\\`[x](code)` [y](target) `[z](code)`\n", "target", ""),
+)
+
+
+class LinkCheckTests(unittest.TestCase):
+    def test_code_and_prose_are_told_apart_and_doubt_refuses(self):
+        loader = SourceFileLoader("readme_links", str(SOURCE / "tools/readme_links.py"))
+        checker = module_from_spec(spec_from_loader(loader.name, loader))
+        loader.exec_module(checker)
+        for text, links, anchors in TEXTS:
+            with self.subTest(text=text):
+                found, undefined = checker.references(text)
+                self.assertEqual((" ".join(name for _, name in found), undefined), (links, []))
+                self.assertEqual(" ".join(sorted(checker.headings(text))), anchors)
 
 
 class ReadmeLandingTests(LandingFixture):
@@ -77,6 +135,8 @@ class ReadmeLandingTests(LandingFixture):
                            "README.md:5: missing target item-line", "README.md:12: missing target quote-line",
                            "README.md:16: missing target image-line", "README.md:19: missing target definition-line",
                            "README.md:25: missing reference [the label]")),
+            "> ```md\n> # Demo\n> ```\n\n[See](#demo)\n": ("links", ("README.md:5: missing heading #demo",)),
+            "- Section\n\n    [See](missing.md)\n": ("links", ("README.md:3: missing target missing.md",)),
         }
         for text, (check, problems) in cases.items():
             with self.subTest(text=text):
