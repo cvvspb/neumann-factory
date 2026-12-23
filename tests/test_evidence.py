@@ -176,6 +176,23 @@ class SavedEvidenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(Refused, rf"\(integration: {problem}\)"):
                     self.load(**records)
 
+    def test_a_configuration_that_differs_from_its_accepted_snapshot_is_refused(self):
+        accepted = self.saved["run"]["config"]
+        unit, = accepted["checks"]
+        for label, config in (
+            ("another command", accepted | {"checks": [unit | {"argv": ["false"]}]}),
+            ("another limit", accepted | {"checks": [unit | {"timeout_seconds": 1}]}),
+            ("a hidden duplicate", accepted | {"checks": [unit | {"argv": ["false"]}, unit]}),
+            ("no checks", accepted | {"checks": []}),
+            ("another setting", accepted | {"roles": {}}),
+        ):
+            with self.subTest(label):
+                self.saved["run"]["config"] = config
+                with self.assertRaisesRegex(Refused, r"\(config: .* differs from its accepted snapshot inputs/project\.json\)"):
+                    self.load()
+        self.saved["run"]["config"] = accepted
+        self.assertIsNone(self.problem())
+
     def test_the_summary_keeps_every_check_run_that_did_not_count(self):
         paths = {"output_paths": ["checks/unit/stdout"]}
         slow = self.check | paths | {"id": "slow", "outcome": "timeout", "exit_status": -9, "integration": 0,
@@ -287,6 +304,44 @@ class EvidenceTests(FactoryCase):
         self.assertEqual([check["check_id"] for check in self.call("integrate")["checks"]], ["unit"])
         self.assertEqual(self.state()["integration"]["number"], 2)
         self.assertIn("Missing current Verifier report", self.call("complete", expected=2).stderr)
+
+    def test_a_failed_check_cannot_leave_the_saved_configuration(self):
+        failure = self.start_toggleable_evidence_check()
+        self.call("integrate", expected=1)
+        self.report()
+        saved, record = self.state(), self.directory / "run.json"
+        failed = "ineligible: " + next(check["id"] for check in saved["checks"] if check["check_id"] == "unit")
+        self.assertIn(failed, self.call("complete", expected=2).stderr)
+        original = record.read_bytes()
+        passing = [check for check in saved["config"]["checks"] if check["id"] != "unit"]
+        damaged = run_record(saved | {"config": saved["config"] | {"checks": passing}})
+        record.write_text(damaged)
+        problem = "the configuration in use differs from its accepted snapshot"
+        for command in ("integrate", "dispatch", "repair", "resume", "complete"):
+            with self.subTest(command=command):
+                self.assertIn(problem, self.call(command, expected=2).stderr)
+                self.assertEqual(record.read_text(), damaged)
+        with self.assertRaisesRegex(Refused, problem):      # As landing does, which only reads the run.
+            Run.read(self.root.resolve(), self.run_id)
+        record.write_bytes(original)
+        self.assertIn(failed, self.call("complete", expected=2).stderr)
+        failure.unlink()
+        self.assertEqual([check["check_id"] for check in self.call("integrate")["checks"]], ["unit"])
+        self.report()
+        self.call("complete")
+
+    def test_a_run_with_an_altered_or_missing_configuration_snapshot_can_only_be_read_and_cancelled(self):
+        self.start()
+        self.report()
+        entry = next(item for item in self.state()["inputs"] if item["role"] == "configuration")
+        snapshot, problem = self.directory / entry["path"], "altered or missing: " + entry["path"]
+        for damage in (lambda: snapshot.write_text("{"), snapshot.unlink):
+            damage()
+            self.assertIn(problem, str(self.call("resume")["mismatches"]))
+            for command in ("integrate", "dispatch", "repair", "complete"):
+                with self.subTest(command=command):
+                    self.assertIn(problem, self.call(command, expected=2).stderr)
+        self.assertEqual(self.call("cancel")["phase"], "cancelled")
 
     def test_initial_integration_reobserves_checkout_and_inputs_after_preparation(self):
         from neumann_factory import run as delivery

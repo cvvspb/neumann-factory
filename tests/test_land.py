@@ -57,6 +57,11 @@ class LandingTests(LandingFixture):
         self.prepare(error="Verifier report hash mismatch")
         report.write_bytes(original)
         saved = json.loads(record.read_bytes())
+        accepted = saved["run"]["config"]
+        saved["run"]["config"] = accepted | {"checks": accepted["checks"][1:]}
+        record.write_text(json.dumps(saved))
+        self.prepare(error="the configuration in use differs from its accepted snapshot")
+        saved["run"]["config"] = accepted
         saved["sessions"]["invocations"][0]["id"] = "0b0b9a52-6f0e-4c39-a3c3-64f6a1f7a1d5"
         record.write_text(json.dumps(saved))
         self.prepare(error="(invocations)")

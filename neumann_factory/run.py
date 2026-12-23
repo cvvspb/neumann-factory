@@ -11,7 +11,7 @@ import uuid
 
 from . import role, tracing
 from .agents import RUNTIMES
-from .common import (TERMINAL, Progress, Refused, RunFacts, atomic, digest, hold_lock, intact, local, now,
+from .common import (TERMINAL, Progress, Refused, RunFacts, atomic, digest, encoded, hold_lock, intact, local, now,
                      read_intact, read_json, require, require_record, slug)
 from .evidence import Evidence
 from .project import (
@@ -154,6 +154,13 @@ def _validate_state(root, directory, state):
               if item["event"] == AMENDMENT for key in ("path", "sha256")), "amendments")
     fingerprint = _accepted_fingerprint(state, map(_input_identity, state["inputs"]))
     valid(fingerprint == state["accepted_input_fingerprint"], "saved input fingerprint")
+    snapshot = next((item for item in state["inputs"] if item["role"] == "configuration"), None)
+    valid(snapshot, "inputs: no configuration snapshot")
+    # Without an intact snapshot there is nothing to compare. _find_artifact_problems reports that case,
+    # so that resume and cancel still work.
+    accepted = read_intact(directory, snapshot)
+    valid(accepted is None or encoded(state["config"]) == encoded(json.loads(accepted)),
+          f"config: the configuration in use differs from its accepted snapshot {snapshot['path']}")
 
 
 def _input_identity(item):

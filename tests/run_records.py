@@ -28,6 +28,8 @@ def write_run(root, *, project, config, base, candidate, phase="complete", agree
     assignment = {"id": 1, "attempt": 1, **write("assignments/001.md", agreement)}
     inputs = [{"role": "framework", "source": name, "path": "inputs/" + name,
                "sha256": helper or sha256(SOURCE / name)} for name in HELPER_SOURCES]
+    inputs.append({"role": "configuration", "source": ".agent/project.json",
+                   **write("inputs/project.json", json.dumps(config))})
     files = [(item["role"], item["source"], item["sha256"]) for item in inputs]
     fingerprint = fingerprint_inputs(base, [*files, ("agreement", assignment["path"], assignment["sha256"])])
     results = [{"id": check["id"], "check_id": check["id"], "integration": 1, "outcome": "passed", "exit_status": 0,
