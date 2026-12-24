@@ -346,9 +346,10 @@ separately from other work.
 
 ## Create a feature worktree
 
-Use the project's usual worktree location. Record the full base commit, target branch,
-feature branch and absolute worktree path. This prints the committed tip of the target
-branch, where `TARGET_REF` is the full local ref, such as `refs/heads/main`:
+Use the project's usual worktree location, and
+[record the details](../workflows/change.md#deliver-an-accepted-change) of the worktree.
+This prints the committed tip of the target branch, where `TARGET_REF` is the full local
+ref, such as `refs/heads/main`:
 
 ```sh
 git -C "$PRIMARY" rev-parse --verify "$TARGET_REF^{commit}"
@@ -539,9 +540,9 @@ Other projects use their own way to land, within
 [the limits in the workflow](../workflows/change.md#deliver-an-accepted-change). A safe
 update checks the exact commit that will land, on top of a recorded target tip. It takes a
 lock that all updaters share, confirms that the target is still at that tip and advances it
-without force. If the target moved, rebuild and check again. Before you remove a worktree or branch, confirm that the target
-contains the landing, copy the run records and any original commits that the landed history
-lacks, and compare the copy.
+without force. If the target moved, rebuild and check again. Before you remove a worktree or
+branch, confirm that the target contains the landing, copy the run records and any original
+commits that the landed history lacks, and compare the copy.
 
 ## Run a bounded change
 

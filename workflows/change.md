@@ -33,8 +33,9 @@ project. Run each command in the feature worktree as
    project's files and their agreed revision. To deliver a change to the Factory, cite the
    exact project-relative path of its active proposal, because the landing finds the change
    by it. Keep checklists such as `tasks.md` out of the agreement, so that they stay
-   editable. When you switch checkouts, start a new run. The assignment of such a run, or of
-   any run that replaces an earlier one, names the earlier run ID and the reason.
+   editable. The assignment of a run that replaces an earlier one names the earlier run ID.
+   When you switch checkouts, start a new run whose assignment names the earlier run ID and
+   the reason for switching.
 
    Before `start`, compare the cited files with their agreed revision. Resolve any
    difference with the user, also when no base or checkout has the accepted versions.

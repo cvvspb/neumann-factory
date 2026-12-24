@@ -153,7 +153,7 @@ none of them, so each keeps the home shown here.
 | ST8 | A run starts in building with a starting commit and no pinned candidate. Delivery commands use the checkout's sole active run. | C:52, W:74-76, G:679-681, R:78 | G Run | – |
 | ST9 | The list of commands. | G:678-680 | G Run | – |
 | ST10 | The handoff holds the saved agreement and dispatch instructions. Read it and dispatch the Builder directly. | C:53, W:75-76, G:683-684 | W3 | – |
-| ST11 | When you switch checkouts, start a new run. Its assignment, and that of any run that replaces an earlier one, names the earlier run ID and the reason. | W:132-133, G:1042-1043 | W2 | – |
+| ST11 | The assignment of a run that replaces an earlier one names the earlier run ID. When you switch checkouts, start a new run whose assignment names the earlier run ID and the reason for switching. | W:132-133, G:1042-1043 | W2 | – |
 
 ## Role settings and launch
 
