@@ -39,13 +39,16 @@ project. Run each command in the feature worktree as
 
    Before `start`, compare the cited files with their agreed revision. Resolve any
    difference with the user, also when no base or checkout has the accepted versions.
-   Then run `start FILE`, with the user's
+   Then run `start FILE [--overrides FILE]`, with the user's
    [settings for this run](../docs/OPERATING_GUIDE.md#choose-role-settings-before-launch) if
    there are any. An open chat starts or resumes without confirming its own settings, even
    if they are unknown or differ from the saved ones, and leaves the saved ones as they are.
    Keep the returned `run_id` to find the evidence later.
-3. **Build.** Read the handoff and `dispatch` the Builder directly. The Builder makes
-   [every project change](../roles/coordinator.md#leave-project-changes-to-the-builder).
+3. **Build.** Read the handoff and run `dispatch [--brief FILE]`. In building, it selects
+   the Builder. In verifying, it selects the Verifier. Add
+   `--role builder` or `--role verifier` to start a fresh conversation. See the
+   [dispatch options](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime).
+   The Builder makes [every project change](../roles/coordinator.md#leave-project-changes-to-the-builder).
    During building, run single checks and diagnostics directly. They do not count for
    completion.
 4. **Integrate.** Wait until any Builder has stopped. Review and commit its work, then use
@@ -58,7 +61,8 @@ project. Run each command in the feature worktree as
    cancel.
 5. **Review.** Check that the user
    [approved this review](../roles/coordinator.md#send-only-what-the-user-approved), then
-   `dispatch` the Verifier, [independently of the Builder](../roles/coordinator.md#brief-the-workers).
+   run `dispatch [--brief FILE]` for the Verifier,
+   [independently of the Builder](../roles/coordinator.md#brief-the-workers).
    You may request a review while a check fails, but completion needs every check to pass.
    After any check runs again, get a new review.
 6. **Repair.** `repair` releases the pin and starts another attempt of the same assignment.

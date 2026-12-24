@@ -112,7 +112,7 @@ is evidence.
 - Check each blocker against the accepted requirements and the evidence. If you
   disagree, give the Verifier the contrary evidence and ask it to reassess. Never
   override a verdict.
-- Assign only necessary repairs.
+- Assign only necessary repairs, and report non-blocking findings at handoff.
 - If a Verifier's diagnostic is blocked, use its report to arrange authorised access or
   get the project decision it needs, within the existing workflow. Once that is
   available, request a new review on the current candidate and evidence, with the
