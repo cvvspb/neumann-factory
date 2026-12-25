@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,7 @@ _CLAUDE_OAUTH_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
 _OTHER_CLAUDE_ACCOUNTS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
                           _CLAUDE_OAUTH_TOKEN, "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
                           "CLAUDE_CODE_USE_FOUNDRY")
+SIGN_IN_TIME_LIMIT = 15     # seconds for one try of a sign-in check
 # Codex logs these calls once they have ended, with a status and without an `_output` item.
 _CODEX_CALLS_WITHOUT_OUTPUT = ("web_search_call", "image_generation_call")
 
@@ -86,7 +88,7 @@ class Turn:
         """
         with _before_start():
             if self._claude:
-                self.env = _subscription_environment(self._cwd, self.env, time.monotonic() + 15)
+                self.env = _subscription_environment(self._cwd, self.env)
         self._signed_in = True
 
     def run(self, prompt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, *, pass_fds=()):
@@ -206,7 +208,7 @@ def launch_args(selection):
     return ["--model", model, "--effort", effort]
 
 
-def _subscription_environment(cwd, env, deadline):
+def _subscription_environment(cwd, env, deadline=math.inf):
     if _uses_subscription(cwd, env, deadline, "claude.ai"):
         return env
     token = os.environ.get(_CLAUDE_OAUTH_TOKEN)
@@ -219,11 +221,24 @@ def _subscription_environment(cwd, env, deadline):
 
 
 def _uses_subscription(cwd, env, deadline, method):
-    auth = subprocess.run(["claude", "auth", "status", "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=max(0, deadline - time.monotonic()))
+    auth = _check_sign_in(cwd, env, deadline)
     account = json.loads(auth.stdout) if auth.returncode == 0 else {}
     return (isinstance(account, dict) and account.get("loggedIn") is True
             and account.get("authMethod") == method and account.get("apiProvider") == "firstParty")
+
+
+def _check_sign_in(cwd, env, deadline):
+    """Return the finished check. One that times out is repeated once, if the deadline leaves time for it."""
+    for _ in range(2):
+        limit = min(SIGN_IN_TIME_LIMIT, deadline - time.monotonic())
+        if limit <= 0:
+            break
+        try:
+            return subprocess.run(["claude", "auth", "status", "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=limit)
+        except subprocess.TimeoutExpired:
+            pass
+    raise Refused("Claude Code did not answer the sign-in check in time.")
 
 
 def _agent_environment(selection):

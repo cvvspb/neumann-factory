@@ -774,9 +774,9 @@ subscription. The Factory tries the normal sign-in first with `CLAUDE_CODE_OAUTH
 is no normal sign-in, set `CLAUDE_CODE_OAUTH_TOKEN` to a subscription token from `claude setup-token`. The
 Factory passes it to the session if `claude auth status` reports `oauth_token` with Anthropic as the
 provider. That check does not verify the token with Anthropic, so an expired or revoked token can still fail
-when the session starts. For either sign-in, the Factory removes `ANTHROPIC_API_KEY`,
-`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and the Bedrock, Vertex and Foundry switches from the session's
-environment.
+when the session starts. A check that does not answer within 15 seconds is repeated once. For either
+sign-in, the Factory removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and the
+Bedrock, Vertex and Foundry switches from the session's environment.
 
 **Records.** A worker gets its own session identity and does not inherit the Coordinator's. If one Codex
 thread is clearly the dispatching chat, the invocation records it as `coordinator_chat_id`. Each invocation

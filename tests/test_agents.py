@@ -1,4 +1,5 @@
 """The agents module, exercised through its interface with stand-in CLIs on PATH."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID
 
+from commands import write_python_command
 from neumann_factory import agents
 from stand_in_agents import FIXTURE_TOKEN, INHERITED, OTHER_ACCOUNTS, SIGNED_IN, TOKEN_ENV, StandInAgents
 
@@ -443,6 +445,21 @@ class ClaudeSubscriptionTests(AgentCase):
     def question(self):
         self.assertEqual(agents.ask(CLAUDE, "What happened?", timeout=30), "final")
 
+    @contextmanager
+    def timed_out(self, slow):
+        """Let the sign-in checks with these numbers time out at once. Yield the command and options of every check."""
+        checks, run = [], subprocess.run
+
+        def run_or_time_out(command, **options):
+            if command[1:3] == ["auth", "status"]:
+                checks.append((command, {key: value for key, value in options.items() if key != "timeout"}))
+                if len(checks) in slow:
+                    raise subprocess.TimeoutExpired(command, options["timeout"])
+            return run(command, **options)
+
+        with patch.object(subprocess, "run", run_or_time_out):
+            yield checks
+
     def test_a_token_is_used_when_the_normal_sign_in_is_missing(self):
         self.cli.answer('{"result": "final"}')
         self.cli.sign_in({"loggedIn": False}, token_account=SIGNED_IN | {"authMethod": "oauth_token"})
@@ -472,6 +489,70 @@ class ClaudeSubscriptionTests(AgentCase):
                             launch()
                     self.assertEqual(self.cli.auth_checks()[before:], checks)
                     self.assertIsNone(self.cli.call())
+
+    def test_a_check_that_times_out_is_repeated_once(self):
+        self.cli.answer('{"result": "final"}')
+        signed_out, token_account = {"loggedIn": False}, SIGNED_IN | {"authMethod": "oauth_token"}
+        cases = (
+            (SIGNED_IN, {1}, ["normal"], None),
+            (signed_out, {1, 3}, ["normal", "token"], FIXTURE_TOKEN),
+        )
+        for launch in (self.worker_turn, self.question):
+            for account, slow, answered, token in cases:
+                with self.subTest(launch=launch.__name__, answered=answered):
+                    before = len(self.cli.auth_checks())
+                    self.cli.sign_in(account, token_account=token_account)
+                    with self.timed_out(slow) as checks:
+                        launch()
+                    self.assertEqual(self.cli.auth_checks()[before:], answered)
+                    self.assertEqual(len(checks), 2 * len(answered))
+                    self.assertEqual(checks[::2], checks[1::2])
+                    self.assert_isolated(CLAUDE, token)
+
+    def test_two_checks_that_time_out_do_not_start_a_session(self):
+        for launch, refusal in ((self.worker_turn, agents.NotStarted), (self.question, agents.Refused)):
+            with self.subTest(launch=launch.__name__), self.timed_out({1, 2}) as checks:
+                with self.assertRaisesRegex(refusal, "did not answer the sign-in check in time"):
+                    launch()
+                self.assertEqual(len(checks), 2)
+                self.assertIsNone(self.cli.call())
+
+    def test_each_check_has_its_own_limit_within_that_of_a_question(self):
+        def slow(command, **options):
+            limits.append(options["timeout"])
+            clock[0] += options["timeout"]
+            raise subprocess.TimeoutExpired(command, options["timeout"])
+
+        for timeout, expected in ((300, [15, 15]), (20, [15, 5]), (10, [10])):
+            limits, clock = [], [0]
+            with self.subTest(timeout=timeout), patch.object(agents.time, "monotonic", lambda: clock[0]), \
+                    patch.object(subprocess, "run", slow), self.assertRaises(agents.Refused):
+                agents.ask(CLAUDE, "", timeout)
+            self.assertEqual(limits, expected)
+
+    def test_any_other_result_of_a_check_is_not_repeated(self):
+        other = self.root / "other"
+        other.mkdir()
+        cases = (
+            ("signed out", json.dumps({"loggedIn": False}), 1),
+            ("another account", json.dumps(SIGNED_IN | {"authMethod": "api_key"}), 0),
+            ("failed", "", 2),
+            ("unreadable", "not JSON", 0),
+            ("missing", None, None),
+        )
+        for launch, problems in ((self.worker_turn, agents.NotStarted),
+                                 (self.question, (agents.Refused, ValueError, FileNotFoundError))):
+            for result, output, status in cases:
+                path = str(self.project)
+                if output is not None:
+                    write_python_command(other / "claude", f"print({output!r})\nraise SystemExit({status})")
+                    path = f"{other}:{os.environ['PATH']}"
+                with self.subTest(launch=launch.__name__, result=result), \
+                        patch.dict(os.environ, {"PATH": path, TOKEN_ENV: ""}), \
+                        patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                    with self.assertRaises(problems):
+                        launch()
+                    self.assertEqual(run.call_count, 1)
 
 
 class ChatTests(unittest.TestCase):
