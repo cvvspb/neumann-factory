@@ -153,33 +153,6 @@ integration and cleanup. The Builder SHALL make the changes to the project.
 - **THEN** the Coordinator identifies the affected path and resolves the
   discrepancy with the user before starting the run
 
-### Requirement: Disclose Claude verification before delivery approval
-
-When a background batch uses Claude Code for verification, the Factory
-SHALL include Anthropic, the review material and necessary rechecks in the
-initial recap. Only an explicit go for the disclosed batch SHALL carry
-that scope to the Coordinator. The Coordinator SHALL respect host approval
-requirements and obtain a new decision before expanding the scope or
-changing the destination.
-
-#### Scenario: Approve one delivery and its repairs
-
-- **WHEN** Designer or Architect offers a batch with Claude Code as Verifier
-- **THEN** the one-line recap explains that a go covers sending the change's specs, relevant source, diff and check evidence to Anthropic via Claude Code for review and necessary rechecks
-- **AND** after an explicit go, the Coordinator receives the decision and can request a recheck within that scope without a routine second question
-
-#### Scenario: Avoid unintended approval
-
-- **WHEN** a user agrees with a design detail, defers a suggestion or approves another batch
-- **THEN** that action grants no permission to send this batch to Anthropic
-- **AND** a batch that uses a Codex Verifier requests no Claude review permission
-
-#### Scenario: The actual review differs from the recap
-
-- **WHEN** the recipient changes or the Verifier needs material beyond the disclosed scope
-- **THEN** the Coordinator explains the difference and waits for an explicit decision before sending that material
-- **AND** if the host independently blocks an otherwise approved review, the Coordinator reports the reason and honours the block
-
 ### Requirement: Base design decisions on project evidence
 
 The Designer SHALL look up project facts itself or ask a worker, as it judges
@@ -232,3 +205,27 @@ How to group decisions and when to report SHALL be the role's own judgement.
 
 - **WHEN** verification passes but combining the change would break another accepted outcome
 - **THEN** the Coordinator preserves the work and brings the user the evidence, options and a recommendation
+
+### Requirement: Run the chosen model without a separate consent
+
+The role settings SHALL decide which runtime and model a role uses. The Coordinator SHALL
+dispatch that worker without asking the user to approve the model, its provider or the material
+it gets. This SHALL hold for every supported runtime, for every source of the setting, for
+rechecks and repairs, and with or without a background delivery. The Coordinator SHALL still
+respect the host's permissions.
+
+#### Scenario: A default chooses Claude Code
+
+- **WHEN** a run's saved settings give the Verifier to Claude Code by default and the checks have finished
+- **THEN** the Coordinator dispatches the review without a question, as it would with Codex
+
+#### Scenario: A background batch uses Claude Code
+
+- **WHEN** Designer or Architect shows the line for a batch that Claude Code will build or review
+- **THEN** the line has the same content as for any other model
+- **AND** the user's go starts the delivery, and no later step asks about the model
+
+#### Scenario: The host blocks a dispatch
+
+- **WHEN** the host refuses or asks for approval of a dispatch
+- **THEN** the Coordinator applies the host's decision, and reports and honours a denial
