@@ -68,24 +68,13 @@ unrelated work.
   it in the detached candidate when keeping both sides unchanged resolves it. Any
   other change goes to a Builder in another run.
 
-## Send only what the user approved
-
-Before a dispatch, read the approval in the original assignment and compare the
-recipient, batch and material with the run's saved Verifier and the proposed review.
-Before you send any material to Claude Code, confirm that the user's consent covers the
-actual recipient, batch, material and rechecks.
-
-- Ask in the original conversation before you send anything if consent is missing, the
-  recipient changed or more material is needed.
-- The approval covers necessary rechecks across the repairs of that batch, within its
-  scope. It still holds after a resume.
-- A role default or the approval of another batch is no consent.
-- Apply any separate approval of the host. Report a denial and honour it.
-- Dispatch workers only in trusted projects, because unattended startup can
-  [run hooks](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime).
-
 ## Brief the workers
 
+- **Model.** Dispatch the runtime and model that the role settings choose, a default
+  included, without asking the user. Apply any separate approval of the host. Report a
+  denial and honour it.
+- **Trust.** Dispatch workers only in trusted projects, because unattended startup can
+  [run hooks](../docs/OPERATING_GUIDE.md#worker-sessions-in-the-installed-runtime).
 - **Skills.** To point a worker to one, give its path and the reason, and say if its
   procedure is mandatory. It holds for that task only. Carry decisions and references
   into handoffs. Keep skill bodies and earlier roles' prompts out of briefs.

@@ -105,14 +105,13 @@ for the agents. For example, imagine a project that still has a `roles --run` op
 | You say | What happens |
 | --- | --- |
 | “Could we remove `--run` from `roles`? How would we get the saved settings?” | Architect compares options. Nothing is ready to deliver. |
-| “Use `resume` for the saved settings and revision. Let's discuss the repair budget next.” | **Lookup** · Remove `roles --run`, return saved settings and revision from `resume`, and keep history file-based. Say “go” to deliver to local `main`. Go also approves sending this change’s specs, relevant source, diff and check evidence to Anthropic via Claude Code for review and necessary rechecks. |
+| “Use `resume` for the saved settings and revision. Let's discuss the repair budget next.” | **Lookup** · Remove `roles --run`, return saved settings and revision from `resume`, and keep history file-based. Say “go” to deliver to local `main`. |
 | “Go. Why do we need a per-assignment limit?” | Architect sends the batch once and answers the question in the same turn. |
 | “Could we also rename a field in the output?” | If agreed and safe to land separately, it goes into a later batch. |
 | “An existing client depends on that flag. Hold the lookup change.” | Architect asks for a hold at once, then checks the Coordinator's answer and the target's history. |
 
-A line for a batch that Codex reviews names just the reviewer: “Codex reviews. Say ‘go’
-to deliver.” With several batches open, name the one you mean. “Go Export. What if the
-CSV spans two pages?” starts only Export.
+With several batches open, name the one you mean. “Go Export. What if the CSV spans two
+pages?” starts only Export.
 
 The host governs whether chats can be created, their permissions and return messages,
 and whether delivery continues after a chat is closed. If it cannot start a background
@@ -770,8 +769,8 @@ workers start with `--permission-prompts none`. Unattended startup can use proje
 project and user hooks or other integrations without an interactive trust prompt. The Factory does not turn
 those off, and a worker still communicates with its model provider. The one exception is
 `TRACE_TO_LANGSMITH=false`, which keeps a LangSmith plugin installed for other work from uploading a Claude
-Code session. An inherited `CLAUDE_CODE_SAFE_MODE` is kept. Before a dispatch, the Coordinator
-[checks trust and consent](../roles/coordinator.md#send-only-what-the-user-approved).
+Code session. An inherited `CLAUDE_CODE_SAFE_MODE` is kept. The Coordinator
+[dispatches workers only in trusted projects](../roles/coordinator.md#brief-the-workers).
 
 **Sign-in.** Every Claude Code session the Factory opens, including an Observer review, uses a Claude
 subscription. The Factory tries the normal sign-in first with `CLAUDE_CODE_OAUTH_TOKEN` removed. When there

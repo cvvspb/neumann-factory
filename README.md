@@ -126,9 +126,8 @@ would to a colleague. [Choose role settings before launch](docs/OPERATING_GUIDE.
 
 To keep the conversation open during delivery, give Designer or Architect
 [the request in the operating guide](docs/OPERATING_GUIDE.md#keep-the-conversation-open-during-delivery).
-You then see one line for each ready batch, including who reviews it and what goes to
-Anthropic if that is Claude Code. Nothing starts until you say “go”. The guide shows
-the exchange and what to do if your host cannot start a background Coordinator.
+You then see one line for each ready batch. Nothing starts until you say “go”. The guide
+shows the exchange and what to do if your host cannot start a background Coordinator.
 
 For independent accepted changes in one project, use
 [parallel runs in separate Git worktrees](docs/OPERATING_GUIDE.md#run-independent-changes-in-parallel).

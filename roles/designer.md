@@ -98,8 +98,8 @@ For delivery, [resolve the Coordinator's settings](../docs/OPERATING_GUIDE.md#ch
 in the feature worktree, with any overrides for the upcoming run, and use them for
 launch. If there is an overrides file, give the Coordinator its absolute path. The
 handoff can also mention settings that the host shows. Fill in this opening. For
-background delivery, add how to reach this conversation, the displayed review scope
-and the user's go for this batch. Send the full opening directly to the Coordinator.
+background delivery, add how to reach this conversation and the user's go for this
+batch. Send the full opening directly to the Coordinator.
 Give the user just a brief receipt on success. For an ordinary handoff or manual
 transfer, give them the opening.
 

@@ -28,14 +28,13 @@ project. Run each command in the feature worktree as
    and committed separately. Use a clean fixture when unrelated work prevents an honest
    committed candidate.
 2. **Write the assignment and start.** The original assignment is the agreement. State
-   the outcome, scope, invariants, exclusions, acceptance and required checks, with any
-   review disclosure and the user's decision on it. Include the requirements, or cite the
-   project's files and their agreed revision. To deliver a change to the Factory, cite the
-   exact project-relative path of its active proposal, because the landing finds the change
-   by it. Keep checklists such as `tasks.md` out of the agreement, so that they stay
-   editable. The assignment of a run that replaces an earlier one names the earlier run ID.
-   When you switch checkouts, start a new run whose assignment names the earlier run ID and
-   the reason for switching.
+   the outcome, scope, invariants, exclusions, acceptance and required checks. Include the
+   requirements, or cite the project's files and their agreed revision. To deliver a change
+   to the Factory, cite the exact project-relative path of its active proposal, because the
+   landing finds the change by it. Keep checklists such as `tasks.md` out of the agreement,
+   so that they stay editable. The assignment of a run that replaces an earlier one names the
+   earlier run ID. When you switch checkouts, start a new run whose assignment names the
+   earlier run ID and the reason for switching.
 
    Before `start`, compare the cited files with their agreed revision. Resolve any
    difference with the user, also when no base or checkout has the accepted versions.
@@ -59,9 +58,7 @@ project. Run each command in the feature worktree as
    Inspect a failed or interrupted check, including its side effects. Then decide: you can
    repeat `integrate` on the same clean pin if that is safe, repair, request a review or
    cancel.
-5. **Review.** Check that the user
-   [approved this review](../roles/coordinator.md#send-only-what-the-user-approved), then
-   run `dispatch [--brief FILE]` for the Verifier,
+5. **Review.** Run `dispatch [--brief FILE]` for the Verifier,
    [independently of the Builder](../roles/coordinator.md#brief-the-workers).
    You may request a review while a check fails, but completion needs every check to pass.
    After any check runs again, get a new review.
@@ -125,9 +122,6 @@ else to put in the brief and when to report. These rules hold:
   accepting specs, silence or a change of topic is no go. A changed scope needs a new line
   and a new go. One go starts one delivery. A batch that depends on another waits until that
   one has landed and is checked.
-- **Say who reviews.** Run `roles verifier` in the delivery project with any overrides
-  planned for the run, and name the reviewer in the same line. For Claude Code, also name the
-  recipient, the review material and necessary rechecks, as below.
 - **One owner per delivery.** Open one fresh Coordinator for each batch with the settings
   from `roles coordinator`, a self-contained brief and the user's go. Only it changes the run
   and dispatches work in the worktree, through verification, landing and cleanup. If a launch
@@ -138,9 +132,7 @@ else to put in the brief and when to report. These rules hold:
   that a landing stopped. Paused work waits for the user.
 
 > **Export** · Include all filtered rows, preserve the CSV columns and land on
-> local `main`. Go also approves sending this change’s specs, relevant source,
-> diff and check evidence to Anthropic via Claude Code for review and necessary
-> rechecks.
+> local `main`.
 
 Designer hands over the accepted commit and its worktree and stops editing there. Architect
 stays read-only. The Coordinator creates a dedicated worktree and, before `start`, records the
