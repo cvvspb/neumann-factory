@@ -23,8 +23,8 @@ On Apple silicon use Rosetta. Claude Code crashes under QEMU. For example,
 with Colima run the following before building any images.
 
 ```sh
-colima start harbor-trial --vm-type vz --vz-rosetta --cpu 4 --memory 6 --activate=false
-export DOCKER_CONTEXT=colima-harbor-trial
+colima start evaluation --vm-type vz --vz-rosetta --cpu 4 --memory 6 --activate=false
+export DOCKER_CONTEXT=colima-evaluation
 docker info
 ```
 

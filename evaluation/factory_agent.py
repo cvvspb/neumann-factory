@@ -86,7 +86,7 @@ class Factory(Codex):
 
     async def run(self, instruction, environment, context):
         base = (await self.exec_as_agent(environment, command="git rev-parse HEAD")).stdout.strip()
-        project = {"project_id": "harbor-trial", "documents": [BRIEF],
+        project = {"project_id": "evaluation", "documents": [BRIEF],
                    "checks": [{"id": "public", "argv": self.options.check}]}
         await self._upload(environment, "/tmp/brief.md", instruction)
         await self._upload(environment, "/tmp/project.json", json.dumps(project))
@@ -113,7 +113,7 @@ class Factory(Codex):
         # Harbor counts one Codex session. The Factory opens one for each role.
         super().populate_context_post_run(context)
         metadata = {**(context.metadata or {}), "factory_roles": [], "codex_sessions": [], "record_errors": [],
-                    "coordinator_requested": {"model": self.model_name, "effort": getattr(self.options, "effort", None) or "unknown"}}
+                    "coordinator_requested": {"model": self.model_name, "effort": getattr(self.options, "reasoning_effort", None) or "unknown"}}
         used = {}
         for path in sorted(self.logs_dir.glob("sessions/**/*.jsonl")):
             settings = {"session": path.name, "model": "unknown", "effort": "unknown"}
