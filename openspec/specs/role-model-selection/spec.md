@@ -38,7 +38,7 @@ or differing Coordinator settings alone SHALL NOT block the run.
 #### Scenario: Compare controlled deliveries
 
 - **WHEN** a model-matched evaluation observes a different Coordinator model or effort
-- **THEN** the evaluation driver still reports the mismatch and rejects that comparison
+- **THEN** the evaluation's result shows the observed model and effort beside the requested ones
 
 ### Requirement: Preserve selections across a bounded run
 
@@ -180,8 +180,8 @@ Once a run starts, it SHALL use its saved choices.
 #### Scenario: Isolate automated checks and delivery evaluations
 
 - **WHEN** personal preferences exist on the host
-- **THEN** contributor tests and the bundled evaluation driver use isolated settings for both lookup and startup
-- **AND** evaluation still honours explicit caller choices and frozen settings
+- **THEN** contributor tests and the bundled evaluation launcher use isolated settings for both lookup and startup
+- **AND** evaluation still honours explicit caller choices
 
 ### Requirement: Delegate tool permissions to the runtime
 
@@ -240,7 +240,7 @@ the saved choices without rereading the caller file.
 
 #### Scenario: Open a Coordinator before startup
 
-- **WHEN** a launcher such as the evaluation driver resolves launch arguments with one-run overrides
+- **WHEN** a launcher such as the evaluation launcher resolves launch arguments with one-run overrides
 - **THEN** it applies the launch settings and makes the same original overrides available to the Coordinator through startup
 - **AND** the Coordinator passes those overrides directly to start, which uses the defaults effective at startup even if they changed since lookup
 
@@ -715,8 +715,8 @@ apply the caller’s settings and carry the caller’s overrides into the run.
 
 #### Scenario: The evaluation driver launches a Coordinator
 
-- **WHEN** an evaluation driver supplies a Coordinator runtime, model and effort and explicit worker selections for an automated run
-- **THEN** the driver opens the Coordinator in the requested runtime and applies the requested model and effort through its launch controls
+- **WHEN** an evaluation launcher supplies a Coordinator runtime, model and effort and explicit worker selections for an automated run
+- **THEN** the launcher opens the Coordinator in the requested runtime and applies the requested model and effort through its launch controls
 - **AND** the Coordinator saves the caller's choices when starting the run and dispatch uses those saved choices for workers unless the Coordinator names others
 
 #### Scenario: Start a Designer directly
