@@ -4,10 +4,11 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tomllib
 
 
 def public_check(task):
+    import tomllib
+
     with (task / "task.toml").open("rb") as source:
         return tomllib.load(source)["metadata"]["public_check"]
 
@@ -55,7 +56,10 @@ if __name__ == "__main__":
     root = Path(settings["tasks"])
     tasks = sorted(root / name for name in settings["include"]) if "include" in settings else sorted(
         path.parent for path in root.glob("*/task.toml"))
-    pairs = [(contestant, task) for task in tasks for contestant in settings["contestants"]]
     with ThreadPoolExecutor(settings["jobs"]) as pool:
-        for job, status in pool.map(lambda pair: trial(settings, output, *pair), pairs):
-            print(job, status, flush=True)
+        for task in tasks:
+            futures = [pool.submit(trial, settings, output, contestant, task)
+                       for contestant in settings["contestants"]]
+            for future in futures:
+                job, status = future.result()
+                print(job, status, flush=True)

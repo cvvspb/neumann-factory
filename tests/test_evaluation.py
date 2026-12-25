@@ -44,6 +44,29 @@ class EvaluationTests(unittest.TestCase):
                 else:
                     self.assertEqual((target / path).read_bytes(), git(ROOT, "cat-file", "blob", header.split()[2]))
 
+    def test_django_reward(self):
+        wrappers = [path.read_text() for path in TASKS.glob("django-*/tests/test.sh")]
+        self.assertEqual(len(wrappers), 3)
+        self.assertEqual(len(set(wrappers)), 1)
+        decision = wrappers[0].split("<<'P'\n", 1)[1].split("\nP", 1)[0]
+        with tempfile.TemporaryDirectory() as folder:
+            decision = decision.replace("/logs/verifier/", "")
+            for statuses, reward in [
+                (["passed", "passed"], "1"),
+                (["passed", "failed"], "0"),
+                (["passed", "ungraded"], "0"),
+                (["passed", None], "0"),
+                ([], "0"),
+            ]:
+                with self.subTest(statuses=statuses):
+                    checks = {str(i): {"status": status} if status else {}
+                              for i, status in enumerate(statuses)}
+                    result = {"upstream_resolved": True, "checks": checks}
+                    (Path(folder) / "observations.txt").write_text("evaluation:observations " + json.dumps(result))
+                    subprocess.run([sys.executable, "-c", decision], cwd=folder, check=True)
+                    self.assertEqual((Path(folder) / "reward.txt").read_text().strip(), reward)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "Reading task metadata requires tomllib (Python 3.11+)")
     def test_tasks(self):
         tasks = [path for path in TASKS.iterdir() if path.is_dir()]
         self.assertEqual(sum(task.name.startswith("django-") for task in tasks), 3)
@@ -61,6 +84,7 @@ class EvaluationTests(unittest.TestCase):
                 self.assertIsInstance(check, list)
                 self.assertTrue(check and all(isinstance(arg, str) and arg for arg in check))
 
+    @unittest.skipIf(sys.version_info < (3, 11), "Passing public checks requires tomllib (Python 3.11+)")
     def test_resume_and_limit(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -72,7 +96,7 @@ job = sys.argv[sys.argv.index('--job-name')+1]
 output = Path(sys.argv[sys.argv.index('-o')+1])
 with (output / 'events').open('a') as log:
     print('start', job, file=log, flush=True)
-    time.sleep(.1)
+    time.sleep(.3 if job.startswith('error') else .05)
     result = output / job / 'attempt'
     assert json.loads(sys.argv[sys.argv.index("--ak")+1].removeprefix("check="))
     result.mkdir(parents=True)
@@ -93,12 +117,16 @@ with (output / 'events').open('a') as log:
             self.assertIn("error--django-11400 error", summary)
             self.assertIn("fail--django-11790 fail", summary)
             subprocess.check_output(command)
-            active = starts = 0
+            active = starts = first_finished = 0
             for line in (root / "events").read_text().splitlines():
                 if line.startswith("start"):
+                    if line.endswith("--django-11790"):
+                        self.assertEqual(first_finished, 2)
                     active += 1
                     starts += 1
                     self.assertLessEqual(active, 2)
                 else:
                     active -= 1
+                    if line.endswith("--django-11400"):
+                        first_finished += 1
             self.assertEqual(starts, 5)

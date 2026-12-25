@@ -125,8 +125,8 @@ Set `check` for contestants that accept the task's public command.
 python evaluation/round.py evaluation/results/round.json evaluation/results/comparison
 ```
 
-Use distinct contestant names. The runner queues every contestant on one task
-before the next, with at most `jobs` running. Repeat the command to keep trials
+Use distinct contestant names. The runner runs up to `jobs` trials at once and
+waits for all contestants to finish each task before starting the next. Repeat the command to keep trials
 with a result, including errors, and fill gaps. To repeat an errored trial,
 move its `<contestant>--<task>` folder out of the output directory first. Use a new directory for different settings.
 
