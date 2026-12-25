@@ -6,9 +6,13 @@
   `convert_cases.py` at `307b1d0` writes them from this change's base, with one
   addition below. The converter itself is not kept, and neither is `evaluation/cases/`.
   Each task folder is complete, because Harbor uploads only that folder.
-- **Public check.** `task.toml` of each task gains `public_check` in `[metadata]`, the
-  argument list that `case.json` or `public-check.json` holds today. `round.py` reads it
-  there and passes it to contestants with `check` set. Its settings lose `checks`.
+- **Public check.** `task.toml` of each task gains `public_check` in `[metadata]`, an argument
+  list that runs in the task's checkout. For Django it is the list in `public-check.json`. The
+  Ansible lists there point at `/workspace`, where the old tool mounted the checkout. In these
+  images the checkout is `/app`, so the list uses `/app/lib`, `/app/test/lib` and `/app/test`, as
+  the 44 runs did. `round.py` reads the list there and passes it to contestants with `check`
+  set. Its settings lose `checks`.
+- **Licences.** The licence texts for the published Django and Ansible files stay with the tasks.
 - **Export by exclusion.** `export_factory.py` exports every tracked file of the revision
   except `evaluation/`, `openspec/` and `tests/`. It uses no list of Factory files, and
   only the standard library. The export still reports the revision it came from, as
