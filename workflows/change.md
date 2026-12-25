@@ -79,9 +79,8 @@ project. Run each command in the feature worktree as
    change can span several runs. Keep it active meanwhile, verify against its active files,
    and follow the project's sync and archive procedure once the whole change is accepted.
 
-   If delivery must end early, use
-   [`cancel [REASON]`](../docs/OPERATING_GUIDE.md#repair-or-restore-a-drifted-checkout) after
-   accounting for surviving workers. Stop any worker that still runs.
+   If delivery must end early, stop any running worker, then
+   [`cancel [REASON]`](../docs/OPERATING_GUIDE.md#repair-or-restore-a-drifted-checkout).
 8. **Land.** A completed run that is not the last leaves the feature branch and worktree
    for the remaining delivery. After the last one,
    [check the combined candidate](../roles/coordinator.md#check-what-you-land), land it and
