@@ -95,7 +95,7 @@ harbor run -p "$TASK" -o evaluation/results -a factory_agent:Factory -m openai/g
   --allow-agent-host chatgpt.com --allow-agent-host auth.openai.com
 ```
 
-The Coordinator runs in Codex. For either worker on Claude Code, use
+The Codex Coordinator takes its model from `-m` and its effort from `--effort`. For either worker on Claude Code, use
 `"runtime":"claude-code"` with its model and effort, add the Claude environment
 file and allowed host above, and pass `--ak approval="..."` with the user's
 actual approval covering the material sent to Anthropic.

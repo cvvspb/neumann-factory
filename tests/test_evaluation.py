@@ -1,10 +1,14 @@
 """Offline checks for the Harbor tasks, revision export and round command."""
+import asyncio
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from evaluation.export_factory import export
 from evaluation.round import public_check
@@ -17,7 +21,78 @@ def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args])
 
 
+class CodexStub:
+    async def install(self, environment):
+        pass
+
+    async def exec_as_root(self, environment, command):
+        pass
+
+    def __init__(self, model_name, reasoning_effort, roles, config):
+        self.model_name = model_name
+        self.options = SimpleNamespace(reasoning_effort=reasoning_effort, roles=roles, factory="factory")
+
+
+def factory_launcher():
+    modules = {
+        "harbor.agents.installed.codex": SimpleNamespace(Codex=CodexStub, CodexOptions=object),
+        "harbor.models.agent.context": SimpleNamespace(ModelUsage=object),
+    }
+    with patch.dict(sys.modules, modules):
+        return runpy.run_path(str(ROOT / "evaluation/factory_agent.py"))["Factory"]
+
+
 class EvaluationTests(unittest.TestCase):
+    def test_launch_settings(self):
+        Factory = factory_launcher()
+        workers = {role: {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
+                   for role in ("builder", "verifier")}
+        coordinator = {"runtime": "codex", "model": "gpt-6.1-terra", "effort": "medium"}
+        roles = {**workers, "coordinator": coordinator}
+        model = "openai/" + coordinator["model"]
+        for choice, effort, settings in [
+            (None, "medium", workers),
+            ("openai/", "medium", workers),
+            (model, None, workers),
+            (model, "high", roles),
+        ]:
+            with self.subTest(choice=choice, effort=effort), self.assertRaises(ValueError):
+                Factory(choice, effort, settings)
+        self.assertEqual(Factory(model, "medium", roles)._workers, workers)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            overrides = root / "overrides.json"
+
+            async def upload(source, target):
+                self.assertEqual(target, "/opt/factory-overrides.json")
+                overrides.write_bytes(source.read_bytes())
+
+            agent = Factory(model, "medium", workers)
+            asyncio.run(agent.install(SimpleNamespace(upload_dir=AsyncMock(), upload_file=upload)))
+            factory = root / "factory"
+            export(ROOT, "HEAD", factory)
+            project = root / "project"
+            git(ROOT, "init", "-q", str(project))
+            git(project, "config", "user.name", "Evaluation")
+            git(project, "config", "user.email", "evaluation@localhost")
+            (project / ".agent").mkdir()
+            (project / ".agent/project.json").write_text(json.dumps({
+                "project_id": "evaluation", "documents": ["brief.md"],
+                "checks": [{"id": "public", "argv": ["git", "status"]}]}))
+            (project / "brief.md").write_text("Example")
+            cli = factory / "neumann-factory"
+            subprocess.check_output([cli, "init"], cwd=project)
+            git(project, "add", "-f", ".agent/project.json", "brief.md", ".gitignore")
+            git(project, "commit", "-qm", "Attach the Factory")
+            subprocess.check_output([cli, "start", "brief.md", "--overrides", overrides], cwd=project)
+            run = json.loads(next(project.glob(".agent/runs/*/run.json")).read_text())
+            self.assertEqual(run["sessions"]["coordinators"][0]["requested"], coordinator)
+            for role, expected in roles.items():
+                saved = run["run"]["role_settings"][role]
+                self.assertEqual({key: saved[key] for key in expected}, expected)
+                self.assertEqual(set(saved["sources"].values()), {"caller"})
+
     def test_export(self):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "factory"

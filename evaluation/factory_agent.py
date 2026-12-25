@@ -51,11 +51,19 @@ class Factory(Codex):
         config = {"sandbox_mode": "danger-full-access", "approval_policy": "never",
                   "shell_environment_policy": {"inherit": "all", "ignore_default_excludes": True}}
         super().__init__(*args, config=config, **kwargs)
+        model = (self.model_name or "").removeprefix("openai/")
+        effort = getattr(self.options, "reasoning_effort", None)
+        if not model.strip() or not effort or not effort.strip():
+            raise ValueError("Choose a Coordinator model with -m and effort with --effort")
+        self._coordinator = {"runtime": "codex", "model": model, "effort": effort}
+        self._workers = self.options.roles.copy()
+        if self._workers.pop("coordinator", self._coordinator) != self._coordinator:
+            raise ValueError("Coordinator settings in roles conflict with the launch")
         for role in ("builder", "verifier"):
-            if not all(self.options.roles.get(role, {}).get(key) for key in ("runtime", "model", "effort")):
+            if not all(self._workers.get(role, {}).get(key) for key in ("runtime", "model", "effort")):
                 raise ValueError(f"Choose runtime, model and effort for {role}")
         self._claude_env = {}
-        if any(role["runtime"] == "claude-code" for role in self.options.roles.values()):
+        if any(role["runtime"] == "claude-code" for role in self._workers.values()):
             token = self._get_env(CLAUDE_TOKEN)
             if not token:
                 raise ValueError(f"A Claude Code role needs {CLAUDE_TOKEN}. Pass it with --env-file.")
@@ -78,7 +86,7 @@ class Factory(Codex):
             f"ln -sf \"$(UV_PYTHON_INSTALL_DIR=/opt/python uv python find 3.12)\" {PYTHON}; {PYTHON} --version"))
         await environment.upload_dir(Path(self.options.factory), FACTORY)
         await self.exec_as_root(environment, command=f"chown -R 0:0 {FACTORY}")  # Git refuses other owners.
-        await self._upload(environment, OVERRIDES, json.dumps({"roles": self.options.roles}))
+        await self._upload(environment, OVERRIDES, json.dumps({"roles": {**self._workers, "coordinator": self._coordinator}}))
         if self._claude_env:
             await self.exec_as_agent(environment, command=(
                 "set -e; claude --version; mkdir -p ~/.claude; "
@@ -137,7 +145,7 @@ class Factory(Codex):
             metadata["record_errors"].append("No Factory run record found")
         for record in records:
             try:
-                read_roles(record, self.options.roles, metadata["factory_roles"], used)
+                read_roles(record, self._workers, metadata["factory_roles"], used)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 metadata["record_errors"].append(f"Cannot read {record.parent.name}: {error}")
         context.metadata = metadata
