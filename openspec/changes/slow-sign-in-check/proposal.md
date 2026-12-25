@@ -22,8 +22,8 @@ as OBS-3, and the user approved its suggestion on 2026-12-25 ("yes").
 
 ### Modified Capabilities
 
-- [role-model-selection](specs/role-model-selection/spec.md) adds the repeat to the requirement on
-  the Claude subscription.
+- [role-model-selection](specs/role-model-selection/spec.md) adds one requirement, "Repeat a
+  sign-in check that timed out".
 
 ## Impact
 
