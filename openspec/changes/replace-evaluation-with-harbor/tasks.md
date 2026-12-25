@@ -7,7 +7,7 @@
 ## 2. Remove the old tool
 
 - [ ] 2.1 Remove the runner, driver, grader, relay, configuration, cases, Dockerfile and their tests and fixtures.
-- [ ] 2.2 Update `AGENTS.md`, `README.md`, `GLOSSARY.md`, `TODO.md`, the guides, `.gitignore`, `.gitattributes` and the tests that import or list the old files.
+- [ ] 2.2 Update `AGENTS.md`, `README.md`, `GLOSSARY.md`, the guides, `.gitignore`, `.gitattributes` and the tests that import or list the old files.
 
 ## 3. Check
 
