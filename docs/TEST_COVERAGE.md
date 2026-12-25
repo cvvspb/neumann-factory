@@ -32,9 +32,9 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
 
     - Initial request through design acceptance, handoff, delivery, verification, landing and cleanup. A separate simulated user answers from a private brief. Grade the delivered change and the required workflow milestones independently.
     - Fresh Coordinator resume with stale evidence on an earlier commit.
-  - **When and how** — Run a Harbor round on demand. [Commands][evaluation]
+  - **When and how** — Run a Harbor round on demand. For the planned full-workflow case, run several baseline trials before refactoring. After the fast checks pass, the Coordinator launches one background trial on a landing candidate that changes the workflow, its roles or their models. [Commands][evaluation]
   - **Approximate time** — The recorded six-case delivery round took about 1 hour with two concurrent jobs. Budget tens of minutes for one small full-workflow trial (estimate).
-  - **Test paths** — Delivery tasks in `evaluation/tasks/`.
+  - **Test paths** — Delivery tasks in `evaluation/tasks/`. Proposed full-workflow and resume cases in `evaluation/scenarios/workflow/`.
 
 - **Factory helper and CLI**
 
@@ -57,7 +57,7 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
   - **Planned coverage**
 
     - A repeatable live Codex-to-Claude Verifier dispatch through the normal launcher.
-  - **When and how** — Run the Python suite for launcher edits, and `test_agents` and `test_tracing` for edits to `tools/trace_run.py`.
+  - **When and how** — Run the Python suite for launcher edits, and `test_agents` and `test_tracing` for edits to `tools/trace_run.py`. Trigger the planned mixed-runtime check on demand after launcher or model-selection changes.
   - **Approximate time** — Fixtures share the Python suite timing above. Allow several minutes for a live mixed-runtime check.
   - **Test paths** — `tests/test_agents.py`, `tests/test_dispatch.py`, `tests/test_tracing.py` and `tests/fixtures/`.
 
@@ -78,7 +78,10 @@ At `506f66b` (2 December 2026), the main regression gap is **role behaviour and 
   - **Current coverage**
 
     - [Offline tests](../tests/test_evaluation.py) cover revision exports, task contents and interrupted rounds.
-    - Run the [reference and unchanged trials][evaluation] before counting a new or changed task.
+  - **Planned coverage**
+
+    - Test the workflow grader against known passes and failures. Check whether the simulated user answers and accepts consistently with its private brief. [Previous interview-script failure][designer]
+  - **When and how** — Exercise the planned grader and user checks before relying on workflow scores. Run the [reference and unchanged trials][evaluation] before counting a new or changed task.
 
 ## Types of checks
 

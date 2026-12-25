@@ -56,11 +56,12 @@ Record the Git revision and use a fresh output folder when inputs change.
 
 ## Sign in and run one contestant
 
-Use a dedicated Codex account directory outside the checkout. Run
-`CODEX_HOME="$HOME/.config/neumann-evals/codex" codex login` and point Harbor
-at that sign-in. Choose a model and effort explicitly on every run.
+Create a private Codex directory outside the checkout and sign in there.
+Choose a model and effort explicitly on every run.
 
 ```sh
+mkdir -p -m 700 "$HOME/.config/neumann-evals/codex"
+CODEX_HOME="$HOME/.config/neumann-evals/codex" codex login
 export CODEX_AUTH_JSON_PATH=~/.config/neumann-evals/codex/auth.json
 harbor run -p "$TASK" -o evaluation/results -a codex -m openai/gpt-6.2-sol --effort high \
   --allow-agent-host chatgpt.com --allow-agent-host auth.openai.com
@@ -101,8 +102,9 @@ actual approval covering the material sent to Anthropic.
 
 ## Run a round
 
-Save this example as `evaluation/results/round.json`. Run it from the same
-shell with FACTORY_DIR and ROLES set above. Omit `include` to use all tasks.
+Save this example as `evaluation/results/round.json`. The example sets the Factory
+export path and worker roles directly in JSON. Adjust them to match your export
+and chosen settings. Omit `include` to use all tasks.
 Set `check` for contestants that accept the task's public command.
 
 ```json
@@ -125,7 +127,8 @@ python evaluation/round.py evaluation/results/round.json evaluation/results/comp
 
 Use distinct contestant names. The runner queues every contestant on one task
 before the next, with at most `jobs` running. Repeat the command to keep trials
-with a result and fill gaps. Use a new directory for different settings.
+with a result, including errors, and fill gaps. To repeat an errored trial,
+move its `<contestant>--<task>` folder out of the output directory first. Use a new directory for different settings.
 
 ## Read a trial
 
@@ -148,5 +151,5 @@ the total cost unknown.
 The [task manifest](../openspec/changes/archive/2026-11-29-extend-delivery-evaluation-pilot/fixtures.json)
 identifies the published SWE-bench Lite Django and SWE-bench Pro V2 Ansible inputs.
 Each Django harness includes its licence and the parser and grading code from
-SWE-bench v4.1.0 at `726c5461e2ef52d83cf1ea2107870a8bb3328d57`. The Ansible
-verifiers come from `66f92766bba642462d4bbe5479e83f91f9211862`.
+SWE-bench v4.1.0 at `726c5461e2ef52d83cf1ea2107870a8bb3328d57`. The [Ansible licence](tasks/ansible-LICENSE) covers the Ansible files.
+The Ansible verifiers come from `66f92766bba642462d4bbe5479e83f91f9211862`.
