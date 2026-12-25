@@ -1,0 +1,3 @@
+- [ ] 1 Repeat a sign-in check once after a timeout.
+- [ ] 2 Test both kinds of session and every result that must not repeat.
+- [ ] 3 Say it in the operating guide.
