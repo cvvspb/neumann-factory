@@ -1,0 +1,2 @@
+- [ ] 1 Replace the consent rules in the Coordinator role with one sentence on the chosen model.
+- [ ] 2 Bring the workflow, the Designer role, the guide and the README in line.
