@@ -19,14 +19,12 @@ class RecordOwnershipTests(unittest.TestCase):
 
     def test_only_the_owner_names_saved_fields_and_private_state(self):
         paths = [*(SOURCE / "neumann_factory").glob("*.py"), SOURCE / "neumann-factory",
-                 SOURCE / "tools/land.py", SOURCE / "tools/trace_run.py", SOURCE / "evaluation/runtime_evidence.py"]
+                 SOURCE / "tools/land.py", SOURCE / "tools/trace_run.py"]
         for path in paths:
             tree = ast.parse(path.read_text())
             nodes = list(ast.walk(tree))
             named = {node.value for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, str)}
             named |= {node.attr for node in nodes if isinstance(node, ast.Attribute) and node.attr.startswith("_")}
-            if path.name == "runtime_evidence.py":
-                named.discard("settlement")  # A column of the evaluator's own results.
             for owner, fields in self.owners.items():
                 if path.name != owner:
                     with self.subTest(path=path.name, owner=owner):

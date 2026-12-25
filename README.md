@@ -140,6 +140,6 @@ become a Factory change.
 
 ## Compare deliveries
 
-The [evaluation pilot](evaluation/README.md) compares standalone Codex with a
-selected Factory revision on the same accepted Django change. It saves each
-submission and grades it independently in Docker.
+The [Harbor evaluation](evaluation/README.md) runs standalone coding agents and
+Factory revisions on the same Django and Ansible tasks in Docker. Hidden tests
+grade each checkout after the agent finishes.

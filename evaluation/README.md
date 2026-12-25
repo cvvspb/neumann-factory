@@ -1,338 +1,152 @@
-# Accepted delivery evaluation
+# Compare coding agents with Harbor
 
-Compare standalone Codex and one Factory revision, or compare two Factory
-revisions, against the same accepted delivery brief. Each selected case supplies
-its own target, offline environment, public check and independent grading recipe.
-The [slugify case](cases/django__django-12983/case.json) is an unscored
-smoke check from SWE-bench Lite. The [line-count case](cases/fixture-linecount/case.json)
-is a synthetic integration fixture. The active OpenSpec
-[fixture manifest](../openspec/changes/archive/2026-11-29-extend-delivery-evaluation-pilot/fixtures.json)
-pins the public Django and Ansible candidates for the six-case scored pilot.
+Run commands from the repository root. Each [task](tasks/) supplies its own
+checkout image, instructions, time budget and hidden tests. A contestant can
+be a standalone agent or a Factory revision with specific worker settings.
 
-## Prepare the environments
+## Prepare the host
 
-Use Python 3.10+, Git and a running Docker daemon. For a live comparison, the
-bundled driver also needs an installed, signed-in Codex CLI. The driver was
-exercised on macOS using Seatbelt and Colima. The prepared Git source and
-evidence paths need to be visible to Docker. Each case uses its declared image
-ID or repository digest, platform and exact target commit.
-
-Prepare the Django Git cache once from the repository root.
+Use Python 3.11 or later and Docker with Linux amd64 support. Install Harbor
+in a separate environment. The launcher uses private Codex methods for usage
+accounting, so keep the version pinned.
 
 ```sh
-CASE="$PWD/evaluation/cases/django__django-12983"
-case_field() {
-  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' \
-    "$CASE/case.json" "$1"
-}
-docker info --format '{{.ServerVersion}} {{.OSType}} {{.Architecture}}'
-mkdir -p "$CASE/source"
-git -C "$CASE/source" init
-git -C "$CASE/source" fetch --depth=1 "$(case_field target_repository)" "$(case_field target_commit)"
-git -C "$CASE/source" checkout --detach FETCH_HEAD
-docker image inspect "$(case_field image)" --format '{{.Id}} {{.Os}}/{{.Architecture}}'
+python3 -m venv /tmp/harbor-env
+. /tmp/harbor-env/bin/activate
+python -m pip install harbor==0.31.0
+export HARBOR_TELEMETRY=0 PYTHONPATH="$PWD/evaluation"
+mkdir -p evaluation/results
+export TASK=evaluation/tasks/django-11400
 ```
 
-If the original image ID is unavailable, load that image from your local
-archive. [Dockerfile.django](Dockerfile.django) shows how the environment was
-built. A rebuild with a different ID defines a different grading environment
-and needs a separate case manifest. The fixture source is generated from the
-tracked synthetic target without a network connection. Its pinned image is
-from `node:24.21.0-bookworm` for linux/arm64.
+On Apple silicon use Rosetta. Claude Code crashes under QEMU. For example,
+with Colima run the following before building any images.
 
 ```sh
-evaluation/cases/fixture-linecount/prepare-source.sh
-docker image inspect sha256:64af3819f9275802414d7cdc38c27e9d82bd564dec4d4da87d008255d36c63b4
+colima start harbor-trial --vm-type vz --vz-rosetta --cpu 4 --memory 6 --activate=false
+export DOCKER_CONTEXT=colima-harbor-trial
+docker info
 ```
 
-The runner uses the Docker allocation already available. The initial Colima
-allocation on the 16 GB development laptop was 4 GiB. Image size is a storage
-figure. To tune the job limit for a different workload, measure peak memory,
-wall time and grading outcomes at the candidate limits.
+Allow 3 to 7 minutes for grading under Rosetta. On four CPUs run one or two
+trials at a time. Under heavier load Claude Code shell commands can hang for
+over a minute.
 
-## Admit and compare the scored suite
+## Check a task before counting it
 
-Prepare the six registrations in the order in the accepted fixture manifest.
-For each scored case, pull its registered digest with `docker pull --platform
-linux/amd64 IMAGE` and fetch its exact `target_commit` into the ignored
-`source/` using the shallow fetch above. The image includes the upstream
-grading dependencies. The native grader starts a fresh container for each
-replay, with the network disabled and the published verifier unchanged.
+Give each new task its own directory. Include the digest-pinned Dockerfile,
+instruction.md, solution/solve.sh and its patch, tests/test.sh and all inputs
+it uses. Set the time limits and the public command as an argument array in
+`[metadata].public_check` in task.toml. Only the task folder travels to Harbor.
+Keep hidden inputs out of the image and public command.
 
-`calibrate` runs the reference and empty patch without a model. `admit` adds
-the prepared solver checkouts, allowlisted Factory export and public relay
-probes. For every admitted case, review the empty-patch failures against its
-brief. Save a JSON object mapping each case ID to an object whose keys are
-the exact failed test IDs and whose values explain why those failures
-reproduce the brief's defect. Keep that file with the model-free evidence.
+For each new or changed task, set TASK to its path and run both controls.
+The oracle applies the reference fix. The nop agent leaves the checkout alone.
 
 ```sh
-RESULTS="$PWD/evaluation/results"
-FACTORY_REV=$(git rev-parse HEAD)
-python3 evaluation/delivery.py admit CASE "$RESULTS/checks/CASE" \
-  --factory-repo "$PWD" --factory-revision "$FACTORY_REV"
+harbor run -p "$TASK" -a oracle -o evaluation/results
+harbor run -p "$TASK" -a nop -o evaluation/results
 ```
 
-To renew the model-free solver probes, run `admit` with a fresh output directory
-and `--replays ORIGINAL_ADMISSION`. The original capture must have completed
-calibration on the current evaluation runtime. Admission revalidates the
-registered case, both captured upstream replays and their timings, then runs new
-solver probes against the requested Factory revision. The new directory contains
-the replay evidence and the fresh probe results alongside the original capture.
+Require reward 1 for the reference and 0 for the unchanged checkout. Inspect
+the verifier logs for every required test, including tests that already passed
+on the original revision. A missing test or an infrastructure error invalidates
+the check. Repeat both controls after changing the image, tests or grading.
+Record the Git revision and use a fresh output folder when inputs change.
 
-Create a settings file containing the exact `codex --version` output in
-`runtime`, the concrete `model`, the `effort`, and a `rate_basis` description.
-For an available pinned token rate, add a `rates` object with `currency`,
-`input_per_million`, `cached_input_per_million` and `output_per_million`.
-Usage and cost coverage reflect the records actually available. The bundled
-driver passes the frozen Codex selection to the Coordinator, Builder and
-Verifier. Explicit caller overrides for those roles must agree with the
-frozen settings.
+## Sign in and run one contestant
+
+Use a dedicated Codex account directory outside the checkout. Run
+`CODEX_HOME="$HOME/.config/neumann-evals/codex" codex login` and point Harbor
+at that sign-in. Choose a model and effort explicitly on every run.
 
 ```sh
-python3 evaluation/delivery.py freeze "$RESULTS/checks/scored-freeze" \
-  --factory-repo "$PWD" --factory-revision "$FACTORY_REV" \
-  --admission "$RESULTS/checks/CASE1" --admission "$RESULTS/checks/CASE2" \
-  --admission "$RESULTS/checks/CASE3" --admission "$RESULTS/checks/CASE4" \
-  --admission "$RESULTS/checks/CASE5" --admission "$RESULTS/checks/CASE6" \
-  --baseline-review "$RESULTS/checks/baseline-review.json" \
-  --settings "$RESULTS/checks/scored-settings.json"
+export CODEX_AUTH_JSON_PATH=~/.config/neumann-evals/codex/auth.json
+harbor run -p "$TASK" -o evaluation/results -a codex -m openai/gpt-6.2-sol --effort high \
+  --allow-agent-host chatgpt.com --allow-agent-host auth.openai.com
 ```
 
-After freezing, run the live runtime preflight. It exercises the standalone
-session, the Coordinator and its dispatched workers, including a repair probe. It
-captures the per-session model, effort, isolation and usage required to qualify
-the runtime. Keep its evidence separate from the scored round.
+For Claude Code use `claude setup-token` and save the subscription token as
+`CLAUDE_CODE_OAUTH_TOKEN=...` in a private file at
+`~/.config/neumann-evals/claude.env` with mode 600. Only run this contestant
+when the user has approved sending the task and checkout to Anthropic.
 
 ```sh
-SUITE="$RESULTS/checks/scored-freeze/freeze.json"
-PREFLIGHT="$RESULTS/runtime-preflight"
-python3 evaluation/delivery.py probe-runtime "$PREFLIGHT" --suite "$SUITE" \
-  --factory-repo "$PWD" --factory-revision "$FACTORY_REV"
-python3 evaluation/delivery.py compare "$RESULTS/scored-round-1" --suite "$SUITE" \
-  --runtime-preflight "$PREFLIGHT/runtime-preflight.json" \
-  --driver evaluation/codex_solver.py --factory-repo "$PWD" \
-  --factory-revision "$FACTORY_REV"
+unset ANTHROPIC_BASE_URL
+harbor run -p "$TASK" -o evaluation/results -a claude-code -m anthropic/claude-opus-5-5 --effort high \
+  --env-file ~/.config/neumann-evals/claude.env --ae CLAUDE_FORCE_OAUTH=1 \
+  --allow-agent-host api.anthropic.com
 ```
 
-A round starts a pair per admitted case. Both attempts get one 30-minute solve
-window. A rejected case prevents a freeze. Asset drift or failed preflight
-blocks scored dispatch. For a repeat, use the same freeze and runtime evidence
-with a new output directory. The report records scores, groups of upstream
-checks, timings, usage coverage, and the completeness, coupling and changed-file
-counts. Treat the results as exploratory across two projects. Public tasks may
-be familiar to models, and a single pair per case cannot establish a causal or
-repeatable advantage.
+## Run the Factory
 
-## Compare solvers on an individual case
-
-The shipped [configuration](config.json) allows five simultaneous jobs across
-the selected cases. Each job can hold case exclusion and calibration or one
-attempt from fresh checkout through grading. A case becomes eligible after its
-own gates pass. Use `--jobs N` to change the limit for one batch or
-`--jobs 1` to run sequentially. To set a local default, pass
-`--config PATH` for a JSON file containing a positive integer `jobs`.
+Choose a fresh export directory. The export preserves the commit ID and copies
+tracked files except the evaluation, specs and tests. It omits their Git objects
+and parent history. Upload only this export to keep solutions hidden.
 
 ```sh
-codex login status
-export NEUMANN_EVAL_MODEL=gpt-6.2-sol NEUMANN_EVAL_EFFORT=high
-export NEUMANN_EVAL_ROLE_OVERRIDES_FILE="$(mktemp)"
-cat > "$NEUMANN_EVAL_ROLE_OVERRIDES_FILE" <<'JSON'
+export FACTORY_DIR="$PWD/evaluation/results/factory-export"
+python evaluation/export_factory.py . HEAD "$FACTORY_DIR"
+export ROLES='{"builder":{"runtime":"codex","model":"gpt-6.2-sol","effort":"high"},"verifier":{"runtime":"codex","model":"gpt-6.2-sol","effort":"high"}}'
+export CHECK="$(python -c 'import json,os,tomllib,pathlib; print(json.dumps(tomllib.loads((pathlib.Path(os.environ["TASK"])/"task.toml").read_text())["metadata"]["public_check"]))')"
+harbor run -p "$TASK" -o evaluation/results -a factory_agent:Factory -m openai/gpt-6.2-sol --effort high \
+  --ak factory="$FACTORY_DIR" --ak roles="$ROLES" --ak check="$CHECK" \
+  --allow-agent-host chatgpt.com --allow-agent-host auth.openai.com
+```
+
+The Coordinator runs in Codex. For either worker on Claude Code, use
+`"runtime":"claude-code"` with its model and effort, add the Claude environment
+file and allowed host above, and pass `--ak approval="..."` with the user's
+actual approval covering the material sent to Anthropic.
+
+## Run a round
+
+Save this example as `evaluation/results/round.json`. Run it from the same
+shell with FACTORY_DIR and ROLES set above. Omit `include` to use all tasks.
+Set `check` for contestants that accept the task's public command.
+
+```json
 {
-  "roles": {
-    "builder": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-    "verifier": {"runtime": "codex", "model": "gpt-6.2-sol", "effort": "high"}
-  }
+  "harbor": ["harbor"],
+  "tasks": "evaluation/tasks",
+  "include": ["django-11400", "django-11790"],
+  "jobs": 2,
+  "arguments": ["--allow-agent-host", "chatgpt.com", "--allow-agent-host", "auth.openai.com"],
+  "contestants": [
+    {"name": "plain", "arguments": ["-a", "codex", "-m", "openai/gpt-6.2-sol", "--effort", "high"]},
+    {"name": "factory", "check": true, "arguments": ["-a", "factory_agent:Factory", "-m", "openai/gpt-6.2-sol", "--effort", "high", "--ak", "factory=evaluation/results/factory-export", "--ak", "roles={\"builder\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"high\"},\"verifier\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"high\"}}"]}
+  ]
 }
-JSON
-RESULTS="$PWD/evaluation/results"
-mkdir -p "$RESULTS/checks"
-FACTORY_REV=$(git rev-parse HEAD)
-BATCH="$RESULTS/$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)"
-python3 evaluation/delivery.py compare "$BATCH" --case django__django-12983 \
-  --driver evaluation/codex_solver.py --factory-repo "$PWD" \
-  --factory-revision "$FACTORY_REV"
 ```
-
-The bundled driver resolves role settings before opening the Coordinator.
-The launcher uses the lookup result to open Codex. The Coordinator receives
-the same raw `overrides.json` used for lookup and passes it to
-`start ASSIGNMENT --overrides FILE`. Both lookup and startup use
-the attempt's scratch directory as `HOME`, so your personal Factory role
-defaults stay out of the evaluation. Codex still uses your sign-in.
-The Factory dispatches its workers through the installed Codex CLI. Runtime preflight
-links three worker turns to exact invocation IDs and private Codex rollouts.
-Two Builder turns share a conversation. The Verifier uses a
-separate conversation. The Coordinator and three worker turns each need
-their own successful public relay receipt. An attempt is unverified when any
-session opened outside Factory dispatch. The evaluation accepts Factory
-revisions that save the same run record sections as the current one. All of them
-launch Codex workers through `dispatch`. It refuses the rest before any driver
-starts.
-
-Attempt records keep worker returns, report integrity and recovery separate
-from the grade.
-
-The subprocess fixtures exercise worker and evaluator handling with simulated
-CLI output. Actual CLI qualification needs separate captures of fresh launch,
-continuation and an interrupted registration recovered by invocation ID.
-
-`NEUMANN_EVAL_MODEL` and `NEUMANN_EVAL_EFFORT` set the standalone selection
-and can also set the Factory Coordinator fields.
-`NEUMANN_EVAL_ROLE_OVERRIDES_FILE` accepts any supported role overrides, with
-the bundled driver's existing sandbox limited to Codex delivery roles. Set
-the Verifier to Codex explicitly when using a revision that ships a Claude
-Code default. The isolated driver keeps worker execution within the Codex
-attempt. Factory workers outside this evaluator use either installed CLI as
-selected by the saved role.
-
-Repeat `--case` with case IDs or manifest paths in the order you want them
-reported. The single-case syntax `compare CASE OUTPUT` uses the same batch
-runner. To compare two Factory revisions, pass `--factory-only` and two
-distinct `--factory-revision` values. Revision names are resolved once before
-dispatch. Each Factory attempt receives a shallow installation of the pinned
-helper, roles and workflow, and every module in `neumann_factory/`. The runner
-uses the same file list for isolation probes and excludes a case if it finds
-a private patch fragment in any exported file.
-
-The following command exercises both Docker environments and the common grader
-without launching a model. The trusted fixture driver runs each public check
-on a pristine checkout and applies the registered reference patch for grading.
-Record this evidence separately from results of a live Codex or Factory session.
 
 ```sh
-python3 evaluation/delivery.py compare "$RESULTS/checks/two-case-fixture" \
-  --case django__django-12983 --case fixture-linecount \
-  --driver tests/fixtures/delivery_reference_driver.py --factory-repo "$PWD" \
-  --factory-revision "$FACTORY_REV"
+python evaluation/round.py evaluation/results/round.json evaluation/results/comparison
 ```
 
-The evaluation driver starts each installed worker CLI
-inside the existing attempt process group. A file relay accepts Factory worker
-launch arguments with the saved role settings and returns the CLI's captured
-output. The runtime preflight supplies a probe-only assignment to the workers
-and gives Codex the exact probe command and polling instructions. The driver
-retains the runtime sign-in and rollout records outside the solver workspace. Worker tools retain the evaluator’s filesystem, network and public check
-controls. The Coordinator can request worker
-launches from the relay.
+Use distinct contestant names. The runner queues every contestant on one task
+before the next, with at most `jobs` running. Repeat the command to keep trials
+with a result and fill gaps. Use a new directory for different settings.
 
-The host prepares Docker containers with networking disabled and pulling
-disabled. Codex itself runs on the host and can connect to its model service.
-The bundled driver gives the solver its own checkout, writable scratch, brief
-and public check relay. Standalone delegation and solver web access are disabled.
-The public check container sees
-the attempt checkout read-only and has writable `/tmp`. The batch stages
-private grading inputs separately for the grader.
+## Read a trial
 
-The bundled driver has up to 180 seconds to initialize and hand off the brief.
-The solve budget is 1,800 seconds starting at that handoff. Custom trusted
-drivers start their budget at dispatch. Queue wait and grading are outside the
-budget. Failed or timed-out attempts have no automatic retries.
+Open the trial's `result.json` one level below the job directory. Check
+`exception_info` first. An error means the trial could not be scored reliably.
+A reward of 1 means pass and 0 means fail. Inspect `verifier/` for test output
+and the job log for launch problems. Harbor saves logs and scores. Regrading
+requires a fresh trial.
 
-## Read or regrade evidence
+In the agent context, compare `coordinator_requested` and the worker choices with
+`codex_sessions` and each turn in `factory_roles`. A false `as_chosen` flags
+a different dispatch. Check observed settings separately and decide whether
+unknowns or differences allow a comparison. Record errors appear in
+`record_errors`. Missing records can leave worker usage incomplete.
+`model_usage` groups tokens and estimated costs by model. A missing price leaves
+the total cost unknown.
 
-Open `batch.md` or `batch.json` in the output directory to see the wall
-time, effective limit, configuration source and cases in selection order.
-Each entry links to `cases/<case-id>/comparison.md` and the corresponding
-attempts. Outcomes are graded, excluded, ungraded or incomplete. Exit status
-0 means the selected comparisons were graded, including any failures to
-deliver correctly. Status 1 indicates exclusion or an incomplete comparison
-after a timeout. Status 2 indicates an evaluation execution or cleanup error.
-A caught signal returns 128 plus its signal number.
+## Sources
 
-| Evidence | Location |
-| --- | --- |
-| Independent calibration results | `cases/<case-id>/calibration/` |
-| Driver metadata, process timing, logs and public-check commands | `cases/<case-id>/<solver>/` |
-| Frozen delivery, grade and copied Factory run records | `cases/<case-id>/<solver>/` |
-| Grader observations and raw output | `grade.json`, `grader.stdout` and `grader.stderr` within the grading directory |
-| Temporary checkouts, driver scratch and grading inputs | `.scratch/` in the batch |
-| Cleanup receipt | `cleanup.json` |
-
-`attempt.json` reports requested and observed runtime information, completion
-claim, rescue, elapsed time, usage and cost. The driver and attempt intervals
-use the same host monotonic clock, so they can show whether solves overlapped.
-Unknown costs and omitted runtime metadata remain unknown. Primary success
-requires every criterion to pass and no human rescue. A completion claim with
-failed required checks is recorded as false completion.
-
-To calibrate independently or regrade a frozen patch without a model, select a
-new evidence directory for each command.
-
-```sh
-python3 evaluation/delivery.py calibrate django__django-12983 "$RESULTS/checks/django-calibration"
-python3 evaluation/delivery.py regrade django__django-12983 "$RESULTS/checks/django-regrade" \
-  "$BATCH/cases/django__django-12983/standalone/submission.patch"
-```
-
-Regrade requires `submission.json` next to the frozen patch. It verifies both
-the recorded grading identity and the exact patch SHA-256 before grading. The
-Django registration maps the original pilot's saved identity to its pinned
-migrated recipe. Older evidence can be used directly, for example
-`evaluation/results/2026-11-28-pilot/standalone/submission.patch`. New identities
-pin the grading contract and implementation, recipe, inputs and criteria.
-Changing batch dispatch leaves those identities intact.
-
-The bundled driver reports `rescue: false` for its noninteractive attempts.
-A trusted custom driver writes its metadata to `--result` outside the solver's
-workspace. It records `"rescue": true` when a person intervenes or repairs
-the delivery, `"rescue": false` for known unassisted work, and can omit rescue
-when it is unknown. An assisted submission can pass independent grading while
-showing `primary_success: false`.
-
-## Recover an abandoned batch
-
-On exit the runner stops its workers, removes batch-owned containers from Docker
-and then removes `.scratch/`. Evidence, prepared sources and pinned images
-remain available. If a freeze could not be captured, a retained
-`uncaptured-workspace/` in attempt evidence is recorded in `attempt.json`.
-
-A forced kill or Docker outage can leave cleanup pending. Keep using the same
-Docker daemon and run the following command after the batch has stopped.
-
-```sh
-python3 evaluation/delivery.py cleanup "$BATCH"
-```
-
-The batch lock prevents cleanup while the runner or an inherited worker still
-holds it. Recovery uses the saved batch label, reports any unconfirmed worker
-groups or containers, and retains scratch if it cannot confirm cleanup. The
-command is safe to repeat and keeps saved evidence. A new comparison uses a new
-batch directory.
-
-## Register a case
-
-Create a directory under `evaluation/cases/` and use the Django and line-count
-manifests as examples. Add the following inputs.
-
-1. Set the case ID, target repository, exact Git commit, prepared source path,
-   image ID or digest and platform. Prepare the source and image before running.
-   The image needs `/bin/sh`, Git and the programs used by the two checks.
-2. Pin the accepted brief and `public_check` file by path and SHA-256. The
-   public check is a JSON object with an `argv` array, run in `/workspace`
-   with the first element as the container entrypoint.
-3. Set `grading.contract` to 1, pin the private recipe and any held-out input
-   files, and pin the reference patch. The grader checks out the pinned revision
-   in `/workspace`, applies the frozen candidate and runs `grading.argv`.
-   Refer to the recipe at `/case-inputs/recipe` and any other grading inputs by
-   their declared names under `/case-inputs/`.
-4. Map each criterion to one or more required checks. Declare an expected
-   baseline status for each check, including at least one failure. The recipe
-   writes one stdout line beginning with `evaluation:observations ` followed
-   by a JSON object. Its `checks` object maps check IDs to objects containing
-   `status` (`passed`, `failed` or `ungraded`) and optional observations. The
-   recipe can include an `error` string for an infrastructure failure and write
-   raw test output to stderr. Missing results are ungraded. Calibration
-   checks the baseline against its full expected results and requires the
-   reference to pass every check.
-5. Run calibration and a no-model smoke comparison. Keep grading inputs
-   inside the case directory and put the prepared Git source in the ignored
-   `source/` directory. Separate services and live APIs are outside the offline
-   case interface.
-
-For a custom trusted driver, `NEUMANN_EVAL_PUBLIC_CHECK` points to the
-attempt-specific public-check JSON and `NEUMANN_EVAL_BATCH_ID` supplies the
-ownership ID. Label any Docker containers it starts with
-`org.neumann-factory.delivery.batch=<id>` and give them unique names and
-automatic removal. The bundled `TargetChecks` relay also captures the executed
-commands for the runner to copy into attempt evidence.
+The [task manifest](../openspec/changes/archive/2026-11-29-extend-delivery-evaluation-pilot/fixtures.json)
+identifies the published SWE-bench Lite Django and SWE-bench Pro V2 Ansible inputs.
+Each Django harness includes its licence and the parser and grading code from
+SWE-bench v4.1.0 at `726c5461e2ef52d83cf1ea2107870a8bb3328d57`. The Ansible
+verifiers come from `66f92766bba642462d4bbe5479e83f91f9211862`.

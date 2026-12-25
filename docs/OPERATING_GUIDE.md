@@ -262,10 +262,7 @@ with Path(opening).open("rb") as prompt:
 PY
 ```
 
-The bundled evaluation driver applies the settings to its isolated Codex launch and
-passes the same overrides file to the Coordinator. Its sandbox needs Codex for the
-delivery roles. See the
-[evaluation guide](../evaluation/README.md#compare-solvers-on-an-individual-case).
+The [Harbor launcher](../evaluation/README.md) passes worker settings through the same overrides file.
 
 #### Already-open Coordinator
 

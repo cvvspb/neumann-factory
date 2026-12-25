@@ -11,7 +11,6 @@ import time
 from unittest.mock import patch
 
 from commands import write_python_command
-from evaluation.runtime_evidence import dispatch_records
 from factory_case import FactoryCase, git, read_run, registered_reports, run_record
 from neumann_factory.agents import read_turn
 from neumann_factory.common import Refused, is_held
@@ -110,12 +109,6 @@ class DispatchTests(FactoryCase):
                     self.assertEqual(hashlib.sha256(data).hexdigest(), report["sha256"])
                 self.assertEqual(len(list(self.directory.glob("artifacts/*/report.json"))), len(reports))
                 self.call("complete")
-                saved = self.area / ("evaluated-" + runtime)
-                shutil.copytree(self.directory, saved / "factory-runs" / self.run_id)
-                evaluated = dispatch_records(saved)
-                self.assertEqual([(row["invocation_id"], row["settlement"], row["report_intact"]) for row in evaluated],
-                                 [(item["id"], item["settlement"]["outcome"], item["settlement"]["outcome"] == "registered")
-                                  for item in state["invocations"]])
 
     def test_the_next_command_records_a_finished_handoff_that_its_launcher_could_not(self):
         self.fixture_executable("codex")

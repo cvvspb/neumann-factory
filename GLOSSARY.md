@@ -101,20 +101,11 @@ The **Verifier**’s judgement of pass, fail or inconclusive for a specific **Ca
 
 ### How delivery approaches are compared
 
-**Evaluation runner**:
-The procedure that gives each **Solver** the same case, times its attempt, saves its submission and invokes the **Grader** to produce the comparison.
+**Contestant** — A standalone agent or a Factory revision with the chosen role settings.
 
-**Solver**:
-The delivery approach being evaluated on an **Accepted change**, such as a standalone coding agent or a particular Factory revision with its configured agents.
+**Trial** — One contestant working on one Harbor task, followed by hidden tests.
 
-**Driver**:
-The program responsible for launching a **Solver** for one attempt and reporting its execution details to the **Evaluation runner**.
-
-**Trusted driver**:
-A **Driver** that the **Evaluation runner** relies on to enforce the **Solver**’s access limits and accurately report whether a person steered or repaired the delivery during the attempt.
-
-**Grader**:
-An assessment procedure independent of the agent or Factory version being evaluated. It judges the delivered result against criteria fixed for the **Accepted change** before the attempt and records the evidence for its judgement.
+**Round** — A set of trials comparing contestants on the same tasks.
 
 ## Observer
 
